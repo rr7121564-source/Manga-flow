@@ -1,0 +1,2751 @@
+import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
+import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit2, Undo2, Redo2, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, Wand2, Italic, Copy, ChevronLeft, ChevronRight, Type, Bold, Lock, Unlock, Circle, Square, CaseSensitive, Upload, Plus, Star, Move, Eraser, Trash2, ArrowRight, SkipForward, SkipBack, PenTool, Sparkles, Check, Palette, Ghost, WrapText, Minimize, ChevronDown, ChevronUp, Languages, AlertTriangle, List, Home } from 'lucide-react';
+import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
+import { getImageBlob, getZipFileNames } from '../services/zipService';
+import { detectBubbleArea } from '../services/magicWand';
+import { parseScript, sortPageNames, parseChapterName, normalizeText } from '../utils';
+import { DraggableText } from './DraggableText';
+import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS } from '../services/fontService';
+import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
+
+// --- Memoized Page Component ---
+const PageItem = React.memo(({ 
+    pageName, 
+    imageSrc, 
+    index, 
+    placedTexts, 
+    onImageClick, 
+    onImageDoubleClick, 
+    setPageRef, 
+    setCanvasRef,
+    onImageLoad, 
+    ghostsPrev, 
+    ghostsNext,
+    selectedTextId,
+    isGlobalDragging,
+    isResizingHandle,
+    isDrawingMode,
+    onTextSelect,
+    onTextUpdate,
+    onTextDoubleClick,
+    onTextDragStart,
+    onTextDragEnd,
+    onTextResizeStart,
+    onTextResizeEnd,
+    onTextRotateStart,
+    onTextRotateEnd,
+    onDelete,
+    hideControls,
+    mode,
+    scale,
+    presets,
+    onApplyPreset
+}: any) => {
+    
+    const containerRef = useRef<HTMLDivElement>(null);
+
+    // When text is selected, we disable browser handling (touchAction: none) so we can "Remote Drag"
+    const shouldLockScroll = isDrawingMode || selectedTextId !== null;
+
+    const sortedTexts = useMemo(() => {
+        if (!placedTexts) return [];
+        return [...placedTexts].sort((a, b) => {
+            const aIsShape = !a.text;
+            const bIsShape = !b.text;
+            if (aIsShape && !bIsShape) return -1;
+            if (!aIsShape && bIsShape) return 1;
+            return 0;
+        });
+    }, [placedTexts]);
+
+    const containerStyle: React.CSSProperties = mode === 'manga' 
+        ? { 
+            flexShrink: 0, 
+            width: '100vw', 
+            height: scale > 1.01 ? 'auto' : '100%', 
+            minHeight: '100%',
+            scrollSnapAlign: 'start',
+            display: 'block', 
+            position: 'relative',
+            overflowY: (scale > 1.01 || isDrawingMode) ? 'visible' : 'auto', 
+            overflowX: 'hidden',
+            backgroundColor: '#000',
+            touchAction: shouldLockScroll ? 'none' : 'manipulation'
+          }
+        : { 
+            position: 'relative', 
+            width: '100%', 
+            marginBottom: '0', 
+            display: 'block',
+            touchAction: shouldLockScroll ? 'none' : 'manipulation'
+          };
+
+    const imgStyle: React.CSSProperties = {
+        width: '100%',
+        height: 'auto',
+        display: 'block',
+        minHeight: mode === 'manga' ? '100%' : 'auto',
+        touchAction: shouldLockScroll ? 'none' : 'manipulation',
+        WebkitTouchCallout: 'none'
+    };
+
+    return (
+        <div 
+            key={pageName} 
+            data-page-name={pageName} 
+            ref={el => { 
+                containerRef.current = el;
+                setPageRef(pageName, el); 
+            }} 
+            className={`bg-gray-900 ${mode === 'webtoon' ? 'overflow-hidden' : ''}`} 
+            style={containerStyle}
+        >
+            {imageSrc ? (
+                <div className="relative w-full min-h-full">
+                    <img 
+                        src={imageSrc} 
+                        alt="page" 
+                        className="select-none pointer-events-auto" 
+                        onClick={(e) => onImageClick(e, pageName)} 
+                        onDoubleClick={(e) => onImageDoubleClick(e, pageName)} 
+                        onContextMenu={(e) => e.preventDefault()} 
+                        onLoad={(e) => onImageLoad(pageName, e.currentTarget)} 
+                        style={imgStyle} 
+                    />
+                    
+                    {/* Layer 1: Drawing Canvas */}
+                    <canvas 
+                        ref={el => setCanvasRef(pageName, el)}
+                        className="absolute inset-0 w-full h-full pointer-events-none"
+                        style={{ zIndex: 5 }}
+                    />
+
+                    {/* Actual Texts */}
+                    {sortedTexts?.map((t: PlacedDialogue) => (
+                        <DraggableText 
+                            key={t.id} 
+                            textData={t} 
+                            pageName={pageName} 
+                            // BUG FIX: Default to window width instead of 800 to prevent giant text on mobile init
+                            pageWidth={containerRef.current?.clientWidth || window.innerWidth} 
+                            pageHeight={containerRef.current?.clientHeight || 1200} 
+                            isSelected={selectedTextId === t.id} 
+                            isGlobalDragging={isGlobalDragging && selectedTextId === t.id} 
+                            isResizing={false} 
+                            hideControls={hideControls} 
+                            onSelect={onTextSelect} 
+                            onUpdate={onTextUpdate} 
+                            onDoubleClick={onTextDoubleClick}
+                            onDragStart={onTextDragStart}
+                            onDragEnd={onTextDragEnd}
+                            onResizeStart={onTextResizeStart}
+                            onResizeEnd={onTextResizeEnd}
+                            onRotateStart={onTextRotateStart}
+                            onRotateEnd={onTextRotateEnd}
+                            isDrawingMode={isDrawingMode}
+                            presets={presets}
+                            onApplyPreset={onApplyPreset}
+                        />
+                    ))}
+                </div>
+            ) : (
+                <div className="w-full flex flex-col items-center justify-center text-gray-600 bg-gray-900 gap-4 border-b border-gray-800" style={{ minHeight: '80vh' }}>
+                    <Loader2 className="w-10 h-10 animate-spin text-blue-500" />
+                    <p className="text-sm font-mono text-gray-500">Loading Page...</p>
+                </div>
+            )}
+
+            {mode === 'webtoon' && ghostsPrev?.map((t: PlacedDialogue) => (
+                <DraggableText key={`ghost-prev-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={-100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} />
+            ))}
+            {mode === 'webtoon' && ghostsNext?.map((t: PlacedDialogue) => (
+                <DraggableText key={`ghost-next-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} />
+            ))}
+        </div>
+    );
+}, (prev, next) => {
+    return (
+        prev.pageName === next.pageName &&
+        prev.imageSrc === next.imageSrc &&
+        prev.placedTexts === next.placedTexts &&
+        prev.ghostsPrev === next.ghostsPrev &&
+        prev.ghostsNext === next.ghostsNext &&
+        prev.selectedTextId === next.selectedTextId &&
+        prev.isGlobalDragging === next.isGlobalDragging &&
+        prev.isResizingHandle === next.isResizingHandle && 
+        prev.hideControls === next.hideControls &&
+        prev.isDrawingMode === next.isDrawingMode &&
+        prev.mode === next.mode &&
+        prev.scale === next.scale 
+    );
+});
+
+
+interface ReaderProps {
+  chapter: MangaChapter;
+  chapters: MangaChapter[]; // Add chapters prop
+  mode: ReadingMode;
+  onBack: () => void;
+  onUpdateChapter: (id: string, data: Partial<MangaChapter>) => void;
+}
+
+const DEFAULT_PRESETS: import('../types').TextPreset[] = [
+    { id: 'p1', name: 'Speech', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 10, paddingY: 10, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
+    { id: 'p2', name: 'Thought', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 10, paddingY: 10, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
+    { id: 'p3', name: 'Narration', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 5, paddingY: 5, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'rectangle', lineWrap: 'auto', textAlign: 'center' },
+    { id: 'p4', name: 'Shouting', fontSize: 3.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 15, paddingY: 15, fontStyle: 'normal', fontWeight: 'bold', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
+    { id: 'p5', name: 'Whisper', fontSize: 1.5, strokeWidth: 0, backgroundColor: 'transparent', paddingX: 5, paddingY: 5, fontStyle: 'italic', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'rectangle', lineWrap: 'auto', textAlign: 'center' }
+];
+
+export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack, onUpdateChapter }) => {
+  // Page State
+  const [allPages, setAllPages] = useState<string[]>([]);
+  const [currentPageIndex, setCurrentPageIndex] = useState(0); 
+  const [isLoadingPages, setIsLoadingPages] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadProgress, setLoadProgress] = useState(0); // 0 to 100
+  const [images, setImages] = useState<Record<string, string>>({});
+  
+  // Script
+  const [scriptLines, setScriptLines] = useState<ScriptLine[]>(chapter.script || []);
+  const [currentScriptChapterId, setCurrentScriptChapterId] = useState<string>(chapter.id);
+  const [showScriptSelector, setShowScriptSelector] = useState(false);
+  const [currentScriptIndex, setCurrentScriptIndex] = useState(chapter.lastScriptIndex || 0); 
+  const [isScriptMinimized, setScriptMinimized] = useState(true);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fontInputRef = useRef<HTMLInputElement>(null);
+
+  const [scriptHistory, setScriptHistory] = useState<ScriptLine[][]>([chapter.script || []]);
+  const [scriptHistoryIndex, setScriptHistoryIndex] = useState(0);
+
+  // Content State
+  const [placedTexts, setPlacedTexts] = useState<Record<string, PlacedDialogue[]>>(chapter.placedTexts || {});
+  const [drawings, setDrawings] = useState<Record<string, PenStroke[]>>(chapter.drawings || {});
+  
+  // Tools
+  const [isDrawingMode, setIsDrawingMode] = useState(false); 
+  const [isMagicWandMode, setIsMagicWandMode] = useState(false);
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser'>('brush');
+  const [brushSize, setBrushSize] = useState(20);
+  const [isResizingBrush, setIsResizingBrush] = useState(false);
+  const [isProcessingWand, setIsProcessingWand] = useState(false);
+  
+  const [isGlobalDragging, setIsGlobalDragging] = useState(false); 
+  const [isResizingHandle, setIsResizingHandle] = useState(false);
+
+  // Text Tools State
+  const [isTextToolsMinimized, setIsTextToolsMinimized] = useState(true);
+  const [isExtraToolsExpanded, setIsExtraToolsExpanded] = useState(false);
+  const [isShapeMode, setIsShapeMode] = useState(false);
+  const [isAutoPasteEnabled, setIsAutoPasteEnabled] = useState(true);
+  const [showShapesManager, setShowShapesManager] = useState(false);
+  const [isAdjustingFromManager, setIsAdjustingFromManager] = useState(false);
+  const [shapeDefaultShape, setShapeDefaultShape] = useState<TextShape>('rectangle');
+  const [shapeDefaultBgColor, setShapeDefaultBgColor] = useState<BackgroundColor>('white');
+  const [defaultShapeWidth, setDefaultShapeWidth] = useState<number | null>(null);
+  const [defaultShapeHeight, setDefaultShapeHeight] = useState<number | null>(null);
+  const [defaultShapePaddingX, setDefaultShapePaddingX] = useState<number | null>(null);
+  const [defaultShapePaddingY, setDefaultShapePaddingY] = useState<number | null>(null);
+
+  // Fonts & Settings
+  const [availableFonts, setAvailableFonts] = useState<string[]>(PREDEFINED_FONTS);
+  const [favoriteFonts, setFavoriteFonts] = useState<string[]>([]);
+  const [showFontList, setShowFontList] = useState(false);
+  const [showSaveToast, setShowSaveToast] = useState(false);
+  const fontListRef = useRef<HTMLDivElement>(null);
+
+  const initialSettings = getGlobalSettings();
+  const [defaultFontSize, setDefaultFontSize] = useState<number>(initialSettings.fontSize); 
+  const [defaultStrokeWidth, setDefaultStrokeWidth] = useState<number>(initialSettings.strokeWidth);
+  const [defaultBgColor, setDefaultBgColor] = useState<BackgroundColor>(initialSettings.backgroundColor);
+  const [defaultPaddingX, setDefaultPaddingX] = useState<number>(initialSettings.paddingX);
+  const [defaultPaddingY, setDefaultPaddingY] = useState<number>(initialSettings.paddingY);
+  const [defaultFontStyle, setDefaultFontStyle] = useState<'normal' | 'italic'>(initialSettings.fontStyle);
+  const [defaultFontWeight, setDefaultFontWeight] = useState<'normal' | 'bold'>(initialSettings.fontWeight);
+  const [defaultFontFamily, setDefaultFontFamily] = useState<string>(initialSettings.fontFamily); 
+  const [defaultLineHeight, setDefaultLineHeight] = useState<number>(initialSettings.lineHeight); 
+  const [defaultShape, setDefaultShape] = useState<TextShape>(initialSettings.shape);
+  const [defaultLineWrap, setDefaultLineWrap] = useState<number | 'auto'>(initialSettings.lineWrap); 
+  const [defaultTextAlign, setDefaultTextAlign] = useState<TextAlign>(initialSettings.textAlign || 'center');
+  const [presets, setPresets] = useState<import('../types').TextPreset[]>(
+    initialSettings.presets && initialSettings.presets.length > 0 
+      ? initialSettings.presets 
+      : DEFAULT_PRESETS
+  );
+  const [activePresetId, setActivePresetId] = useState<string | null>(
+    initialSettings.activePresetId || (DEFAULT_PRESETS.length > 0 ? DEFAULT_PRESETS[0].id : null)
+  );
+
+  const [paddingLocked, setPaddingLocked] = useState(false);
+  const [isAdjustingStyle, setIsAdjustingStyle] = useState(false);
+
+  const handleSaveToPreset = () => {
+    if (!activePresetId) return;
+    
+    let currentData = null;
+    if (selectedTextId && selectedPageName) {
+        currentData = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+    }
+    
+    const updatedPresets = presets.map(p => {
+      if (p.id === activePresetId) {
+        return {
+          ...p,
+          fontSize: currentData ? currentData.fontSize : defaultFontSize,
+          strokeWidth: currentData ? (currentData.strokeWidth || 0) : defaultStrokeWidth,
+          backgroundColor: currentData ? (currentData.backgroundColor || 'white') : defaultBgColor,
+          paddingX: currentData ? (currentData.paddingX || 0) : defaultPaddingX,
+          paddingY: currentData ? (currentData.paddingY || 0) : defaultPaddingY,
+          fontStyle: currentData ? (currentData.fontStyle || 'normal') : defaultFontStyle,
+          fontWeight: currentData ? (currentData.fontWeight || 'normal') : defaultFontWeight,
+          fontFamily: currentData ? (currentData.fontFamily || 'Inter') : defaultFontFamily,
+          lineHeight: currentData ? (currentData.lineHeight || 1.2) : defaultLineHeight,
+          shape: currentData ? (currentData.shape || 'rectangle') : defaultShape,
+          lineWrap: currentData ? (currentData.lineWrap || 'auto') : defaultLineWrap,
+          textAlign: currentData ? (currentData.textAlign || 'center') : defaultTextAlign
+        };
+      }
+      return p;
+    });
+    setPresets(updatedPresets);
+    saveGlobalSettings({ presets: updatedPresets });
+    
+    // Show success toast
+    setShowSaveToast(true);
+    setTimeout(() => setShowSaveToast(false), 2000);
+  };
+
+  const handleApplyPreset = (presetId: string) => {
+      setActivePresetId(presetId);
+      if (!presetId) return;
+      const preset = presets.find(p => p.id === presetId);
+      if (!preset) return;
+
+      setDefaultFontSize(preset.fontSize);
+      setDefaultStrokeWidth(preset.strokeWidth);
+      setDefaultBgColor(preset.backgroundColor);
+      setDefaultPaddingX(preset.paddingX);
+      setDefaultPaddingY(preset.paddingY);
+      setDefaultFontStyle(preset.fontStyle);
+      setDefaultFontWeight(preset.fontWeight);
+      setDefaultFontFamily(preset.fontFamily);
+      setDefaultLineHeight(preset.lineHeight);
+      setDefaultShape(preset.shape);
+      setDefaultLineWrap(preset.lineWrap);
+      setDefaultTextAlign(preset.textAlign);
+
+      // Only update text immediately if NOT in the edit modal
+      if (selectedTextId && selectedPageName && !isEditingText) {
+          handleUpdateText(selectedPageName, selectedTextId, {
+              fontSize: preset.fontSize,
+              strokeWidth: preset.strokeWidth,
+              backgroundColor: preset.backgroundColor,
+              paddingX: preset.paddingX,
+              paddingY: preset.paddingY,
+              fontStyle: preset.fontStyle,
+              fontWeight: preset.fontWeight,
+              fontFamily: preset.fontFamily,
+              lineHeight: preset.lineHeight,
+              shape: preset.shape,
+              lineWrap: preset.lineWrap,
+              textAlign: preset.textAlign
+          }, true);
+      }
+  };
+
+  const handleDeletePreset = (presetId: string) => {
+      setPresets(prev => prev.filter(p => p.id !== presetId));
+      if (activePresetId === presetId) setActivePresetId(null);
+  };
+
+  // History - Initialized from Chapter Data
+  const [history, setHistory] = useState<HistoryState[]>(
+      chapter.history || [{ texts: chapter.placedTexts || {}, drawings: chapter.drawings || {} }]
+  );
+  const [historyIndex, setHistoryIndex] = useState(chapter.historyIndex || 0);
+
+  const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
+  const [selectedPageName, setSelectedPageName] = useState<string | null>(null);
+  
+  // Editor State
+  const [isEditingText, setIsEditingText] = useState(false);
+  const [editingTextValue, setEditingTextValue] = useState('');
+  const [editingScriptIndex, setEditingScriptIndex] = useState<number | null>(null);
+  const [editWordMode, setEditWordMode] = useState(false);
+  const [editDeleteMode, setEditDeleteMode] = useState(false);
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Drawing Refs
+  const currentStrokeRef = useRef<{x: number, y: number}[]>([]);
+  const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
+
+  // View State (Ref-based for performance)
+  const [scale, setScale] = useState(1);
+  const [translate, setTranslate] = useState({ x: 0, y: 0 });
+  
+  const viewStateRef = useRef({ scale: 1, translate: { x: 0, y: 0 } });
+  
+  const containerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pageRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  
+  const placedTextsRef = useRef(placedTexts);
+  const drawingsRef = useRef(drawings);
+  const scriptIndexRef = useRef(currentScriptIndex);
+  const historyRef = useRef(history);
+  const historyIndexRef = useRef(historyIndex);
+  const clickTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [pendingTextPosition, setPendingTextPosition] = useState<{pageName: string, x: number, y: number} | null>(null);
+  const imagesRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+      setScriptLines(chapter.script || []);
+      setCurrentScriptChapterId(chapter.id);
+  }, [chapter.id]);
+
+  useEffect(() => { viewStateRef.current = { scale, translate }; }, [scale, translate]);
+  useEffect(() => { placedTextsRef.current = placedTexts; }, [placedTexts]);
+  useEffect(() => { drawingsRef.current = drawings; }, [drawings]);
+  useEffect(() => { scriptIndexRef.current = currentScriptIndex; }, [currentScriptIndex]);
+  useEffect(() => { historyRef.current = history; }, [history]);
+  useEffect(() => { historyIndexRef.current = historyIndex; }, [historyIndex]);
+  useEffect(() => { imagesRef.current = images; }, [images]);
+
+  useEffect(() => { setFavoriteFonts(getFavoriteFonts()); }, []);
+
+  useEffect(() => {
+    saveGlobalSettings({
+        fontSize: defaultFontSize, strokeWidth: defaultStrokeWidth, backgroundColor: defaultBgColor,
+        paddingX: defaultPaddingX, paddingY: defaultPaddingY, fontStyle: defaultFontStyle,
+        fontWeight: defaultFontWeight, fontFamily: defaultFontFamily, lineHeight: defaultLineHeight, 
+        shape: defaultShape, lineWrap: defaultLineWrap, textAlign: defaultTextAlign,
+        presets, activePresetId
+    });
+  }, [defaultFontSize, defaultStrokeWidth, defaultBgColor, defaultPaddingX, defaultPaddingY, defaultFontStyle, defaultFontWeight, defaultFontFamily, defaultLineHeight, defaultShape, defaultLineWrap, defaultTextAlign, presets, activePresetId]);
+
+  // Persist History on Unmount
+  useEffect(() => {
+      return () => {
+          onUpdateChapter(chapter.id, { 
+              placedTexts: placedTextsRef.current, 
+              drawings: drawingsRef.current, 
+              lastScriptIndex: scriptIndexRef.current,
+              history: historyRef.current, // Save stack
+              historyIndex: historyIndexRef.current // Save position
+          });
+
+          // Memory Cleanup: Revoke all blob URLs created in this session for this chapter
+          Object.values(imagesRef.current).forEach(url => {
+              if (typeof url === 'string' && url.startsWith('blob:')) {
+                  URL.revokeObjectURL(url);
+              }
+          });
+      };
+  }, []);
+
+  // Update History in Parent whenever it changes (Safe redundancy)
+  useEffect(() => {
+      const handler = setTimeout(() => {
+          onUpdateChapter(chapter.id, { 
+              history: history, 
+              historyIndex: historyIndex 
+          });
+      }, 500);
+      return () => clearTimeout(handler);
+  }, [history, historyIndex, chapter.id, onUpdateChapter]);
+
+  useEffect(() => { loadAllFontsToDocument(); }, []);
+
+  useEffect(() => {
+    scriptIndexRef.current = currentScriptIndex;
+    const handler = setTimeout(() => {
+        onUpdateChapter(chapter.id, { lastScriptIndex: currentScriptIndex });
+    }, 500);
+    return () => clearTimeout(handler);
+  }, [currentScriptIndex, chapter.id, onUpdateChapter]);
+
+  useEffect(() => {
+    if (!isScriptMinimized && scriptLines.length > 0) {
+        const timeoutId = setTimeout(() => {
+            const activeLineEl = document.getElementById(`script-line-${currentScriptIndex}`);
+            if (activeLineEl) activeLineEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            
+            const managerLineEl = document.getElementById(`manager-script-line-${currentScriptIndex}`);
+            if (managerLineEl) managerLineEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        }, 100); // Wait for transition to start/finish
+        return () => clearTimeout(timeoutId);
+    }
+  }, [currentScriptIndex, isScriptMinimized, scriptLines.length]);
+
+  useEffect(() => {
+    if (showFontList && fontListRef.current) {
+        const activeFont = selectedTextId && selectedPageName ? placedTexts[selectedPageName]?.find(t => t.id === selectedTextId)?.fontFamily : defaultFontFamily;
+        if (activeFont) {
+            const sorted = getSortedFonts();
+            const index = sorted.indexOf(activeFont);
+            if (index > -1) fontListRef.current.scrollTop = index * 40;
+        }
+    }
+  }, [showFontList]);
+
+  // --- PROGRESSIVE LOADING SYSTEM ---
+  useEffect(() => {
+    let isMounted = true;
+    const loadContent = async () => {
+        // Initial Setup: Get file names first
+        setIsLoadingPages(true);
+        setLoadError(null);
+        setLoadProgress(0);
+        
+        try {
+            if (!chapter.file) {
+                setLoadError("File missing. Please re-upload the ZIP file from the library.");
+                setIsLoadingPages(false);
+                return;
+            }
+            const fileNames = await getZipFileNames(chapter.file);
+            if (!isMounted) return;
+            const sorted = sortPageNames(fileNames);
+            
+            if (sorted.length === 0) {
+                alert("Error: No images found in this ZIP file.");
+                setIsLoadingPages(false);
+                return;
+            }
+
+            // IMMEDIATE UI RENDER: Set pages so structure renders (loader placeholders)
+            setAllPages(sorted);
+            setIsLoadingPages(false); 
+
+            // Background Loading Loop (Progressive)
+            for (let i = 0; i < sorted.length; i++) {
+                if (!isMounted) break;
+                const page = sorted[i];
+                if (!chapter.file) break;
+                const url = await getImageBlob(chapter.file, page);
+                
+                if (url && isMounted) {
+                    // Update React state incrementally to show images as they load
+                    setImages(prev => ({ ...prev, [page]: url }));
+                }
+                
+                // Small yield to let React render updates
+                await new Promise(r => setTimeout(r, 10));
+            }
+
+        } catch (error) {
+            if (isMounted) {
+                console.error("Failed to load zip content", error);
+                setLoadError(error instanceof Error ? error.message : "Failed to read ZIP file.");
+                setIsLoadingPages(false);
+            }
+        }
+    };
+
+    loadContent();
+    return () => { isMounted = false; };
+  }, [chapter.file]);
+
+  useEffect(() => {
+    if (!isLoadingPages && allPages.length > 0) {
+        restoreScrollPosition();
+    }
+  }, [isLoadingPages]);
+
+  const restoreScrollPosition = () => {
+      const progress = getChapterProgress(chapter.id);
+      if (progress && containerRef.current) {
+          const { pageName, offsetY, mode: savedMode } = progress;
+          if (savedMode !== mode) return; // Don't restore if mode changed
+
+          const el = pageRefs.current[pageName];
+          if (el) {
+              const container = containerRef.current;
+              if (mode === 'webtoon') {
+                  const targetScroll = el.offsetTop + (el.offsetHeight * offsetY);
+                  container.scrollTop = targetScroll;
+              } else {
+                  el.scrollIntoView({ behavior: 'auto', inline: 'start' });
+              }
+          }
+      }
+  };
+
+  // --- DRAWING LOGIC ---
+  const redrawCanvas = (pageName: string) => {
+      const canvas = canvasRefs.current[pageName];
+      const pageDrawings = drawingsRef.current[pageName] || [];
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      
+      if (canvas.width === 0 || canvas.height === 0) {
+          const parent = canvas.parentElement;
+          const img = parent?.querySelector('img');
+          if (img && img.naturalWidth) {
+              canvas.width = img.naturalWidth;
+              canvas.height = img.naturalHeight;
+          }
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      pageDrawings.forEach(stroke => {
+          if (stroke.points.length < 2) return;
+          ctx.beginPath();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = (stroke.size / 1000) * canvas.width;
+          if (stroke.isEraser) { ctx.globalCompositeOperation = 'destination-out'; } else { ctx.globalCompositeOperation = 'source-over'; ctx.strokeStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF'; }
+          ctx.moveTo((stroke.points[0].x / 100) * canvas.width, (stroke.points[0].y / 100) * canvas.height);
+          for (let i = 1; i < stroke.points.length - 1; i++) {
+              const p1 = stroke.points[i];
+              const p2 = stroke.points[i + 1];
+              const p1x = (p1.x / 100) * canvas.width;
+              const p1y = (p1.y / 100) * canvas.height;
+              const p2x = (p2.x / 100) * canvas.width;
+              const p2y = (p2.y / 100) * canvas.height;
+              const midX = (p1x + p2x) / 2;
+              const midY = (p1y + p2y) / 2;
+              ctx.quadraticCurveTo(p1x, p1y, midX, midY);
+          }
+          const last = stroke.points[stroke.points.length - 1];
+          ctx.lineTo((last.x / 100) * canvas.width, (last.y / 100) * canvas.height);
+          ctx.stroke();
+      });
+      ctx.globalCompositeOperation = 'source-over';
+
+      if (gestureState.current.isDrawing && gestureState.current.drawingPageName === pageName && currentStrokeRef.current.length > 0) {
+          const points = currentStrokeRef.current;
+          if (points.length < 2) return;
+
+          ctx.beginPath();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = (brushSize / 1000) * canvas.width;
+          
+          if (activeTool === 'eraser') { 
+              ctx.globalCompositeOperation = 'destination-out'; 
+          } else { 
+              ctx.globalCompositeOperation = 'source-over'; 
+              ctx.strokeStyle = defaultBgColor === 'black' ? '#000000' : '#FFFFFF'; 
+          }
+
+          const first = points[0];
+          ctx.moveTo((first.x / 100) * canvas.width, (first.y / 100) * canvas.height);
+
+          for (let i = 1; i < points.length - 1; i++) {
+              const p1 = points[i];
+              const p2 = points[i + 1];
+              const p1x = (p1.x / 100) * canvas.width;
+              const p1y = (p1.y / 100) * canvas.height;
+              const p2x = (p2.x / 100) * canvas.width;
+              const p2y = (p2.y / 100) * canvas.height;
+              const midX = (p1x + p2x) / 2;
+              const midY = (p1y + p2y) / 2;
+              ctx.quadraticCurveTo(p1x, p1y, midX, midY);
+          }
+          const last = points[points.length - 1];
+          ctx.lineTo((last.x / 100) * canvas.width, (last.y / 100) * canvas.height);
+          ctx.stroke();
+          ctx.globalCompositeOperation = 'source-over';
+      }
+  };
+
+  const setupCanvas = (canvas: HTMLCanvasElement, pageName: string) => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const img = parent.querySelector('img');
+      if (img && img.naturalWidth) {
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+      } else {
+          canvas.width = parent.clientWidth * window.devicePixelRatio;
+          canvas.height = parent.clientHeight * window.devicePixelRatio;
+      }
+      redrawCanvas(pageName);
+  };
+
+  const handleImageLoad = (pageName: string, img: HTMLImageElement) => {
+      const canvas = canvasRefs.current[pageName];
+      if (canvas) {
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+          redrawCanvas(pageName);
+      }
+  };
+
+  useEffect(() => { 
+      allPages.forEach(page => { 
+          redrawCanvas(page); 
+      }); 
+  }, [drawings]); 
+
+  // --- Scroll Logic ---
+  const handleScroll = () => {
+      if (containerRef.current && containerRef.current.style.overflow === 'hidden') return;
+      if (viewStateRef.current.scale > 1.05) return;
+      if (!containerRef.current) return;
+      
+      const container = containerRef.current;
+      
+      if (mode === 'manga') {
+          const containerRect = container.getBoundingClientRect();
+          let foundIndex = -1;
+          
+          allPages.forEach((pageName, idx) => {
+              const el = pageRefs.current[pageName];
+              if (el) {
+                  const rect = el.getBoundingClientRect();
+                  const elCenter = rect.left + rect.width / 2;
+                  const containerCenter = containerRect.left + containerRect.width / 2;
+                  if (Math.abs(elCenter - containerCenter) < containerRect.width / 2) { foundIndex = idx; }
+              }
+          });
+          if (foundIndex !== -1 && foundIndex !== currentPageIndex) {
+              setCurrentPageIndex(foundIndex);
+          }
+      } else {
+          const containerTop = container.scrollTop;
+          const containerHeight = container.clientHeight;
+          const center = containerTop + (containerHeight / 3); 
+          let foundIndex = -1;
+          let closestDist = Infinity;
+          allPages.forEach((pageName, idx) => {
+              const el = pageRefs.current[pageName];
+              if (el) {
+                  const { offsetTop } = el;
+                  if (center >= offsetTop && center <= offsetTop + el.offsetHeight) foundIndex = idx;
+                  const dist = Math.abs(containerTop - offsetTop);
+                  if (dist < closestDist) { closestDist = dist; if (foundIndex === -1) foundIndex = idx; }
+              }
+          });
+          if (foundIndex !== -1) {
+              if (foundIndex !== currentPageIndex) setCurrentPageIndex(foundIndex);
+              const el = pageRefs.current[allPages[foundIndex]];
+              if (el) {
+                  const offsetY = mode === 'webtoon' ? (containerTop - el.offsetTop) / el.offsetHeight : 0;
+                  saveChapterProgress(chapter.id, allPages[foundIndex], Math.max(0, offsetY), mode);
+              }
+          }
+      }
+  };
+
+  const addToHistory = React.useCallback((newTexts: Record<string, PlacedDialogue[]>, newDrawings: Record<string, PenStroke[]>) => { 
+      const currentHistory = historyRef.current;
+      const currentIndex = historyIndexRef.current;
+
+      const newHistory = currentHistory.slice(0, currentIndex + 1); 
+      newHistory.push({ texts: newTexts, drawings: newDrawings }); 
+      if (newHistory.length > 20) {
+          newHistory.shift();
+      }
+      setHistory(newHistory); 
+      setHistoryIndex(newHistory.length - 1); 
+  }, []);
+  const handleUndo = () => { if (historyIndex > 0) { const newIndex = historyIndex - 1; setHistoryIndex(newIndex); setPlacedTexts(history[newIndex].texts); setDrawings(history[newIndex].drawings); setSelectedTextId(null); } };
+  const handleRedo = () => { if (historyIndex < history.length - 1) { const newIndex = historyIndex + 1; setHistoryIndex(newIndex); setPlacedTexts(history[newIndex].texts); setDrawings(history[newIndex].drawings); setSelectedTextId(null); } };
+  const updateScriptWithHistory = (newScript: ScriptLine[]) => { const newHistory = scriptHistory.slice(0, scriptHistoryIndex + 1); newHistory.push(newScript); setScriptHistory(newHistory); setScriptHistoryIndex(newHistory.length - 1); setScriptLines(newScript); onUpdateChapter(chapter.id, { script: newScript }); };
+  const handleScriptUndo = () => { if (scriptHistoryIndex > 0) { const newIndex = scriptHistoryIndex - 1; setScriptHistoryIndex(newIndex); setScriptLines(scriptHistory[newIndex]); onUpdateChapter(chapter.id, { script: scriptHistory[newIndex] }); } };
+  const handleScriptRedo = () => { if (scriptHistoryIndex < scriptHistory.length - 1) { const newIndex = scriptHistoryIndex + 1; setScriptHistoryIndex(newIndex); setScriptLines(scriptHistory[newIndex]); onUpdateChapter(chapter.id, { script: scriptHistory[newIndex] }); } };
+
+  const handleSelectScript = (content: ScriptLine[], name: string) => {
+      setScriptLines(content);
+      setCurrentScriptChapterId(name);
+      setShowScriptSelector(false);
+      // Persist the selected script to the chapter data
+      onUpdateChapter(chapter.id, { script: content });
+  };
+  const handleMergeUp = (e: React.MouseEvent, index: number) => { e.stopPropagation(); if (index <= 0) return; const newScript = [...scriptLines]; newScript[index - 1] = { ...newScript[index - 1], text: `${newScript[index - 1].text} ${newScript[index].text}` }; newScript.splice(index, 1); updateScriptWithHistory(newScript); if (currentScriptIndex >= index) setCurrentScriptIndex(Math.max(0, currentScriptIndex - 1)); };
+  const handleMergeDown = (e: React.MouseEvent, index: number) => { e.stopPropagation(); if (index >= scriptLines.length - 1) return; const newScript = [...scriptLines]; newScript[index] = { ...newScript[index], text: `${newScript[index].text} ${newScript[index + 1].text}` }; newScript.splice(index + 1, 1); updateScriptWithHistory(newScript); };
+  const handleScriptNavigate = (direction: -1 | 1) => {
+      const currentIndex = chapters.findIndex(c => c.id === chapter.id);
+      const targetIndex = currentIndex + direction;
+      
+      if (targetIndex >= 0 && targetIndex < chapters.length) {
+          const targetChapter = chapters[targetIndex];
+          const newScript = targetChapter.script || [];
+          
+          if (confirm(`Replace current script with script from "${targetChapter.displayName}"?`)) {
+              updateScriptWithHistory(newScript);
+              setCurrentScriptIndex(0);
+          }
+      }
+  };
+
+  const handleScriptUpload = async (e: React.ChangeEvent<HTMLInputElement>) => { 
+    const file = e.target.files?.[0]; 
+    if (!file) return; 
+    const text = await file.text(); 
+    const parsed = parseScript(text); 
+    setScriptHistory([parsed]); 
+    setScriptHistoryIndex(0); 
+    setScriptLines(parsed); // Update local state immediately
+    setCurrentScriptChapterId(file.name); // Update the header to show the new script's name/number
+    onUpdateChapter(chapter.id, { script: parsed }); 
+    setCurrentScriptIndex(0); 
+    alert(`Imported ${parsed.length} dialogues successfully!`); 
+    if (fileInputRef.current) fileInputRef.current.value = ''; 
+  };
+  const handleCustomFontUpload = async (e: React.ChangeEvent<HTMLInputElement>) => { const file = e.target.files?.[0]; if (!file) return; try { const fontName = await saveFont(file); setAvailableFonts(prev => [fontName, ...prev]); setDefaultFontFamily(fontName); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true); } alert(`Font "${fontName}" loaded!`); } catch (err) { console.error(err); alert("Failed to load font."); } };
+  const handleFontSelect = (fontName: string) => { setDefaultFontFamily(fontName); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true); } setShowFontList(false); };
+  const handleToggleFavorite = (e: React.MouseEvent, font: string) => { e.stopPropagation(); const newFavs = toggleFavoriteFont(font); setFavoriteFonts(newFavs); };
+  const getSortedFonts = () => { return [...availableFonts].sort((a, b) => { const aFav = favoriteFonts.includes(a); const bFav = favoriteFonts.includes(b); if (aFav && !bFav) return -1; if (!aFav && bFav) return 1; return 0; }); };
+  const calculateWidthForLines = (text: string, lines: number, fSize: number) => { const factor = 0.65; const estWidth = (text.length * fSize * factor) / lines; return Math.max(10, Math.min(90, estWidth)); };
+
+  const handleDeleteText = (id: string, pageName: string) => {
+      const updatedTexts = { ...placedTexts, [pageName]: (placedTexts[pageName] || []).filter(t => t.id !== id) };
+      setPlacedTexts(updatedTexts);
+      addToHistory(updatedTexts, drawings);
+      if (selectedTextId === id) {
+          setSelectedTextId(null);
+          setSelectedPageName(null);
+      }
+  };
+
+  const handleImageClick = async (e: React.MouseEvent, pageName: string) => {
+      // Logic for deselection: If we were dragging text, don't deselect.
+      if (gestureState.current.isDragging || gestureState.current.isPinching || gestureState.current.isDraggingText || (gestureState.current as any).justFinishedDragging || isDrawingMode) return;
+      if (selectedTextId) {
+          const selectedText = selectedPageName ? placedTextsRef.current[selectedPageName]?.find(t => t.id === selectedTextId) : null;
+          const isShape = selectedText && (selectedText.isShape || selectedText.text === "");
+          
+          if (isShape && selectedText.text === "" && selectedPageName) {
+              const x = selectedText.x;
+              const y = selectedText.y;
+              const page = selectedPageName;
+              
+              setSelectedTextId(null);
+              setSelectedPageName(null);
+              
+              if (isAutoPasteEnabled) {
+                  let textToPaste = "TEXT"; let autoAdvance = false;
+                  if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { textToPaste = scriptLines[scriptIndexRef.current].text; autoAdvance = true; }
+                  
+                  const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
+                  const wordCount = textToPaste.trim().split(/\s+/).length;
+                  const isShortText = wordCount <= 3;
+
+                  const baseSettings = activePreset ? {
+                      fontSize: activePreset.fontSize,
+                      strokeWidth: activePreset.strokeWidth,
+                      backgroundColor: activePreset.backgroundColor,
+                      paddingX: isShortText ? 0 : activePreset.paddingX,
+                      paddingY: isShortText ? 0 : activePreset.paddingY,
+                      fontStyle: activePreset.fontStyle,
+                      fontWeight: activePreset.fontWeight,
+                      fontFamily: activePreset.fontFamily,
+                      lineHeight: activePreset.lineHeight,
+                      shape: activePreset.shape,
+                      textAlign: activePreset.textAlign,
+                      lineWrap: activePreset.lineWrap
+                  } : {
+                      fontSize: defaultFontSize,
+                      strokeWidth: defaultStrokeWidth,
+                      backgroundColor: defaultBgColor,
+                      paddingX: isShortText ? 0 : defaultPaddingX,
+                      paddingY: isShortText ? 0 : defaultPaddingY,
+                      fontStyle: defaultFontStyle,
+                      fontWeight: defaultFontWeight,
+                      fontFamily: defaultFontFamily,
+                      lineHeight: defaultLineHeight,
+                      shape: defaultShape,
+                      textAlign: defaultTextAlign,
+                      lineWrap: defaultLineWrap
+                  };
+
+                  let finalLineWrap = baseSettings.lineWrap;
+                  if (wordCount > 3) {
+                      finalLineWrap = 4;
+                  } else {
+                      finalLineWrap = 1;
+                  }
+
+                  const effectiveWidth = selectedText.width * (selectedText.scale || 1.0);
+                  const calculatedFontSize = Math.max(1.2, Math.min(baseSettings.fontSize, effectiveWidth * 0.12));
+
+                  // Create a NEW dialogue object on top of the shape
+                  const newId = Math.random().toString(36).substr(2, 9);
+                  const newText: PlacedDialogue = {
+                      id: newId,
+                      text: normalizeText(textToPaste).toUpperCase(),
+                      x: selectedText.x,
+                      y: selectedText.y,
+                      fontSize: calculatedFontSize,
+                      scale: 1.0,
+                      width: effectiveWidth,
+                      rotation: selectedText.rotation || 0,
+                      shape: selectedText.shape || baseSettings.shape,
+                      textAlign: baseSettings.textAlign,
+                      strokeWidth: baseSettings.strokeWidth,
+                      backgroundColor: baseSettings.backgroundColor,
+                      paddingX: baseSettings.paddingX,
+                      paddingY: baseSettings.paddingY,
+                      fontStyle: baseSettings.fontStyle,
+                      fontWeight: baseSettings.fontWeight,
+                      fontFamily: baseSettings.fontFamily,
+                      lineHeight: baseSettings.lineHeight
+                  };
+
+                  // Mark the shape as "filled" in the manager without changing its text
+                  const updatedTexts = { 
+                      ...placedTextsRef.current, 
+                      [page]: [
+                          ...(placedTextsRef.current[page] || []).map(t => 
+                              t.id === selectedTextId ? { ...t, isUsedInManager: true } : t
+                          ),
+                          newText
+                      ]
+                  };
+                  
+                  setPlacedTexts(updatedTexts); 
+                  addToHistory(updatedTexts, drawings); 
+                  
+                  // Disable auto-selection as requested
+                  setSelectedTextId(null);
+                  setSelectedPageName(null); 
+                  
+                  setIsTextToolsMinimized(true); 
+                  if (activePreset) setActivePresetId(activePreset.id);
+                  if (autoAdvance) setCurrentScriptIndex(prev => Math.min(prev + 1, scriptLines.length));
+              }
+              return;
+          }
+
+          setSelectedTextId(null); 
+          setSelectedPageName(null); 
+          setIsTextToolsMinimized(true); 
+          return; 
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
+      const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
+
+      if (clickTimeoutRef.current) clearTimeout(clickTimeoutRef.current);
+      
+      if (gestureState.current.longPressTriggered) {
+          gestureState.current.longPressTriggered = false;
+          return;
+      }
+
+      let textToPaste = "TEXT"; let autoAdvance = false;
+      if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { textToPaste = scriptLines[scriptIndexRef.current].text; autoAdvance = true; }
+      
+      const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
+      const isShortText = textToPaste.trim().split(/\s+/).length <= 3;
+      
+      const baseSettings = activePreset ? {
+          fontSize: activePreset.fontSize,
+          strokeWidth: activePreset.strokeWidth,
+          backgroundColor: activePreset.backgroundColor,
+          paddingX: isShortText ? 0 : activePreset.paddingX,
+          paddingY: isShortText ? 0 : activePreset.paddingY,
+          fontStyle: activePreset.fontStyle,
+          fontWeight: activePreset.fontWeight,
+          fontFamily: activePreset.fontFamily,
+          lineHeight: activePreset.lineHeight,
+          shape: activePreset.shape,
+          textAlign: activePreset.textAlign,
+          lineWrap: activePreset.lineWrap
+      } : {
+          fontSize: defaultFontSize,
+          strokeWidth: defaultStrokeWidth,
+          backgroundColor: defaultBgColor,
+          paddingX: isShortText ? 0 : defaultPaddingX,
+          paddingY: isShortText ? 0 : defaultPaddingY,
+          fontStyle: defaultFontStyle,
+          fontWeight: defaultFontWeight,
+          fontFamily: defaultFontFamily,
+          lineHeight: defaultLineHeight,
+          shape: defaultShape,
+          textAlign: defaultTextAlign,
+          lineWrap: defaultLineWrap
+      };
+
+      // Auto-wrap long text
+      const wordCount = textToPaste.trim().split(/\s+/).length;
+      let finalLineWrap = baseSettings.lineWrap;
+      if (wordCount > 3) {
+          finalLineWrap = 4; // wrap into 4 lines roughly
+      } else {
+          finalLineWrap = 1; // single line
+      }
+
+      const linesForCalc = typeof finalLineWrap === 'number' ? finalLineWrap : 1;
+      const calculatedWidth = calculateWidthForLines(textToPaste, linesForCalc, baseSettings.fontSize);
+      
+      // Calculate height based on font size and line height
+      const lhFactor = 1.2 + (baseSettings.lineHeight * 0.1);
+      const pixelFontSize = (baseSettings.fontSize / 100) * rect.width;
+      const estimatedHeightPx = pixelFontSize * lhFactor * linesForCalc;
+      const calculatedHeight = (estimatedHeightPx / rect.height) * 100;
+
+      if (isMagicWandMode) {
+        setIsProcessingWand(true);
+        try {
+            const bounds = await detectBubbleArea(images[pageName], xPercent, yPercent);
+            let finalX = bounds ? bounds.x : xPercent; 
+            let finalY = bounds ? bounds.y : yPercent; 
+            let finalWidth = bounds ? bounds.width * 0.85 : calculatedWidth; 
+            if (typeof finalLineWrap === 'number' && !bounds) { 
+                finalWidth = calculateWidthForLines(textToPaste, finalLineWrap as number, baseSettings.fontSize); 
+            } 
+            let finalFontSize = bounds ? Math.max(1.5, Math.min(4, bounds.width * 0.15)) : baseSettings.fontSize;
+            let finalHeight = bounds ? bounds.height * 0.85 : calculatedHeight;
+            
+            const newText: PlacedDialogue = { 
+                id: Math.random().toString(36).substr(2, 9), 
+                text: normalizeText(textToPaste).toUpperCase(), 
+                x: finalX, 
+                y: finalY, 
+                fontSize: finalFontSize, 
+                scale: 1.0, 
+                width: finalWidth, 
+                height: finalHeight,
+                rotation: 0, 
+                shape: baseSettings.shape, 
+                textAlign: baseSettings.textAlign, 
+                strokeWidth: baseSettings.strokeWidth, 
+                backgroundColor: baseSettings.backgroundColor, 
+                paddingX: baseSettings.paddingX, 
+                paddingY: baseSettings.paddingY, 
+                fontStyle: baseSettings.fontStyle, 
+                fontWeight: baseSettings.fontWeight, 
+                fontFamily: baseSettings.fontFamily, 
+                lineHeight: baseSettings.lineHeight 
+            };
+            const updatedTexts = { ...placedTexts, [pageName]: [...(placedTexts[pageName] || []), newText] };
+            setPlacedTexts(updatedTexts); 
+            addToHistory(updatedTexts, drawings); 
+            setSelectedTextId(newText.id); 
+            setSelectedPageName(pageName); 
+            setIsTextToolsMinimized(true); 
+            if (activePreset) setActivePresetId(activePreset.id);
+            if (autoAdvance) setCurrentScriptIndex(prev => prev + 1);
+        } catch (error) { console.error("Magic Wand failed", error); } finally { setIsProcessingWand(false); } return;
+      }
+      clickTimeoutRef.current = setTimeout(() => {
+          const newText: PlacedDialogue = { 
+              id: Math.random().toString(36).substr(2, 9), 
+              text: normalizeText(textToPaste).toUpperCase(), 
+              x: xPercent, 
+              y: yPercent, 
+              fontSize: baseSettings.fontSize, 
+              scale: 1.0, 
+              width: typeof finalLineWrap === 'number' ? calculateWidthForLines(textToPaste, finalLineWrap as number, baseSettings.fontSize) : calculatedWidth, 
+              height: calculatedHeight,
+              rotation: 0, 
+              shape: baseSettings.shape, 
+              textAlign: baseSettings.textAlign, 
+              strokeWidth: baseSettings.strokeWidth, 
+              backgroundColor: baseSettings.backgroundColor, 
+              paddingX: baseSettings.paddingX, 
+              paddingY: baseSettings.paddingY, 
+              fontStyle: baseSettings.fontStyle, 
+              fontWeight: baseSettings.fontWeight, 
+              fontFamily: baseSettings.fontFamily, 
+              lineHeight: baseSettings.lineHeight 
+          };
+          const updatedTexts = { ...placedTexts, [pageName]: [...(placedTexts[pageName] || []), newText] };
+          setPlacedTexts(updatedTexts); 
+          addToHistory(updatedTexts, drawings); 
+          setSelectedTextId(newText.id); 
+          setSelectedPageName(pageName); 
+          setIsTextToolsMinimized(true); 
+          if (activePreset) setActivePresetId(activePreset.id);
+          if (autoAdvance) setCurrentScriptIndex(prev => prev + 1);
+          clickTimeoutRef.current = null;
+      }, 250); 
+  };
+
+  const handleLongPress = (clientX: number, clientY: number, pageName: string, target: HTMLElement) => {
+      // Long press shape creation removed as per user request.
+      // Text boxes now act as shapes that can be resized.
+  };
+
+  const handleZoomReset = () => {
+      const container = containerRef.current;
+      if (!container) return;
+      const currentScale = viewStateRef.current.scale;
+      const currentTrans = viewStateRef.current.translate;
+      const cx = window.innerWidth / 2;
+      const cy = window.innerHeight / 2;
+      const contentX = (cx - currentTrans.x) / currentScale;
+      const contentY = (cy - currentTrans.y) / currentScale;
+
+      viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
+      setScale(1);
+      setTranslate({ x: 0, y: 0 });
+      if (contentRef.current) contentRef.current.style.transform = 'translate(0px, 0px) scale(1)';
+      
+      container.style.overflowX = mode === 'manga' ? 'auto' : 'hidden';
+      container.style.overflowY = mode === 'webtoon' ? 'auto' : 'hidden';
+      
+      if (mode === 'webtoon') {
+          container.scrollTop = contentY - (window.innerHeight / 2);
+      } else if (mode === 'manga') {
+          container.scrollLeft = contentX - (window.innerWidth / 2);
+      }
+  };
+
+  const handleImageDoubleClick = (e: React.MouseEvent, pageName: string) => { 
+      if (isDrawingMode || isMagicWandMode) return; 
+      if (clickTimeoutRef.current) { clearTimeout(clickTimeoutRef.current); clickTimeoutRef.current = null; } 
+      const rect = e.currentTarget.getBoundingClientRect(); 
+      const x = ((e.clientX - rect.left) / rect.width) * 100; 
+      const y = ((e.clientY - rect.top) / rect.height) * 100; 
+      
+      // Use active preset if available, otherwise default to first
+      const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
+      if (activePreset) setActivePresetId(activePreset.id);
+      
+      setPendingTextPosition({ pageName, x, y }); 
+      setEditingTextValue(''); 
+      setIsEditingText(true); 
+  };
+  const handleUpdateText = React.useCallback((pageName: string, id: string, updates: Partial<PlacedDialogue>, saveToHistory = false) => { 
+      setPlacedTexts(prev => { 
+          const pageTexts = prev[pageName] || [];
+          const updatedPageTexts = pageTexts.map(t => {
+              if (t.id === id) {
+                  const updated = { ...t, ...updates };
+                  // If it's a shape (empty text), update the default shape properties
+                  if (updated.text === "") {
+                      if (updates.width !== undefined) setDefaultShapeWidth(updates.width);
+                      if (updates.height !== undefined) setDefaultShapeHeight(updates.height);
+                      if (updates.paddingX !== undefined) setDefaultShapePaddingX(updates.paddingX);
+                      if (updates.paddingY !== undefined) setDefaultShapePaddingY(updates.paddingY);
+                      if (updates.shape !== undefined) setShapeDefaultShape(updates.shape);
+                      if (updates.backgroundColor !== undefined) setShapeDefaultBgColor(updates.backgroundColor);
+                  }
+                  return updated;
+              }
+              return t;
+          });
+          const newState = { ...prev, [pageName]: updatedPageTexts }; 
+          if (saveToHistory) {
+              // Use functional update for drawings to ensure latest state
+              setDrawings(currentDrawings => {
+                  addToHistory(newState, currentDrawings);
+                  return currentDrawings;
+              });
+          }
+          return newState; 
+      }); 
+  }, [addToHistory]);
+  const saveEditedText = () => { 
+      if (editingScriptIndex !== null) { 
+          const newScript = [...scriptLines]; 
+          newScript[editingScriptIndex] = { ...newScript[editingScriptIndex], text: editingTextValue }; 
+          updateScriptWithHistory(newScript); 
+          setEditingScriptIndex(null); 
+          setIsEditingText(false); 
+          return; 
+      } 
+      
+      if (selectedTextId && selectedPageName) { 
+          const currentStyle = {
+              fontSize: defaultFontSize,
+              strokeWidth: defaultStrokeWidth,
+              backgroundColor: defaultBgColor,
+              paddingX: defaultPaddingX,
+              paddingY: defaultPaddingY,
+              fontStyle: defaultFontStyle,
+              fontWeight: defaultFontWeight,
+              fontFamily: defaultFontFamily,
+              lineHeight: defaultLineHeight,
+              shape: defaultShape,
+              textAlign: defaultTextAlign,
+              lineWrap: defaultLineWrap
+          };
+          const newState = { 
+              ...placedTexts, 
+              [selectedPageName]: placedTexts[selectedPageName].map(t => 
+                  t.id === selectedTextId ? { ...t, text: normalizeText(editingTextValue).toUpperCase(), ...currentStyle } : t
+              ) 
+          }; 
+          setPlacedTexts(newState); 
+          addToHistory(newState, drawings); 
+      } else if (pendingTextPosition) { 
+          const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
+          const wordCount = editingTextValue.trim().split(/\s+/).length;
+          const isShortText = wordCount <= 3;
+
+          const baseSettings = activePreset ? {
+              fontSize: activePreset.fontSize,
+              strokeWidth: activePreset.strokeWidth,
+              backgroundColor: activePreset.backgroundColor,
+              paddingX: isShortText ? 0 : activePreset.paddingX,
+              paddingY: isShortText ? 0 : activePreset.paddingY,
+              fontStyle: activePreset.fontStyle,
+              fontWeight: activePreset.fontWeight,
+              fontFamily: activePreset.fontFamily,
+              lineHeight: activePreset.lineHeight,
+              shape: activePreset.shape,
+              textAlign: activePreset.textAlign,
+              lineWrap: activePreset.lineWrap
+          } : {
+              fontSize: defaultFontSize,
+              strokeWidth: defaultStrokeWidth,
+              backgroundColor: defaultBgColor,
+              paddingX: isShortText ? 0 : defaultPaddingX,
+              paddingY: isShortText ? 0 : defaultPaddingY,
+              fontStyle: defaultFontStyle,
+              fontWeight: defaultFontWeight,
+              fontFamily: defaultFontFamily,
+              lineHeight: defaultLineHeight,
+              shape: defaultShape,
+              textAlign: defaultTextAlign,
+              lineWrap: defaultLineWrap
+          };
+
+          let finalLineWrap = baseSettings.lineWrap;
+          if (wordCount > 3) {
+              finalLineWrap = 4;
+          } else {
+              finalLineWrap = 1;
+          }
+
+          const newText: PlacedDialogue = { 
+              id: Math.random().toString(36).substr(2, 9), 
+              text: normalizeText(editingTextValue).toUpperCase(), 
+              x: pendingTextPosition.x, 
+              y: pendingTextPosition.y, 
+              fontSize: baseSettings.fontSize, 
+              scale: 1.0, 
+              width: typeof finalLineWrap === 'number' ? calculateWidthForLines(editingTextValue, finalLineWrap as number, baseSettings.fontSize) : 15, 
+              rotation: 0, 
+              shape: baseSettings.shape, 
+              textAlign: baseSettings.textAlign, 
+              strokeWidth: baseSettings.strokeWidth, 
+              backgroundColor: baseSettings.backgroundColor, 
+              paddingX: baseSettings.paddingX, 
+              paddingY: baseSettings.paddingY, 
+              fontStyle: baseSettings.fontStyle, 
+              fontWeight: baseSettings.fontWeight, 
+              fontFamily: baseSettings.fontFamily, 
+              lineHeight: baseSettings.lineHeight 
+          }; 
+          const newState = { ...placedTexts, [pendingTextPosition.pageName]: [...(placedTexts[pendingTextPosition.pageName] || []), newText] }; 
+          setPlacedTexts(newState); 
+          addToHistory(newState, drawings); 
+          setSelectedTextId(newText.id); 
+          setSelectedPageName(pendingTextPosition.pageName); 
+          if (activePreset) setActivePresetId(activePreset.id);
+          setPendingTextPosition(null); 
+      } 
+      setIsEditingText(false); 
+  };
+  const handleHinglishConversion = () => {
+      if (!editingTextValue.trim()) return;
+      
+      const mapping: Record<string, string> = {
+          'अ': 'a', 'आ': 'a', 'इ': 'i', 'ई': 'i', 'उ': 'u', 'ऊ': 'u', 'ऋ': 'ri', 'ए': 'e', 'ऐ': 'ai', 'ओ': 'o', 'औ': 'au',
+          'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'n',
+          'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh', 'ञ': 'n',
+          'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n',
+          'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n',
+          'प': 'p', 'फ': 'f', 'ब': 'b', 'भ': 'bh', 'म': 'm',
+          'य': 'y', 'र': 'r', 'ल': 'l', 'व': 'v', 'श': 'sh', 'ष': 'sh', 'स': 's', 'ह': 'h',
+          'ा': 'a', 'ि': 'i', 'ी': 'i', 'ु': 'u', 'ू': 'u', 'ृ': 'ri', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 
+          'ं': 'n', 'ँ': 'n', 'ः': 'h', '्': '', '़': '',
+          // Advanced Mapping
+          'क्ष': 'ksh', 'त्र': 'tr', 'ज्ञ': 'gy', 'श्र': 'shr',
+          'क़': 'q', 'ख़': 'kh', 'ग़': 'gh', 'ज़': 'z', 'ड़': 'd', 'ढ़': 'dh', 'फ़': 'f',
+          'ऑ': 'o', 'ॉ': 'o'
+      };
+
+      let text = editingTextValue;
+      
+      // Mega Common words mapping
+      const commonWords: Record<string, string> = {
+          // --- Pronouns ---
+          'मैं': 'main', 'हम': 'hum', 'मुझे': 'mujhe', 'हमें': 'hamein', 'मेरा': 'mera', 'मेरी': 'meri', 'मेरे': 'mere', 'हमारा': 'hamara', 'हमारी': 'hamari', 'हमारे': 'hamare',
+          'तुम': 'tum', 'तुम्हें': 'tumhein', 'तुम्हारा': 'tumhara', 'तुम्हारी': 'tumhari', 'तुम्हारे': 'tumhare',
+          'आप': 'aap', 'आपका': 'aapka', 'आपकी': 'aapki', 'आपके': 'aapke',
+          'वो': 'woh', 'यह': 'yeh', 'वह': 'woh', 'उसका': 'uska', 'उसकी': 'uski', 'उसके': 'uske', 'इसका': 'iska', 'इसकी': 'iski', 'इसके': 'iske', 'उनका': 'unka', 'उनकी': 'unki', 'उनके': 'unke',
+          // --- Prepositions & Conjunctions ---
+          'में': 'mein', 'और': 'aur', 'कि': 'ki', 'की': 'ki', 'का': 'ka', 'के': 'ke', 'को': 'ko', 'से': 'se', 'पर': 'par', 'तो': 'toh', 'तक': 'tak', 'भी': 'bhi', 'या': 'ya', 'लेकिन': 'lekin', 'मगर': 'magar', 'क्योंकि': 'kyunki', 'इसलिए': 'isliye', 'अगर': 'agar', 'ही': 'hi',
+          // --- Question Words ---
+          'क्या': 'kya', 'क्यों': 'kyun', 'कैसे': 'kaise', 'कब': 'kab', 'कहाँ': 'kahan', 'कौन': 'kaun', 'किसने': 'kisne', 'किसको': 'kisko', 'कितना': 'kitna', 'कितne': 'kitne', 'कितनी': 'kitni', 'किधर': 'kidhar',
+          // --- Common Verbs & Auxiliaries ---
+          'है': 'hai', 'हैं': 'hain', 'हूँ': 'hoon', 'हो': 'ho', 'था': 'tha', 'थी': 'thi', 'थे': 'the', 'होगा': 'hoga', 'होगी': 'hogi', 'होंगे': 'honge',
+          'कर': 'kar', 'रहा': 'raha', 'रही': 'rahi', 'रहे': 'rehe', 'चाहिए': 'chahiye', 'चाहिये': 'chahiye', 'गया': 'gaya', 'गई': 'gayi', 'गए': 'gaye', 'हुआ': 'hua', 'हुई': 'hui', 'हुए': 'hue',
+          'करूंगा': 'karunga', 'करूंगी': 'karungi', 'जाऊंगा': 'jaunga', 'जाऊंगी': 'jaungi', 'आएगा': 'aayega', 'जाएगा': 'jayega',
+          'लिए': 'liye', 'लिये': 'liye', 'गयी': 'gayi', 'आया': 'aaya', 'आयी': 'aayi', 'आई': 'aayi', 'किया': 'kiya', 'दिया': 'diya', 'लिया': 'liya', 'पिया': 'piya', 'जाइए': 'jaiye', 'खाइए': 'khaiye', 'बताइए': 'bataiye', 'सोचिए': 'sochiye', 'देखिये': 'dekhiye',
+          // --- Adverbs & Time ---
+          'आज': 'aaj', 'कल': 'kal', 'परसों': 'parson', 'अब': 'ab', 'अभी': 'abhi', 'बाद': 'baad', 'पहले': 'pehle', 'यहाँ': 'yahan', 'वहाँ': 'wahan', 'जहाँ': 'jahan', 'तहाँ': 'tahan',
+          // --- Common Words & Fillers ---
+          'बहुत': 'bahut', 'ज्यादा': 'jyada', 'ज़्यादा': 'zyada', 'ज़्यादा': 'zyada', 'कम': 'kam', 'अच्छा': 'achha', 'ठीक': 'theek', 'नहीं': 'nahi', 'हाँ': 'haan', 'जी': 'ji', 'अरे': 'arey', 'यार': 'yaar', 'भाई': 'bhai', 'मतलब': 'matlab', 'शायद': 'shayad', 'सच': 'sach', 'बिल्कुल': 'bilkul', 'ज़रूर': 'zaroor', 'जरूर': 'jaroor', 'दोस्त': 'dost', 'प्यार': 'pyaar', 'बात': 'baat', 'लोग': 'log', 'दिल': 'dil', 'कोई': 'koi', 'कुछ': 'kuch',
+          // --- The 'W' Fix ---
+          'वाला': 'wala', 'वाले': 'wale', 'वाली': 'wali', 'वहीं': 'wahin', 'वैसे': 'waise', 'वैसा': 'waisa', 'वैसेही': 'waisehi', 'वापस': 'wapas', 'वक्त': 'waqt', 'वजह': 'wajah', 'वरना': 'warna', 'वगैरह': 'wagerah', 'वादा': 'waada', 'वही': 'wahi',
+          // --- Double Consonants ---
+          'बच्चा': 'bachha', 'कच्चा': 'kachha', 'पक्का': 'pakka', 'सच्चा': 'sachha', 'चक्कर': 'chakkar', 'टक्कर': 'takkar', 'गुस्सा': 'gussa', 'कुत्ता': 'kutta', 'उल्लू': 'ullu', 'मम्मी': 'mummy', 'पापा': 'papa',
+          // --- Tricky Sounds ---
+          'ख़राब': 'kharab', 'खराब': 'kharab', 'ख़ुशी': 'khushi', 'खुशी': 'khushi', 'ज़िंदगी': 'zindagi', 'जिंदगी': 'zindagi', 'खयाल': 'khayal', 'ख़याल': 'khayal',
+          // --- Quantity & Quality ---
+          'थोड़ा': 'thoda', 'थोड़ा': 'thoda', 'ऐसा': 'aisa', 'ऐसे': 'aise', 'जैसा': 'jaise', 'जैसे': 'jaise', 'कैसा': 'kaisa', 'इतना': 'itna', 'जितना': 'jitna',
+          // --- Slang & Daily Use ---
+          'ओए': 'oye', 'भैया': 'bhaiya', 'दीदी': 'didi', 'झूठ': 'jhooth', 'मजा': 'maza', 'मज़ा': 'maza', 'बकवास': 'bakwas', 'पागल': 'pagal', 'दिमाग': 'dimag', 'बेकार': 'bekar',
+          // --- English Loan Words ---
+          'प्लीज': 'please', 'प्लीज़': 'please', 'सॉरी': 'sorry', 'टाइम': 'time', 'स्कूल': 'school', 'फोन': 'phone', 'नंबर': 'number',
+          // --- Greetings & Relations ---
+          'नमस्ते': 'namaste', 'शुक्रिया': 'shukriya', 'धन्यवाद': 'dhanyawad', 'माफ': 'maaf', 'भगवान': 'bhagwan', 'अम्मा': 'amma', 'अप्पा': 'appa', 'उन्नी': 'unnie', 'ओप्पा': 'oppa'
+      };
+
+      Object.entries(commonWords).forEach(([hi, en]) => {
+          text = text.replace(new RegExp(hi, 'g'), en);
+      });
+
+      const vowels = ['ा', 'ि', 'ी', 'ु', 'ू', 'ृ', 'े', 'ै', 'ो', 'ौ', '्', 'ं', 'ँ', '़'];
+      let result = '';
+      
+      for (let i = 0; i < text.length; i++) {
+          const char = text[i];
+          const nextChar = text[i + 1];
+
+          if (mapping[char] !== undefined) {
+              result += mapping[char];
+              const isConsonant = char >= 'क' && char <= 'ह';
+              if (isConsonant) {
+                  if (!nextChar || (!vowels.includes(nextChar) && mapping[nextChar] !== undefined)) {
+                      result += 'a';
+                  }
+              }
+          } else {
+              result += char;
+          }
+      }
+      
+      // Smart Cleaning Logic
+      let finalResult = result;
+      
+      // 1. Schwa deletion (Remove trailing 'a' at end of words)
+      finalResult = finalResult.replace(/([^aeiou])a\b/gi, '$1');
+
+      // 2. Fix typical patterns
+      finalResult = finalResult
+          .replace(/aa/g, 'aa') 
+          .replace(/ii/g, 'i') 
+          .replace(/uu/g, 'u') 
+          .replace(/ee/g, 'ee') 
+          .replace(/iy/g, 'iy') 
+          .replace(/ew/g, 'ev') 
+          .replace(/nch/g, 'nch') 
+          .replace(/n([bp])/g, 'm$1'); 
+
+      // 3. Cleanup multiple spaces
+      finalResult = finalResult.replace(/\s+/g, ' ').trim();
+
+      // Capitalize first letter of each sentence
+      if (finalResult.length > 0) {
+          finalResult = finalResult.split('. ').map(s => s.charAt(0).toUpperCase() + s.slice(1)).join('. ');
+      }
+
+      setEditingTextValue(normalizeText(finalResult));
+  };
+  const handleEditControl = (action: 'up' | 'down' | 'left' | 'right' | 'clear') => {
+      if (!editTextareaRef.current) return;
+      const ta = editTextareaRef.current;
+      ta.focus();
+      
+      // Always normalize the current value before processing
+      const originalVal = ta.value;
+      const val = normalizeText(originalVal);
+      if (val !== originalVal) {
+          setEditingTextValue(val);
+      }
+      
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      
+      if (action === 'clear') {
+          setEditingTextValue('');
+          return;
+      }
+      
+      const getPrevWordPos = (text: string, current: number) => {
+          if (current === 0) return 0;
+          const sub = text.substring(0, current).trimEnd();
+          const lastSpace = sub.lastIndexOf(' ');
+          if (lastSpace === -1) return 0;
+          return lastSpace + 1;
+      };
+      
+      const getNextWordPos = (text: string, current: number) => {
+          if (current >= text.length) return text.length;
+          const nextSpace = text.indexOf(' ', current);
+          if (nextSpace === -1) return text.length;
+          return nextSpace + 1;
+      };
+      
+      let newPos = start;
+      let newVal = val;
+      
+      if (action === 'up') {
+          const prevLine = val.substring(0, start).lastIndexOf('\n');
+          newPos = prevLine !== -1 ? prevLine : 0;
+      } else if (action === 'down') {
+          const nextLine = val.indexOf('\n', start);
+          newPos = nextLine !== -1 ? nextLine + 1 : val.length;
+      } else if (action === 'left') {
+          if (editWordMode) {
+              newPos = getPrevWordPos(val, start);
+          } else {
+              newPos = Math.max(0, start - 1);
+          }
+          
+          if (editDeleteMode) {
+              const removeLen = start - newPos;
+              if (removeLen > 0) {
+                  newVal = val.slice(0, newPos) + val.slice(start);
+                  setEditingTextValue(newVal);
+                  setTimeout(() => {
+                      if (editTextareaRef.current) editTextareaRef.current.setSelectionRange(newPos, newPos);
+                  }, 0);
+                  return;
+              }
+          }
+      } else if (action === 'right') {
+          if (editWordMode) {
+              newPos = getNextWordPos(val, start);
+          } else {
+              newPos = Math.min(val.length, start + 1);
+          }
+          
+          if (editDeleteMode) {
+              const removeLen = newPos - start;
+              if (removeLen > 0) {
+                  newVal = val.slice(0, start) + val.slice(newPos);
+                  setEditingTextValue(newVal);
+                  setTimeout(() => {
+                      if (editTextareaRef.current) editTextareaRef.current.setSelectionRange(start, start);
+                  }, 0);
+                  return;
+              }
+          }
+      }
+      
+      setTimeout(() => {
+          if (editTextareaRef.current) editTextareaRef.current.setSelectionRange(newPos, newPos);
+      }, 0);
+  };
+  const handleDeleteSelected = () => { const newTexts = { ...placedTexts }; Object.keys(newTexts).forEach(key => { newTexts[key] = newTexts[key].filter(t => t.id !== selectedTextId); }); setPlacedTexts(newTexts); addToHistory(newTexts, drawings); setSelectedTextId(null); setSelectedPageName(null); };
+  const handleDuplicateText = () => { if (!selectedTextId || !selectedPageName) return; const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId); if (!currentText) return; const newText: PlacedDialogue = { ...currentText, id: Math.random().toString(36).substr(2, 9), x: currentText.x + 2, y: currentText.y + 2 }; const updatedTexts = { ...placedTexts, [selectedPageName]: [...(placedTexts[selectedPageName] || []), newText] }; setPlacedTexts(updatedTexts); addToHistory(updatedTexts, drawings); setSelectedTextId(newText.id); };
+  
+  const currentTextData = selectedTextId && selectedPageName ? placedTexts[selectedPageName]?.find(t => t.id === selectedTextId) : null;
+  const currentSizePreset = currentTextData ? Math.round(currentTextData.fontSize) : Math.round(defaultFontSize); const currentStrokePreset = currentTextData ? (currentTextData.strokeWidth || 0) : defaultStrokeWidth; const currentLineHeightPreset = currentTextData ? (currentTextData.lineHeight || 0) : defaultLineHeight; const currentAlign = currentTextData ? (currentTextData.textAlign || 'center') : 'center'; const currentShape = currentTextData ? (currentTextData.shape || defaultShape) : defaultShape; const currentPadX = currentTextData ? (currentTextData.paddingX || 0) : defaultPaddingX; const currentPadY = currentTextData ? (currentTextData.paddingY || 0) : defaultPaddingY;
+  const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultFontSize(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true); }; const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); }; const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); }; const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); }; const handleFontWeightToggle = () => { const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold'; setDefaultFontWeight(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true); }; const handleFontStyleToggle = () => { const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic'; setDefaultFontStyle(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true); }; const handleCaseToggle = () => { if (selectedTextId && selectedPageName && currentTextData) { const txt = currentTextData.text; let nextTxt = txt; if (txt === txt.toUpperCase()) nextTxt = txt.toLowerCase(); else if (txt === txt.toLowerCase()) nextTxt = txt.charAt(0).toUpperCase() + txt.slice(1); else nextTxt = txt.toUpperCase(); handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt }, true); } }; 
+  const handleBgColorToggle = () => { const current = currentTextData?.backgroundColor || (!currentTextData && defaultBgColor) || 'white'; let next: BackgroundColor = 'white'; if (current === 'white') next = 'black'; else if (current === 'black') next = 'transparent'; else next = 'white'; setDefaultBgColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: next }, true); }; 
+  const handleLineWrapPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { 
+      const val = e.target.value; 
+      const numVal = val === 'auto' ? 'auto' : parseInt(val); 
+      setDefaultLineWrap(numVal); 
+      if (selectedTextId && selectedPageName && currentTextData) { 
+          const lines = typeof numVal === 'number' ? numVal : 1;
+          const newWidth = calculateWidthForLines(currentTextData.text, lines, currentTextData.fontSize); 
+          handleUpdateText(selectedPageName, selectedTextId, { width: newWidth, lineWrap: numVal }, true); 
+      } 
+  };
+  const toggleShape = () => { 
+      const next: TextShape = (currentShape === 'rectangle') ? 'ellipse' : 'rectangle'; 
+      setDefaultShape(next);
+      if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { shape: next }, true); 
+  }; 
+  const handleStyleInteractionStart = () => { setIsAdjustingStyle(true); }; 
+  const handleStyleInteractionEnd = () => { setIsAdjustingStyle(false); addToHistory(placedTexts, drawings); }; const handlePaddingXChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingX(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingX: val }; if (paddingLocked) { setDefaultPaddingY(val); updates.paddingY = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } }; const handlePaddingYChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingY(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingY: val }; if (paddingLocked) { setDefaultPaddingX(val); updates.paddingX = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } };
+
+  // Gesture Logic...
+  const gestureState = useRef({ isDragging: false, isPinching: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false });
+  const getDistance = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
+  const getCenter = (p1: React.PointerEvent, p2: React.PointerEvent) => ({ x: (p1.clientX + p2.clientX) / 2, y: (p1.clientY + p2.clientY) / 2 });
+  const activePointers = useRef<Map<number, React.PointerEvent>>(new Map());
+
+  const handleTextDragEnd = React.useCallback(() => setIsGlobalDragging(false), []);
+  const handleTextResizeStart = React.useCallback(() => { setIsResizingHandle(true); gestureState.current.isResizingHandle = true; }, []);
+  const handleTextResizeEnd = React.useCallback(() => { setIsResizingHandle(false); gestureState.current.isResizingHandle = false; }, []);
+  const handleTextRotateStart = React.useCallback(() => { setIsResizingHandle(true); gestureState.current.isRotating = true; }, []);
+  const handleTextRotateEnd = React.useCallback(() => { setIsResizingHandle(false); gestureState.current.isRotating = false; }, []);
+  const handleTextDoubleClick = React.useCallback((txt: string) => { setEditingTextValue(normalizeText(txt)); setIsEditingText(true); }, []);
+
+  const handleTextDragStart = React.useCallback((e: React.PointerEvent, textId: string, pageName: string) => {
+      const currentPlacedTexts = placedTextsRef.current;
+      const text = currentPlacedTexts[pageName]?.find(t => t.id === textId);
+      if (!text) return;
+      if (textId !== selectedTextId) { setSelectedTextId(textId); setSelectedPageName(pageName); setIsTextToolsMinimized(true); }
+      gestureState.current.potentialTextDrag = true;
+      gestureState.current.draggingTextId = textId;
+      gestureState.current.draggingPageName = pageName;
+      gestureState.current.startX = e.clientX;
+      gestureState.current.startY = e.clientY;
+      gestureState.current.initialTextX = text.x;
+      gestureState.current.initialTextY = text.y;
+      
+      // Cache elements for smooth sync
+      gestureState.current.cachedDragElements = Array.from(document.querySelectorAll(`[data-text-id="${textId}"]`)) as HTMLElement[];
+  }, [selectedTextId]);
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    const target = e.target as HTMLElement;
+    activePointers.current.set(e.pointerId, e);
+    const pointers = Array.from(activePointers.current.values()) as React.PointerEvent[];
+    const isZoomed = Math.abs(scale - 1) > 0.001;
+    target.setPointerCapture(e.pointerId);
+
+    // Long Press Detection
+    if (pointers.length === 1 && !isDrawingMode && !isMagicWandMode) {
+        const pageEl = target.closest('[data-page-name]') as HTMLElement;
+        if (pageEl && target.tagName === 'IMG') {
+            const pageName = pageEl.getAttribute('data-page-name');
+            if (pageName) {
+                if (gestureState.current.longPressTimer) clearTimeout(gestureState.current.longPressTimer);
+                gestureState.current.longPressTriggered = false;
+                gestureState.current.startX = e.clientX;
+                gestureState.current.startY = e.clientY;
+                gestureState.current.longPressTimer = setTimeout(() => {
+                    handleLongPress(e.clientX, e.clientY, pageName, target);
+                }, 600);
+            }
+        }
+    }
+
+    // FIX: 2-Finger Zoom in Drawing Mode (Interruption Logic)
+    if (pointers.length >= 2) {
+        // If we were drawing, CANCEL it immediately
+        if (gestureState.current.isDrawing) {
+            gestureState.current.isDrawing = false;
+            gestureState.current.drawingPageName = null;
+            currentStrokeRef.current = []; // Clear current stroke
+        }
+        e.preventDefault();
+    }
+
+    // DRAWING LOGIC (Start only if 1 finger)
+    if (isDrawingMode && pointers.length === 1) {
+        let pageEl = target.closest('[data-page-name]') as HTMLElement;
+        if (pageEl) {
+            const pageName = pageEl.getAttribute('data-page-name');
+            if (pageName) {
+                e.preventDefault(); // Prevent default browser actions (like scrolling)
+                gestureState.current.isDrawing = true;
+                gestureState.current.drawingPageName = pageName;
+                const rect = pageEl.getBoundingClientRect();
+                const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
+                const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
+                currentStrokeRef.current = [{x: xPercent, y: yPercent}];
+                
+                const canvas = canvasRefs.current[pageName];
+                if (canvas) {
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) {
+                        ctx.beginPath();
+                        const pixelX = (xPercent/100) * canvas.width;
+                        const pixelY = (yPercent/100) * canvas.height;
+                        const radius = (brushSize / 1000) * canvas.width / 2;
+                        
+                        ctx.arc(pixelX, pixelY, radius, 0, Math.PI * 2);
+                        ctx.imageSmoothingEnabled = true; 
+                        ctx.imageSmoothingQuality = 'high';
+                        if (activeTool === 'eraser') { ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000000'; ctx.fill(); } 
+                        else { ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = defaultBgColor === 'black' ? '#000000' : '#FFFFFF'; ctx.fill(); }
+                    }
+                }
+                return; 
+            }
+        }
+    }
+
+    // REMOTE TEXT DRAG (Background Drag)
+    // If text is selected, and we click anywhere (except controls/drawing), start dragging that text.
+    if (selectedTextId && selectedPageName && !isDrawingMode && !gestureState.current.isResizingHandle && !gestureState.current.isRotating && !target.closest('.control-handle')) {
+        const text = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+        if (text) {
+            gestureState.current.potentialTextDrag = true;
+            gestureState.current.draggingTextId = selectedTextId;
+            gestureState.current.draggingPageName = selectedPageName;
+            gestureState.current.startX = e.clientX;
+            gestureState.current.startY = e.clientY;
+            gestureState.current.initialTextX = text.x;
+            gestureState.current.initialTextY = text.y;
+            // Cache elements here too for remote drag
+            gestureState.current.cachedDragElements = Array.from(document.querySelectorAll(`[data-text-id="${selectedTextId}"]`)) as HTMLElement[];
+            return;
+        }
+    }
+
+    // --- PINCH ZOOM START ---
+    if (pointers.length === 2) {
+      gestureState.current.isPinching = true; 
+      gestureState.current.isDragging = false; 
+      gestureState.current.isDraggingText = false;
+      gestureState.current.initialDistance = getDistance(pointers[0], pointers[1]); 
+      gestureState.current.initialScale = scale;
+      
+      const center = getCenter(pointers[0], pointers[1]);
+      
+      if (containerRef.current && containerRef.current.style.overflow !== 'hidden') {
+         const scrollLeft = containerRef.current.scrollLeft;
+         const scrollTop = containerRef.current.scrollTop;
+         containerRef.current.style.overflow = 'hidden'; 
+         const startX = -scrollLeft;
+         const startY = -scrollTop;
+         containerRef.current.scrollLeft = 0;
+         containerRef.current.scrollTop = 0;
+         if (contentRef.current) {
+             contentRef.current.style.transform = `translate(${startX}px, ${startY}px) scale(1)`;
+         }
+         viewStateRef.current = { scale: 1, translate: { x: startX, y: startY } };
+         setTranslate({ x: startX, y: startY });
+         gestureState.current.initialTranslateX = startX;
+         gestureState.current.initialTranslateY = startY;
+      } else {
+         gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
+         gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
+      }
+      gestureState.current.pinchPointX = (center.x - gestureState.current.initialTranslateX) / gestureState.current.initialScale;
+      gestureState.current.pinchPointY = (center.y - gestureState.current.initialTranslateY) / gestureState.current.initialScale;
+
+    } else if (pointers.length === 1 && !gestureState.current.isDraggingText) {
+        if (isZoomed) {
+          gestureState.current.startX = pointers[0].clientX; 
+          gestureState.current.startY = pointers[0].clientY;
+          gestureState.current.isDragging = true; 
+          gestureState.current.initialTranslateX = translate.x; 
+          gestureState.current.initialTranslateY = translate.y;
+        }
+    }
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (!activePointers.current.has(e.pointerId)) return;
+    activePointers.current.set(e.pointerId, e);
+    const pointers = Array.from(activePointers.current.values()) as React.PointerEvent[];
+
+    if (gestureState.current.isPinching || gestureState.current.isDragging) {
+        e.preventDefault();
+    }
+
+    // Cancel Long Press if moved
+    if (gestureState.current.longPressTimer) {
+        const dx = e.clientX - gestureState.current.startX;
+        const dy = e.clientY - gestureState.current.startY;
+        if (Math.hypot(dx, dy) > 10) {
+            clearTimeout(gestureState.current.longPressTimer);
+            gestureState.current.longPressTimer = null;
+        }
+    }
+
+    // Drawing Logic
+    if (gestureState.current.isDrawing && gestureState.current.drawingPageName && !gestureState.current.isPinching) {
+        e.preventDefault(); // Stop any scrolling while drawing
+        const pageName = gestureState.current.drawingPageName;
+        const pageEl = pageRefs.current[pageName]; 
+        const canvas = canvasRefs.current[pageName];
+        if (pageEl && canvas) {
+             const rect = pageEl.getBoundingClientRect();
+             const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
+             const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
+             const points = currentStrokeRef.current;
+             points.push({x: xPercent, y: yPercent});
+             
+             // Immediate redraw for smooth feedback
+             if (points.length > 1) {
+                 redrawCanvas(pageName);
+             }
+        }
+        return;
+    }
+
+    // Text Drag (Locked to prevent page scroll)
+    if (gestureState.current.potentialTextDrag) {
+         const dx = pointers[0].clientX - gestureState.current.startX;
+         const dy = pointers[0].clientY - gestureState.current.startY;
+         const dist = Math.hypot(dx, dy);
+         if (dist > 5) {
+             gestureState.current.potentialTextDrag = false;
+             gestureState.current.isDraggingText = true;
+             setIsGlobalDragging(true);
+             // CRITICAL: Stop browser scrolling if we started dragging text
+             e.preventDefault();
+         }
+    }
+
+    if (gestureState.current.isDraggingText && gestureState.current.draggingTextId && gestureState.current.draggingPageName) {
+        e.preventDefault(); // Stop page scrolling
+        const dx = pointers[0].clientX - gestureState.current.startX;
+        const dy = pointers[0].clientY - gestureState.current.startY;
+        
+        const pageEl = pageRefs.current[gestureState.current.draggingPageName];
+        if (pageEl) {
+             const effectiveScale = scale; 
+             const dxPercent = (dx / (pageEl.clientWidth * effectiveScale)) * 100;
+             const dyPercent = (dy / (pageEl.clientHeight * effectiveScale)) * 100;
+             
+             // Calculate NEW position based on INITIAL position + DELTA
+             let newX = gestureState.current.initialTextX + dxPercent;
+             let newY = gestureState.current.initialTextY + dyPercent;
+
+             // OPTIMIZED: Use cached elements for sync
+             const elements = gestureState.current.cachedDragElements;
+             if (elements) {
+                 for (let i = 0; i < elements.length; i++) {
+                     const htmlEl = elements[i];
+                     const offsetY = Number(htmlEl.getAttribute('data-offset-y') || 0);
+                     const rot = htmlEl.getAttribute('data-rotation') || '0';
+                     const s = htmlEl.getAttribute('data-scale') || '1';
+                     htmlEl.style.left = `${newX}%`;
+                     htmlEl.style.top = `${newY + offsetY}%`;
+                     htmlEl.style.transform = `translate(-50%, -50%) scale(${s}) rotate(${rot}deg)`;
+                 }
+             }
+        }
+        return;
+    }
+
+    // --- PINCH ZOOM UPDATE (Direct DOM) ---
+    if (gestureState.current.isPinching && pointers.length === 2) {
+      e.preventDefault();
+      
+      const currentDistance = getDistance(pointers[0], pointers[1]);
+      const currentCenter = getCenter(pointers[0], pointers[1]); 
+      
+      let newScale = gestureState.current.initialScale * (currentDistance / gestureState.current.initialDistance);
+      // FIX: Ensure minimum scale is 1.0 (Screen Width) so it never gets smaller than screen
+      newScale = Math.min(Math.max(1.0, newScale), 5); // Limits: Min 1.0, Max 5.0
+      
+      const newTx = currentCenter.x - (gestureState.current.pinchPointX * newScale);
+      const newTy = currentCenter.y - (gestureState.current.pinchPointY * newScale);
+      
+      if (contentRef.current) {
+          contentRef.current.style.transform = `translate(${newTx}px, ${newTy}px) scale(${newScale})`;
+      }
+      
+      viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy } };
+      
+    } else if (gestureState.current.isDragging && pointers.length === 1 && Math.abs(scale - 1) > 0.001) {
+      e.preventDefault();
+      const dx = pointers[0].clientX - gestureState.current.startX;
+      const dy = pointers[0].clientY - gestureState.current.startY;
+      
+      const newTx = gestureState.current.initialTranslateX + dx;
+      const newTy = gestureState.current.initialTranslateY + dy;
+      
+      if (contentRef.current) {
+          contentRef.current.style.transform = `translate(${newTx}px, ${newTy}px) scale(${scale})`;
+      }
+      viewStateRef.current = { scale, translate: { x: newTx, y: newTy } };
+    }
+  };
+
+  const onPointerUp = async (e: React.PointerEvent) => {
+    activePointers.current.delete(e.pointerId);
+
+    if (gestureState.current.longPressTimer) {
+        clearTimeout(gestureState.current.longPressTimer);
+        gestureState.current.longPressTimer = null;
+    }
+
+    if (gestureState.current.isDrawing && gestureState.current.drawingPageName) {
+        const pageName = gestureState.current.drawingPageName;
+        const pagePoints = [...currentStrokeRef.current];
+        gestureState.current.isDrawing = false;
+        gestureState.current.drawingPageName = null;
+        currentStrokeRef.current = [];
+        if (pagePoints.length > 0) {
+            const newStroke: PenStroke = { points: pagePoints, color: defaultBgColor === 'transparent' ? 'white' : (defaultBgColor as 'white'|'black'), size: brushSize, isEraser: activeTool === 'eraser' };
+            const updatedDrawings = { ...drawings, [pageName]: [...(drawings[pageName] || []), newStroke] };
+            
+            // FIX: Immediately update ref and redraw to prevent latency
+            drawingsRef.current = updatedDrawings;
+            setDrawings(updatedDrawings);
+            addToHistory(placedTexts, updatedDrawings);
+            
+            // Force immediate canvas update with new data
+            redrawCanvas(pageName);
+        }
+        // Auto-off drawing mode on release
+        setIsDrawingMode(false);
+        return;
+    }
+
+    if (gestureState.current.potentialTextDrag) {
+        gestureState.current.potentialTextDrag = false;
+        gestureState.current.draggingTextId = null;
+        gestureState.current.draggingPageName = null;
+        gestureState.current.cachedDragElements = null;
+    }
+
+    if (gestureState.current.isDraggingText && gestureState.current.draggingTextId && gestureState.current.draggingPageName) {
+        const dx = e.clientX - gestureState.current.startX;
+        const dy = e.clientY - gestureState.current.startY;
+        const pageEl = pageRefs.current[gestureState.current.draggingPageName];
+        if (pageEl) {
+             const effectiveScale = scale;
+             const dxPercent = (dx / (pageEl.clientWidth * effectiveScale)) * 100;
+             const dyPercent = (dy / (pageEl.clientHeight * effectiveScale)) * 100;
+             const finalX = gestureState.current.initialTextX + dxPercent;
+             const finalY = gestureState.current.initialTextY + dyPercent;
+             handleUpdateText(gestureState.current.draggingPageName, gestureState.current.draggingTextId, { x: finalX, y: finalY }, true);
+        }
+        gestureState.current.justFinishedDragging = true;
+        setTimeout(() => { gestureState.current.justFinishedDragging = false; }, 100);
+        gestureState.current.isDraggingText = false;
+        gestureState.current.draggingTextId = null;
+        gestureState.current.draggingPageName = null;
+        gestureState.current.cachedDragElements = null;
+        setIsGlobalDragging(false);
+    }
+
+    // Sync State on Release
+    if (activePointers.current.size < 2) {
+        if (gestureState.current.isPinching) {
+            gestureState.current.isPinching = false;
+            // Sync React state with the ref values we calculated during move
+            setScale(viewStateRef.current.scale);
+            setTranslate(viewStateRef.current.translate);
+        }
+    }
+    
+    if (activePointers.current.size === 0) {
+        if (gestureState.current.isDragging) {
+            gestureState.current.isDragging = false;
+            setTranslate(viewStateRef.current.translate);
+        }
+
+        const currentScale = viewStateRef.current.scale;
+        
+        const isCustomViewActive = containerRef.current?.style.overflow === 'hidden';
+
+        if (currentScale < 1.01 && isCustomViewActive) {
+             const currentTranslate = viewStateRef.current.translate;
+
+             viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } }; 
+             setScale(1); 
+             setTranslate({ x: 0, y: 0 }); 
+             if (contentRef.current) contentRef.current.style.transform = 'none';
+             
+             if (containerRef.current) { 
+                 containerRef.current.style.overflowX = mode === 'manga' ? 'auto' : 'hidden';
+                 containerRef.current.style.overflowY = mode === 'webtoon' ? 'auto' : 'hidden';
+                 
+                 if (mode === 'webtoon') {
+                     containerRef.current.scrollTop = Math.abs(currentTranslate.y);
+                 } else if (mode === 'manga') {
+                     containerRef.current.scrollLeft = Math.abs(currentTranslate.x);
+                 }
+             }
+        }
+    }
+  };
+
+  const isSelectedShape = useMemo(() => {
+      if (!selectedTextId || !selectedPageName) return false;
+      const text = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+      return text && text.text === "";
+  }, [selectedTextId, selectedPageName, placedTexts]);
+
+  if (isLoadingPages || loadError) {
+      return (
+          <div className="fixed inset-0 bg-gray-900 flex flex-col items-center justify-center text-white z-[9000]">
+              <div className="max-w-xs w-full bg-gray-800 p-6 rounded-2xl shadow-2xl border border-gray-700 flex flex-col items-center">
+                  {loadError ? (
+                      <>
+                          <div className="w-16 h-16 bg-red-500/20 rounded-full flex items-center justify-center mb-4">
+                              <AlertTriangle className="w-8 h-8 text-red-500" />
+                          </div>
+                          <h2 className="text-xl font-bold mb-2 text-center">Load Error</h2>
+                          <p className="text-gray-400 text-sm mb-6 text-center">{loadError}</p>
+                          <button 
+                            onClick={onBack}
+                            className="w-full py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-bold transition-all"
+                          >
+                              Back to Library
+                          </button>
+                      </>
+                  ) : (
+                      <>
+                          <div className="w-16 h-16 bg-blue-500/20 rounded-full flex items-center justify-center mb-4">
+                              <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+                          </div>
+                          <h2 className="text-xl font-bold mb-2">Loading Chapter</h2>
+                          <p className="text-gray-400 text-sm mb-4">Reading page data...</p>
+                          
+                          <div className="w-full bg-gray-700 h-2 rounded-full overflow-hidden mb-2">
+                              <div 
+                                className="bg-blue-500 h-full transition-all duration-100 ease-out" 
+                                style={{ width: `${loadProgress}%` }}
+                              ></div>
+                          </div>
+                          <div className="text-xs font-mono text-gray-500 w-full text-right">
+                              {loadProgress}%
+                          </div>
+                      </>
+                  )}
+              </div>
+          </div>
+      );
+  }
+
+  const isZoomed = Math.abs(scale - 1) > 0.001; 
+
+  const setPageRef = (name: string, el: HTMLDivElement | null) => { if(el) pageRefs.current[name] = el; };
+  const setCanvasRef = (name: string, el: HTMLCanvasElement | null) => { 
+      if (el) {
+          if (canvasRefs.current[name] !== el) {
+              canvasRefs.current[name] = el; 
+              setupCanvas(el, name); 
+          }
+      }
+  };
+
+  const bgColorDisplay = (!currentTextData && defaultBgColor) || currentTextData?.backgroundColor || 'white';
+
+  // Ensure scroll is locked when text is selected so we can "Remote Drag" without scrolling the page
+  const shouldLockScroll = isDrawingMode || selectedTextId !== null;
+
+  const getScriptDisplayName = (name: string) => {
+      // 1. Check if it's an ID of one of our chapters first
+      const ch = chapters.find(c => c.id === name);
+      if (ch) {
+          return ch.chapterNumber === 999999 ? ch.displayName : `${ch.chapterNumber}`;
+      }
+
+      // 2. If not an ID, it might be a script filename
+      const { number } = parseChapterName(name);
+      if (number !== 999999) return `${number}`;
+      
+      return name.length > 15 ? name.substring(0, 12) + '...' : name;
+  };
+
+  return (
+    <div 
+        className={`fixed inset-0 bg-black overflow-hidden touch-none select-none z-50 font-sans ${isDrawingMode || isMagicWandMode ? 'cursor-crosshair' : ''}`}
+        // FORCE TOUCH ACTION NONE FOR DRAWING OR TEXT DRAGGING
+        style={{ touchAction: shouldLockScroll ? 'none' : 'auto' }}
+    >
+      {isProcessingWand && (<div className="absolute inset-0 z-[6000] flex items-center justify-center bg-black/50 backdrop-blur-sm flex-col text-white gap-2"><Loader2 className="w-12 h-12 text-purple-500 animate-spin" /><span>Detecting Bubble...</span></div>)}
+
+      {/* Top Toolbar */}
+      <div className={`fixed top-4 left-4 right-4 z-[2000] flex justify-between items-start pointer-events-auto transition-opacity duration-200 ${isGlobalDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
+          {/* Left: Back Button */}
+          <button onClick={onBack} className="flex items-center gap-3 px-4 py-2 bg-black/40 backdrop-blur-md rounded-full border border-white/20 text-white hover:bg-black/60 transition-colors shadow-lg">
+              <Home className="w-6 h-6" />
+              <div className="flex flex-col text-left leading-tight">
+                  <span className="text-sm font-bold">Ch: {chapter.displayName.length > 10 ? chapter.displayName.substring(0,10) + '...' : chapter.displayName}</span>
+                  <span className="text-xs text-gray-200">Pg: {currentPageIndex + 1} / {allPages.length}</span>
+              </div>
+          </button>
+
+          {/* Middle: Tools */}
+          <div className="flex items-center gap-4">
+              <button 
+                  onClick={() => { setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(!isMagicWandMode); }} 
+                  className={`p-3 rounded-full border border-white/20 backdrop-blur-md transition-colors shadow-lg ${isMagicWandMode ? 'bg-purple-600 text-white' : 'bg-black/40 text-white hover:bg-black/60'}`}
+              >
+                  <Sparkles className="w-6 h-6" />
+              </button>
+              <button 
+                  onClick={() => { setIsMagicWandMode(false); setIsShapeMode(false); setIsDrawingMode(!isDrawingMode); if(!isDrawingMode) setActiveTool('brush'); }} 
+                  className={`p-3 rounded-full border border-white/20 backdrop-blur-md transition-colors shadow-lg ${isDrawingMode ? 'bg-blue-600 text-white' : 'bg-black/40 text-white hover:bg-black/60'}`}
+              >
+                  <PenTool className="w-6 h-6" />
+              </button>
+          </div>
+
+          {/* Right: Undo/Redo */}
+          <div className="flex items-center gap-2 px-2 py-1 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-lg">
+              <button onClick={handleUndo} disabled={historyIndex === 0} className={`p-2 rounded-full transition-colors ${historyIndex === 0 ? 'text-gray-500' : 'text-white hover:bg-white/20'}`}>
+                  <Undo2 className="w-6 h-6" />
+              </button>
+              <button onClick={handleRedo} disabled={historyIndex === history.length - 1} className={`p-2 rounded-full transition-colors ${historyIndex === history.length - 1 ? 'text-gray-500' : 'text-white hover:bg-white/20'}`}>
+                  <Redo2 className="w-6 h-6" />
+              </button>
+          </div>
+          <input type="file" ref={fileInputRef} onChange={handleScriptUpload} accept=".txt,.vtt,.srt,.ass" className="hidden" />
+      </div>
+
+      {/* Shape Tool Default Settings Panel */}
+      {isShapeMode && !selectedTextId && !isGlobalDragging && !isDrawingMode && (
+          <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[2000] animate-in slide-in-from-top-10">
+              <div className="bg-[#15191e] border border-gray-700 shadow-2xl rounded-2xl p-3 flex flex-col gap-3 min-w-[200px]">
+                  <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Default Shape</span>
+                      <button onClick={() => setIsShapeMode(false)} className="text-gray-500 hover:text-white"><X className="w-4 h-4" /></button>
+                  </div>
+                  <div className="flex gap-2">
+                      <button onClick={() => setShapeDefaultShape('rectangle')} className={`p-2 rounded-lg border-2 transition-all ${shapeDefaultShape === 'rectangle' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-gray-800 border-gray-700 text-gray-400'}`}><Square className="w-5 h-5" /></button>
+                      <button onClick={() => setShapeDefaultShape('rounded')} className={`p-2 rounded-lg border-2 transition-all ${shapeDefaultShape === 'rounded' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-gray-800 border-gray-700 text-gray-400'}`}><div className="w-5 h-5 border-2 border-current rounded-sm" /></button>
+                      <button onClick={() => setShapeDefaultShape('ellipse')} className={`p-2 rounded-lg border-2 transition-all ${shapeDefaultShape === 'ellipse' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-gray-800 border-gray-700 text-gray-400'}`}><Circle className="w-5 h-5" /></button>
+                  </div>
+                  <div className="h-px bg-gray-700" />
+                  <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Default Color</span>
+                  <div className="flex gap-2">
+                      <button onClick={() => setShapeDefaultBgColor('white')} className={`w-8 h-8 rounded-full border-2 ${shapeDefaultBgColor === 'white' ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-gray-600'} bg-white`} />
+                      <button onClick={() => setShapeDefaultBgColor('black')} className={`w-8 h-8 rounded-full border-2 ${shapeDefaultBgColor === 'black' ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-gray-600'} bg-black`} />
+                      <button onClick={() => setShapeDefaultBgColor('transparent')} className={`w-8 h-8 rounded-full border-2 ${shapeDefaultBgColor === 'transparent' ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-gray-600'} bg-gray-800 flex items-center justify-center`}><Ghost className="w-4 h-4 text-gray-400" /></button>
+                  </div>
+                  <div className="h-px bg-gray-700" />
+                  <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Auto Paste</span>
+                      <button 
+                        onClick={() => setIsAutoPasteEnabled(!isAutoPasteEnabled)}
+                        className={`w-10 h-5 rounded-full relative transition-colors ${isAutoPasteEnabled ? 'bg-blue-600' : 'bg-gray-700'}`}
+                      >
+                        <div className={`absolute top-1 w-3 h-3 rounded-full bg-white transition-all ${isAutoPasteEnabled ? 'left-6' : 'left-1'}`} />
+                      </button>
+                  </div>
+                  <button 
+                    onClick={() => setShowShapesManager(true)}
+                    className="w-full py-2 bg-gray-800 hover:bg-gray-700 text-white text-[10px] font-bold rounded-lg border border-gray-700 flex items-center justify-center gap-2"
+                  >
+                    <CaseSensitive className="w-4 h-4" />
+                    SHAPES MANAGER
+                  </button>
+                  <div className="h-px bg-gray-700" />
+                  <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-gray-400 italic">Long press on image to paste shape</span>
+                  </div>
+              </div>
+          </div>
+      )}
+
+      {/* Shapes Manager Modal */}
+      {showShapesManager && (
+          <div className="fixed inset-0 z-[10000] bg-black/95 backdrop-blur-xl flex flex-col p-4 animate-in fade-in zoom-in-95 duration-300">
+              <div className="flex items-center justify-between mb-4 bg-gray-900/50 p-3 rounded-2xl border border-gray-800">
+                  <div className="flex items-center gap-2">
+                      <button 
+                        onClick={() => setShowShapesManager(false)}
+                        className="p-2 bg-gray-800 hover:bg-gray-700 text-white rounded-xl transition-all active:scale-95"
+                      >
+                        <ArrowLeft className="w-6 h-6" />
+                      </button>
+                      <div className="h-8 w-px bg-gray-700 mx-2" />
+                      <div className="flex flex-col">
+                          <span className="text-[10px] text-gray-500 font-bold uppercase tracking-widest">Manager</span>
+                          <span className="text-xs text-white font-medium">Select shape to fill</span>
+                      </div>
+                  </div>
+
+                  <div className="flex-1" />
+
+                  <button 
+                    onClick={() => setShowShapesManager(false)}
+                    className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl transition-all active:scale-95"
+                  >
+                    <X className="w-6 h-6" />
+                  </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto no-scrollbar pb-24 px-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                      {allPages.flatMap(pageName => 
+                          (placedTexts[pageName] || [])
+                              .filter(t => t.isShape)
+                              .map(shape => {
+                                  const isFilled = shape.isUsedInManager || shape.text !== "";
+                                  const associatedText = (placedTexts[pageName] || []).find(t => !t.isShape && t.x === shape.x && t.y === shape.y);
+                                  
+                                  return (
+                                      <div 
+                                          key={shape.id}
+                                          onClick={() => {
+                                              // Paste logic
+                                              let textToPaste = "TEXT"; let autoAdvance = false;
+                                              if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { 
+                                                  textToPaste = scriptLines[scriptIndexRef.current].text; 
+                                                  autoAdvance = true; 
+                                              }
+                                              
+                                              const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
+                                              const wordCount = textToPaste.trim().split(/\s+/).length;
+                                              const isShortText = wordCount <= 3;
+
+                                              const baseSettings = activePreset ? {
+                                                  fontSize: activePreset.fontSize,
+                                                  strokeWidth: activePreset.strokeWidth,
+                                                  backgroundColor: activePreset.backgroundColor,
+                                                  paddingX: isShortText ? 0 : activePreset.paddingX,
+                                                  paddingY: isShortText ? 0 : activePreset.paddingY,
+                                                  fontStyle: activePreset.fontStyle,
+                                                  fontWeight: activePreset.fontWeight,
+                                                  fontFamily: activePreset.fontFamily,
+                                                  lineHeight: activePreset.lineHeight,
+                                                  shape: activePreset.shape,
+                                                  textAlign: activePreset.textAlign,
+                                                  lineWrap: activePreset.lineWrap
+                                              } : {
+                                                  fontSize: defaultFontSize,
+                                                  strokeWidth: defaultStrokeWidth,
+                                                  backgroundColor: defaultBgColor,
+                                                  paddingX: isShortText ? 0 : defaultPaddingX,
+                                                  paddingY: isShortText ? 0 : defaultPaddingY,
+                                                  fontStyle: defaultFontStyle,
+                                                  fontWeight: defaultFontWeight,
+                                                  fontFamily: defaultFontFamily,
+                                                  lineHeight: defaultLineHeight,
+                                                  shape: defaultShape,
+                                                  textAlign: defaultTextAlign,
+                                                  lineWrap: defaultLineWrap
+                                              };
+
+                                              let finalLineWrap = baseSettings.lineWrap;
+                                              if (wordCount > 3) {
+                                                  finalLineWrap = 4;
+                                              } else {
+                                                  finalLineWrap = 1;
+                                              }
+
+                                              const effectiveWidth = shape.width * (shape.scale || 1.0);
+                                              const calculatedFontSize = Math.max(1.2, Math.min(baseSettings.fontSize, effectiveWidth * 0.12));
+
+                                              // Create a NEW dialogue object on top of the shape
+                                              const newId = Math.random().toString(36).substr(2, 9);
+                                              const newText: PlacedDialogue = {
+                                                  id: newId,
+                                                  text: normalizeText(textToPaste).toUpperCase(),
+                                                  x: shape.x,
+                                                  y: shape.y,
+                                                  fontSize: calculatedFontSize,
+                                                  scale: 1.0,
+                                                  width: effectiveWidth,
+                                                  rotation: shape.rotation || 0,
+                                                  shape: shape.shape || baseSettings.shape,
+                                                  textAlign: baseSettings.textAlign,
+                                                  strokeWidth: baseSettings.strokeWidth,
+                                                  backgroundColor: baseSettings.backgroundColor,
+                                                  paddingX: baseSettings.paddingX,
+                                                  paddingY: baseSettings.paddingY,
+                                                  fontStyle: baseSettings.fontStyle,
+                                                  fontWeight: baseSettings.fontWeight,
+                                                  fontFamily: baseSettings.fontFamily,
+                                                  lineHeight: baseSettings.lineHeight
+                                              };
+
+                                              // Mark the shape as "filled" in the manager without changing its text
+                                              const updatedTexts = { 
+                                                  ...placedTextsRef.current, 
+                                                  [pageName]: [
+                                                      ...(placedTextsRef.current[pageName] || []).map(t => 
+                                                          t.id === shape.id ? { ...t, isUsedInManager: true } : t
+                                                      ),
+                                                      newText
+                                                  ]
+                                              };
+                                              
+                                              setPlacedTexts(updatedTexts); 
+                                              addToHistory(updatedTexts, drawings);
+                                              
+                                              if (autoAdvance) setCurrentScriptIndex(prev => Math.min(prev + 1, scriptLines.length));
+                                          }}
+                                          className={`group relative aspect-square rounded-2xl border-2 overflow-hidden cursor-pointer transition-all active:scale-95 shadow-xl ${isFilled ? 'border-green-500/50 bg-green-500/5' : 'border-gray-800 bg-gray-900 hover:border-blue-500'}`}
+                                      >
+                                          {/* Centered Image Preview - True centering even at edges */}
+                                          <div className="absolute inset-0 w-full h-full flex items-center justify-center overflow-hidden bg-gray-950">
+                                              <img 
+                                                  src={images[pageName]} 
+                                                  className={`absolute max-w-none transition-all duration-500 ${isFilled ? 'opacity-40 grayscale-[0.5]' : 'opacity-60 group-hover:opacity-100'}`}
+                                                  style={{
+                                                      left: '50%',
+                                                      top: '50%',
+                                                      transform: `translate(-${shape.x}%, -${shape.y}%)`,
+                                                      width: `${10000 / Math.max(10, shape.width)}%`,
+                                                      height: 'auto'
+                                                  }}
+                                                  referrerPolicy="no-referrer"
+                                              />
+                                          </div>
+                                          
+                                          {/* Associated Text Preview in Grid */}
+                                          {associatedText && (
+                                              <div 
+                                                  className="absolute inset-0 flex items-center justify-center pointer-events-none p-2"
+                                                  style={{ zIndex: 5 }}
+                                              >
+                                                  <div 
+                                                      className="text-black font-bold text-center break-words line-clamp-3 bg-white/80 px-1 rounded shadow-sm"
+                                                      style={{ 
+                                                          fontSize: 'min(10px, 2vw)',
+                                                          maxWidth: '90%'
+                                                      }}
+                                                  >
+                                                      {associatedText.text}
+                                                  </div>
+                                              </div>
+                                          )}
+                                          
+                                          {/* Overlay */}
+                                          <div className={`absolute inset-0 flex items-center justify-center transition-colors ${isFilled ? 'bg-green-500/10' : 'bg-blue-500/5 group-hover:bg-transparent'}`}>
+                                              {isFilled ? (
+                                                  <div className="bg-green-500 text-white p-2 rounded-full shadow-lg animate-in zoom-in duration-300">
+                                                      <Check className="w-6 h-6" />
+                                                  </div>
+                                              ) : (
+                                                  <div className="w-full h-full border-2 border-dashed border-blue-500/20 group-hover:border-blue-500 rounded-xl transition-colors flex items-center justify-center">
+                                                      <Plus className="w-8 h-8 text-white drop-shadow-lg opacity-0 group-hover:opacity-100 transition-opacity" />
+                                                  </div>
+                                              )}
+                                          </div>
+
+                                          {/* Page Indicator */}
+                                          <div className="absolute top-2 left-2 px-2 py-0.5 bg-black/60 backdrop-blur-md rounded-lg border border-white/10">
+                                              <span className="text-[8px] text-white font-bold uppercase tracking-tighter">{pageName}</span>
+                                          </div>
+
+                                          {/* Filled Indicator */}
+                                          {isFilled && (
+                                              <div className="absolute top-2 right-2 p-1 bg-green-500 rounded-lg shadow-lg">
+                                                  <ArrowRight className="w-3 h-3 text-white" />
+                                              </div>
+                                          )}
+                                      </div>
+                                  );
+                              })
+                      )}
+                  </div>
+                  
+                  {allPages.every(p => !(placedTexts[p] || []).some(t => t.isShape)) && (
+                      <div className="flex flex-col items-center justify-center py-20 text-gray-500">
+                          <Ghost className="w-16 h-16 mb-4 opacity-20" />
+                          <p className="text-lg font-medium">No shapes found</p>
+                          <p className="text-sm">Create shapes first using the Shape Tool</p>
+                      </div>
+                  )}
+              </div>
+
+              {/* Script List at the bottom of Shapes Manager */}
+              {scriptLines.length > 0 && (
+                  <div className={`mt-auto z-[10001] transition-all duration-300 ${isScriptMinimized ? 'h-14 bg-gray-900' : 'h-[30vh] bg-gray-900/95'} border-t border-gray-700 shadow-2xl rounded-t-2xl overflow-hidden`}>
+                      <div className="flex items-center justify-between p-2 px-4 border-b border-gray-700 bg-gray-800">
+                          <div className="flex items-center gap-3 overflow-hidden flex-1">
+                              <span className="text-[10px] text-blue-400 font-bold uppercase tracking-widest">
+                                  {isScriptMinimized ? 'NEXT DIALOGUE:' : 'SCRIPT LIST'}
+                              </span>
+                              {isScriptMinimized && (
+                                  <span className="text-white font-bold text-sm truncate opacity-90 italic">
+                                      "{scriptLines[currentScriptIndex]?.text || "END"}"
+                                  </span>
+                              )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                              {isScriptMinimized ? (
+                                  <>
+                                      <button 
+                                          onClick={() => setCurrentScriptIndex(prev => Math.max(0, prev - 1))} 
+                                          disabled={currentScriptIndex === 0} 
+                                          className="p-1.5 rounded-full hover:bg-gray-700 text-gray-300 disabled:opacity-20"
+                                      >
+                                          <ChevronLeft className="w-5 h-5" />
+                                      </button>
+                                      <button 
+                                          onClick={() => setCurrentScriptIndex(prev => Math.min(scriptLines.length - 1, prev + 1))} 
+                                          disabled={currentScriptIndex === scriptLines.length - 1} 
+                                          className="p-1.5 rounded-full hover:bg-gray-700 text-gray-300 disabled:opacity-20"
+                                      >
+                                          <ChevronRight className="w-5 h-5" />
+                                      </button>
+                                  </>
+                              ) : (
+                                  <>
+                                      <button onClick={handleScriptUndo} className="p-1.5 rounded-full hover:bg-gray-700 text-gray-300"><Undo2 className="w-4 h-4" /></button>
+                                      <button onClick={handleScriptRedo} className="p-1.5 rounded-full hover:bg-gray-700 text-gray-300"><Redo2 className="w-4 h-4" /></button>
+                                  </>
+                              )}
+                              <button 
+                                  onClick={() => setScriptMinimized(!isScriptMinimized)} 
+                                  className="p-2 text-gray-400 hover:text-white ml-2"
+                              >
+                                  {isScriptMinimized ? <Eye className="w-5 h-5"/> : <EyeOff className="w-5 h-5"/>}
+                              </button>
+                          </div>
+                      </div>
+                      {!isScriptMinimized && (
+                          <div className="overflow-y-auto h-full pb-16 p-4 no-scrollbar">
+                              {scriptLines.map((line, idx) => (
+                                  <div 
+                                      key={idx} 
+                                      id={`manager-script-line-${idx}`} 
+                                      onClick={() => setCurrentScriptIndex(idx)} 
+                                      className={`p-3 mb-2 rounded-xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none ${idx === currentScriptIndex ? 'bg-blue-600 text-white shadow-lg' : Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text)) ? 'bg-gray-800/50 text-gray-500 line-through' : 'bg-gray-800/80 text-gray-300 hover:bg-gray-700'}`}
+                                  >
+                                      <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${idx === currentScriptIndex ? 'bg-white/20 text-white' : 'bg-gray-700 text-gray-400'}`}>
+                                          {idx + 1}
+                                      </div>
+                                      <div className="flex-1 font-medium leading-relaxed">
+                                          {line.text}
+                                      </div>
+                                  </div>
+                              ))}
+                          </div>
+                      )}
+                  </div>
+              )}
+          </div>
+      )}
+
+      {/* Floating Back to List Button */}
+      {isAdjustingFromManager && !showShapesManager && (
+          <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[5000] animate-in slide-in-from-bottom-10">
+              <button 
+                onClick={() => {
+                    setIsAdjustingFromManager(false);
+                    setShowShapesManager(true);
+                    setSelectedTextId(null);
+                    setSelectedPageName(null);
+                }}
+                className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-3 font-bold text-sm tracking-tight transition-all active:scale-95 border border-blue-400/30"
+              >
+                <List className="w-5 h-5" />
+                BACK TO SHAPES LIST
+              </button>
+          </div>
+      )}
+      <div 
+        ref={containerRef} 
+        className={`w-full h-full relative bg-black ${mode === 'manga' ? 'flex flex-row overflow-x-auto snap-x snap-mandatory' : 'overflow-y-auto overflow-x-hidden'}`} 
+        onScroll={handleScroll} 
+        onPointerDown={onPointerDown} 
+        onPointerMove={onPointerMove} 
+        onPointerUp={onPointerUp} 
+        onPointerCancel={onPointerUp} 
+        style={{ 
+            touchAction: shouldLockScroll ? 'none' : (isZoomed || isGlobalDragging) ? 'none' : 'manipulation',
+            overscrollBehavior: 'none',
+            overflowAnchor: 'none'
+        }}
+      >
+        <div 
+            ref={contentRef} 
+            className={`flex items-center origin-top-left ${mode === 'manga' ? 'h-full flex-row' : 'flex-col w-full min-h-full'}`} 
+            style={{ 
+                transform: `translate(${translate.x}px, ${translate.y}px) scale(${scale})`,
+                width: mode === 'manga' ? 'auto' : '100%',
+                height: mode === 'manga' ? '100%' : 'auto',
+                transformOrigin: '0 0'
+            }}
+        >
+            <div className={`flex relative gap-2 ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
+                {allPages.map((pageName, index) => (
+                    <PageItem 
+                        key={pageName}
+                        pageName={pageName}
+                        imageSrc={images[pageName]}
+                        index={index}
+                        placedTexts={placedTexts[pageName]}
+                        onImageClick={handleImageClick}
+                        onImageDoubleClick={handleImageDoubleClick}
+                        setPageRef={setPageRef}
+                        setCanvasRef={setCanvasRef}
+                        onImageLoad={handleImageLoad}
+                        ghostsPrev={mode === 'webtoon' && index > 0 ? placedTexts[allPages[index - 1]]?.filter(t => t.y > 80) : []}
+                        ghostsNext={mode === 'webtoon' && index < allPages.length - 1 ? placedTexts[allPages[index + 1]]?.filter(t => t.y < 20) : []}
+                        selectedTextId={selectedTextId}
+                        isGlobalDragging={isGlobalDragging}
+                        isResizingHandle={isResizingHandle}
+                        isDrawingMode={isDrawingMode}
+                        onTextSelect={setSelectedTextId} 
+                        onTextUpdate={handleUpdateText}
+                        onTextDoubleClick={handleTextDoubleClick}
+                        onTextDragStart={handleTextDragStart}
+                        onTextDragEnd={handleTextDragEnd}
+                        onTextResizeStart={handleTextResizeStart}
+                        onTextResizeEnd={handleTextResizeEnd}
+                        onTextRotateStart={handleTextRotateStart}
+                        onTextRotateEnd={handleTextRotateEnd}
+                        onDelete={handleDeleteText}
+                        hideControls={isAdjustingStyle}
+                        mode={mode}
+                        scale={scale}
+                        presets={presets}
+                        onApplyPreset={handleApplyPreset}
+                    />
+                ))}
+            </div>
+        </div>
+      </div>
+
+      {/* UI Sliders for Wrap and Size when text is selected */}
+      
+      {scale > 1.01 && (
+        <div className={`fixed bottom-36 right-4 z-[2000] transition-opacity duration-200 ${isEditingText || isDrawingMode || isGlobalDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
+            <button 
+                onClick={handleZoomReset} 
+                className="p-3 bg-black/60 backdrop-blur-md rounded-full text-white shadow-xl border border-gray-600 hover:bg-gray-800 active:scale-95 transition-all"
+            >
+                <Minimize className="w-6 h-6" />
+            </button>
+        </div>
+      )}
+
+      {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
+        <>
+            <div className="fixed top-24 right-4 flex flex-col gap-3 z-[2000] items-end">
+                <div className="flex gap-3">
+                    <button onClick={handleDuplicateText} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:scale-110 transition-transform"><Copy className="w-5 h-5"/></button>
+                    <button onClick={handleDeleteSelected} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:scale-110 transition-transform"><X className="w-5 h-5"/></button>
+                </div>
+                <button onClick={() => { const t = (Object.values(placedTexts).flat() as PlacedDialogue[]).find(x => x.id === selectedTextId); if(t) { setEditingTextValue(normalizeText(t.text)); setIsEditingText(true); } }} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:scale-110 transition-transform"><Edit2 className="w-5 h-5"/></button>
+            </div>
+
+            {/* Floating X and Y Sliders */}
+            <div className={`fixed left-1/2 -translate-x-1/2 w-full max-w-sm px-4 z-[1950] pointer-events-auto transition-all duration-300 ${isTextToolsMinimized ? 'bottom-16' : 'bottom-64'}`}>
+                <div className="flex items-center gap-4 p-3 bg-black/60 backdrop-blur-md rounded-full border border-white/20 shadow-2xl">
+                    <div className="flex items-center gap-2 flex-1">
+                        <span className="text-white font-bold text-xs">X</span>
+                        <input type="range" min="0" max="200" step="1" value={currentPadX} onPointerDown={handleStyleInteractionStart} onPointerUp={handleStyleInteractionEnd} onChange={handlePaddingXChange} className="w-full h-1 bg-gray-600 rounded-lg appearance-none cursor-pointer accent-blue-500" />
+                    </div>
+                    <button onClick={() => setPaddingLocked(!paddingLocked)} className={`p-1.5 rounded-full transition-colors ${paddingLocked ? 'bg-white/20 text-white' : 'text-gray-400 hover:text-white'}`}>
+                        {paddingLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+                    </button>
+                    <div className="flex items-center gap-2 flex-1">
+                        <span className="text-white font-bold text-xs">Y</span>
+                        <input type="range" min="0" max="200" step="1" value={currentPadY} onPointerDown={handleStyleInteractionStart} onPointerUp={handleStyleInteractionEnd} onChange={handlePaddingYChange} className="w-full h-1 bg-gray-600 rounded-lg appearance-none cursor-pointer accent-blue-500" />
+                    </div>
+                </div>
+            </div>
+        </>
+      )}
+
+      {/* UPDATED Drawing Toolbar (Better UI) */}
+      {isDrawingMode && (
+          <>
+            {isResizingBrush && (
+                <div className="fixed inset-0 flex items-center justify-center pointer-events-none z-[3000]">
+                    <div 
+                        className={`rounded-full border-2 ${activeTool === 'eraser' ? 'border-red-500 bg-red-500/20' : (defaultBgColor === 'black' ? 'border-black bg-black/20' : 'border-white bg-white/20')}`}
+                        style={{
+                            width: `${(brushSize/1000) * Math.min(window.innerWidth, 768)}px`,
+                            height: `${(brushSize/1000) * Math.min(window.innerWidth, 768)}px`,
+                            transition: 'width 0.05s, height 0.05s'
+                        }}
+                    />
+                </div>
+            )}
+            <div className="fixed bottom-0 left-0 right-0 bg-[#15191e] border-t border-gray-700 p-4 pb-8 z-[2500] shadow-2xl animate-in slide-in-from-bottom-10">
+                <div className="flex flex-col gap-4 max-w-lg mx-auto">
+                    <div className="flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-2 bg-gray-800 p-1.5 rounded-full border border-gray-700">
+                            <button onClick={() => setActiveTool('brush')} className={`p-3 rounded-full transition-all ${activeTool === 'brush' ? 'bg-blue-600 text-white shadow-lg' : 'text-gray-400 hover:text-white hover:bg-gray-700'}`}><PenTool className="w-5 h-5" /></button>
+                            <button onClick={() => setActiveTool('eraser')} className={`p-3 rounded-full transition-all ${activeTool === 'eraser' ? 'bg-red-600 text-white shadow-lg' : 'text-gray-400 hover:text-white hover:bg-gray-700'}`}><Eraser className="w-5 h-5" /></button>
+                        </div>
+                        <div className="flex-1 flex items-center justify-center gap-3 bg-gray-800 p-3 rounded-xl border border-gray-700">
+                             <div className="flex items-center gap-2 w-full justify-between px-2">
+                                <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">{activeTool === 'brush' ? 'Brush Size' : 'Eraser Size'}</span>
+                                <select 
+                                    value={brushSize} 
+                                    onChange={(e) => setBrushSize(parseInt(e.target.value))} 
+                                    className="bg-gray-700 text-white border border-gray-600 rounded px-3 py-1 text-center font-bold outline-none focus:border-blue-500"
+                                >
+                                    {[5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150].map(size => (
+                                        <option key={size} value={size}>{size}</option>
+                                    ))}
+                                </select>
+                             </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            {activeTool === 'brush' && (<button onClick={handleBgColorToggle} className={`w-11 h-11 rounded-full border-2 flex items-center justify-center shadow-lg ${defaultBgColor === 'white' ? 'bg-white border-gray-300' : 'bg-black border-gray-600'}`}><div className={`w-4 h-4 rounded-full ${defaultBgColor === 'white' ? 'bg-black' : 'bg-white'}`}></div></button>)}
+                            <button onClick={() => setIsDrawingMode(false)} className="p-3 bg-green-600 text-white rounded-full hover:bg-green-500 shadow-lg"><Check className="w-5 h-5" /></button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+          </>
+      )}
+
+      {/* Text Edit Controls (Collapsible) */}
+      {selectedTextId && currentTextData && !isGlobalDragging && !isEditingText && !isDrawingMode && (
+          <div className="fixed bottom-0 left-0 right-0 z-[2000] animate-in slide-in-from-bottom-10">
+              <div className="bg-black/60 backdrop-blur-md border-t border-white/20 shadow-2xl rounded-t-3xl overflow-hidden max-w-xl mx-auto">
+                  {/* Minimized Header / Expand Button */}
+                  <div 
+                    onClick={() => setIsTextToolsMinimized(!isTextToolsMinimized)}
+                    className="flex justify-center items-center py-3 bg-transparent cursor-pointer relative"
+                  >
+                      {isTextToolsMinimized ? (
+                          <div className="flex items-center gap-2 text-white font-bold text-sm">
+                              <ChevronUp className="w-5 h-5" /> Edit Tools <ChevronUp className="w-5 h-5" />
+                          </div>
+                      ) : (
+                          <div className="flex items-center gap-2 text-white font-bold text-sm">
+                              <ChevronDown className="w-5 h-5" /> Minimize <ChevronDown className="w-5 h-5" />
+                          </div>
+                      )}
+                  </div>
+
+                  {!isTextToolsMinimized && (
+                    <div className="p-4 pb-8 flex flex-col gap-4">
+                        {/* Save Preset Button */}
+                        <div className="flex justify-end">
+                            <button 
+                                onClick={handleSaveToPreset}
+                                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-full transition-all active:scale-95"
+                            >
+                                Save preset
+                            </button>
+                        </div>
+
+                        {/* Presets */}
+                        <div className="flex flex-wrap justify-center gap-2">
+                            {presets.map((preset) => (
+                                <button
+                                    key={preset.id}
+                                    onClick={() => handleApplyPreset(preset.id)}
+                                    className={`px-4 py-1.5 rounded-full flex items-center justify-center text-xs font-bold transition-all border ${activePresetId === preset.id ? 'bg-transparent border-white text-white' : 'bg-transparent border-gray-600 text-gray-300 hover:border-gray-400'}`}
+                                >
+                                    {preset.name}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Fonts, Size, Spacing */}
+                        <div className="flex gap-4 justify-between items-end">
+                            <div className="flex flex-col flex-1 min-w-0">
+                                <label className="text-xs text-white font-bold mb-1 text-center">Fonts</label>
+                                <div className="relative">
+                                    <button onClick={() => setShowFontList(!showFontList)} className="w-full bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none flex justify-between items-center px-4">
+                                        <span className="truncate text-left">{currentTextData ? currentTextData.fontFamily || 'Selected font name' : 'Selected font name'}</span>
+                                        <ChevronDown className="w-4 h-4 ml-2 flex-shrink-0" />
+                                    </button>
+                                </div>
+                            </div>
+                            <div className="flex flex-col w-16 flex-shrink-0">
+                                <label className="text-xs text-white font-bold mb-1 text-center">Size</label>
+                                <div className="relative">
+                                    <select value={currentSizePreset} onChange={handleSizePreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none appearance-none text-center">
+                                        {[1,2,3,4,5,6,7,8,9,10].map(n => <option key={n} value={n} className="bg-gray-800">{n}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+                            <div className="flex flex-col w-16 flex-shrink-0">
+                                <label className="text-xs text-white font-bold mb-1 text-center">Spacing</label>
+                                <div className="relative">
+                                    <select value={currentLineHeightPreset} onChange={handleLineHeightPreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none appearance-none text-center">
+                                        {[-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5].map(n => <option key={n} value={n} className="bg-gray-800">{n > 0 ? `+${n}` : n}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+                            <div className="flex flex-col w-16 flex-shrink-0">
+                                <label className="text-xs text-white font-bold mb-1 text-center">Stroke</label>
+                                <div className="relative">
+                                    <select value={currentStrokePreset} onChange={handleStrokePreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none appearance-none text-center">
+                                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => <option key={n} value={n} className="bg-gray-800">{n}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Color, Shape, Alignment, Style */}
+                        <div className="flex justify-between items-center gap-2">
+                            <button onClick={handleBgColorToggle} className="px-4 py-2 rounded-full border border-gray-600 text-white text-sm font-bold bg-transparent hover:bg-gray-800 transition-colors">
+                                {bgColorDisplay === 'white' ? 'White' : (bgColorDisplay === 'black' ? 'Black' : 'Clear')}
+                            </button>
+                            <button onClick={toggleShape} className="px-4 py-2 rounded-full border border-gray-600 text-white text-sm font-bold bg-transparent hover:bg-gray-800 transition-colors">
+                                {currentShape === 'ellipse' ? 'Circle' : 'Square'}
+                            </button>
+                            
+                            <div className="flex items-center border border-gray-600 rounded-full overflow-hidden">
+                                <button onClick={cycleAlignment} className="p-2 px-3 bg-transparent hover:bg-gray-800 text-white flex justify-center">
+                                    {currentAlign === 'left' && <AlignLeft className="w-4 h-4"/>}
+                                    {currentAlign === 'center' && <AlignCenter className="w-4 h-4"/>}
+                                    {currentAlign === 'right' && <AlignRight className="w-4 h-4"/>}
+                                </button>
+                            </div>
+
+                            <div className="flex items-center border border-gray-600 rounded-full overflow-hidden">
+                                <button onClick={handleFontWeightToggle} className={`p-2 px-3 transition-all ${(currentTextData ? currentTextData.fontWeight : defaultFontWeight) === 'bold' ? 'bg-gray-700 text-white' : 'bg-transparent text-white hover:bg-gray-800'}`}>
+                                    <Bold className="w-4 h-4" />
+                                </button>
+                                <div className="w-px h-4 bg-gray-600"></div>
+                                <button onClick={handleFontStyleToggle} className={`p-2 px-3 transition-all ${(currentTextData ? currentTextData.fontStyle : defaultFontStyle) === 'italic' ? 'bg-gray-700 text-white' : 'bg-transparent text-white hover:bg-gray-800'}`}>
+                                    <Italic className="w-4 h-4" />
+                                </button>
+                                <div className="w-px h-4 bg-gray-600"></div>
+                                <button onClick={handleCaseToggle} className="p-2 px-3 bg-transparent text-white hover:bg-gray-800 font-serif font-bold text-sm leading-none">
+                                    Aa
+                                </button>
+                            </div>
+                        </div>
+
+                    </div>
+                  )}
+              </div>
+          </div>
+      )}
+
+      {showFontList && (
+          <div className="fixed inset-0 z-[3000] flex items-end justify-center p-4 bg-black/40 backdrop-blur-sm animate-in fade-in" onClick={() => setShowFontList(false)}>
+              <div 
+                  className="bg-gray-800 w-full max-w-md rounded-2xl shadow-2xl border border-gray-700 overflow-hidden flex flex-col max-h-[60vh] animate-in slide-in-from-bottom-10"
+                  onClick={e => e.stopPropagation()}
+              >
+                  <div className="p-4 border-b border-gray-700 flex justify-between items-center bg-gray-900/50">
+                      <h3 className="text-white font-bold">Select Font</h3>
+                      <div className="flex gap-2">
+                          <label className="cursor-pointer p-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-white transition-colors flex items-center gap-2 text-xs font-bold">
+                              <Upload className="w-4 h-4" />
+                              Upload
+                              <input type="file" accept=".ttf,.otf,.woff,.woff2" className="hidden" onChange={handleCustomFontUpload} />
+                          </label>
+                          <button onClick={() => setShowFontList(false)} className="p-2 text-gray-400 hover:text-white">
+                              <X className="w-5 h-5" />
+                          </button>
+                      </div>
+                  </div>
+                  <div ref={fontListRef} className="overflow-y-auto p-2 no-scrollbar">
+                      {getSortedFonts().map(font => (
+                          <button
+                              key={font}
+                              onClick={() => handleFontSelect(font)}
+                              className={`w-full flex items-center justify-between p-3 rounded-xl mb-1 transition-all ${
+                                  (currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font))
+                                  ? 'bg-blue-600 text-white shadow-lg scale-[1.02]' 
+                                  : 'text-gray-300 hover:bg-gray-700'
+                              }`}
+                          >
+                              <span style={{ fontFamily: font }} className="text-lg truncate">{font}</span>
+                              <div className="flex items-center gap-2">
+                                  <div 
+                                      onClick={(e) => handleToggleFavorite(e, font)}
+                                      className={`p-2 rounded-full transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400' : 'text-gray-500 hover:text-gray-300'}`}
+                                  >
+                                      <Star className={`w-4 h-4 ${favoriteFonts.includes(font) ? 'fill-current' : ''}`} />
+                                  </div>
+                                  {(currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font)) && <Check className="w-4 h-4" />}
+                              </div>
+                          </button>
+                      ))}
+                  </div>
+              </div>
+          </div>
+      )}
+
+      {/* Bottom Script Navigation */}
+      {!selectedTextId && !isDrawingMode && (
+          isScriptMinimized ? (
+              <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[1900] pointer-events-auto">
+                  <div className="flex items-center gap-4 px-4 py-3 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-2xl text-white">
+                      {scriptLines.length > 0 ? (
+                          <>
+                              <button 
+                                  onClick={() => setCurrentScriptIndex(prev => Math.max(0, prev - 1))} 
+                                  disabled={currentScriptIndex === 0} 
+                                  className="p-1 hover:bg-white/20 rounded-full transition-colors disabled:opacity-50"
+                              >
+                                  <ChevronLeft className="w-6 h-6" />
+                              </button>
+                              
+                              <div 
+                                  className="max-w-[250px] md:max-w-[400px] truncate font-bold text-sm text-center cursor-pointer"
+                                  onClick={() => setScriptMinimized(false)}
+                              >
+                                  {scriptLines[currentScriptIndex]?.text || "END OF SCRIPT"}
+                              </div>
+
+                              <button 
+                                  onClick={() => setCurrentScriptIndex(prev => Math.min(scriptLines.length - 1, prev + 1))} 
+                                  disabled={currentScriptIndex === scriptLines.length - 1} 
+                                  className="p-1 hover:bg-white/20 rounded-full transition-colors disabled:opacity-50"
+                              >
+                                  <ChevronRight className="w-6 h-6" />
+                              </button>
+                          </>
+                      ) : (
+                          <div 
+                              className="max-w-[250px] md:max-w-[400px] truncate font-bold text-sm text-center cursor-pointer px-8"
+                              onClick={() => fileInputRef.current?.click()}
+                          >
+                              IMPORT SCRIPT
+                          </div>
+                      )}
+                  </div>
+              </div>
+          ) : (
+              <div className="fixed bottom-0 left-0 right-0 z-[1900] h-[40vh] bg-black/60 backdrop-blur-md border-t border-white/20 shadow-2xl animate-in slide-in-from-bottom-10 rounded-t-3xl overflow-hidden flex flex-col">
+                  {/* Minimized Header / Expand Button */}
+                  <div className="flex justify-between items-center py-3 px-6 bg-transparent relative shrink-0 border-b border-white/10">
+                      <button onClick={() => fileInputRef.current?.click()} className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1 hover:text-blue-300 transition-colors">
+                          CHANGE SCRIPT
+                      </button>
+                      <div 
+                        onClick={() => setScriptMinimized(true)}
+                        className="flex items-center gap-2 text-white font-bold text-sm cursor-pointer absolute left-1/2 -translate-x-1/2"
+                      >
+                          <ChevronDown className="w-5 h-5" /> Dialogues <ChevronDown className="w-5 h-5" />
+                      </div>
+                      <div className="w-24"></div> {/* Spacer for balance */}
+                  </div>
+
+                  <div className="overflow-y-auto flex-1 p-4">
+                      {scriptLines.length > 0 ? scriptLines.map((line, idx) => (
+                          <div 
+                            key={idx} 
+                            id={`script-line-${idx}`} 
+                            onClick={() => setCurrentScriptIndex(idx)} 
+                            onDoubleClick={(e) => { e.stopPropagation(); setEditingTextValue(normalizeText(line.text)); setEditingScriptIndex(idx); setIsEditingText(true); }} 
+                            className={`p-3 mb-2 rounded-xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none ${idx === currentScriptIndex ? 'bg-blue-600 text-white shadow-lg' : Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text)) ? 'bg-gray-800/50 text-gray-500 line-through' : 'bg-gray-800/80 text-gray-300 hover:bg-gray-700'}`}
+                          >
+                              <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${idx === currentScriptIndex ? 'bg-white/20 text-white' : 'bg-gray-700 text-gray-400'}`}>
+                                  {idx + 1}
+                              </div>
+                              <div className="flex-1 font-medium leading-relaxed">
+                                  {line.text}
+                              </div>
+                          </div>
+                      )) : (
+                          <div className="flex flex-col items-center justify-center h-full text-gray-500 gap-4">
+                              <p className="italic">No script selected.</p>
+                              <button onClick={() => fileInputRef.current?.click()} className="px-6 py-2 bg-blue-600 text-white rounded-full font-bold hover:bg-blue-500 transition-colors">
+                                  Import Script
+                              </button>
+                          </div>
+                      )}
+                  </div>
+              </div>
+          )
+      )}
+
+      {showSaveToast && (
+        <div className="fixed top-10 left-1/2 -translate-x-1/2 z-[9000] animate-in fade-in zoom-in slide-in-from-top-4 duration-300">
+          <div className="bg-green-600 text-white text-xs font-bold px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-2 border border-green-500/50 backdrop-blur-md">
+            <div className="bg-white/20 p-1 rounded-full">
+              <Check className="w-4 h-4" />
+            </div>
+            <span>PRESET SAVED SUCCESSFULLY!</span>
+          </div>
+        </div>
+      )}
+
+      {isEditingText && (
+        <div className="fixed inset-0 z-[7000] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
+          <div className="bg-gray-800 rounded-2xl w-full max-w-md p-4 shadow-2xl border border-gray-700 flex flex-col">
+            <div className="flex items-center justify-between mb-3 bg-gray-900/50 p-2 rounded-xl border border-gray-700">
+                <h3 className="text-white font-bold text-sm ml-1">{editingScriptIndex !== null ? 'Edit Script' : (pendingTextPosition ? 'Add Text' : 'Edit Text')}</h3>
+                <div className="flex items-center gap-1.5">
+                    <button 
+                        onClick={handleHinglishConversion} 
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-bold rounded-lg flex items-center gap-1.5 transition-all active:scale-95 shadow-lg"
+                    >
+                        <Languages className="w-3.5 h-3.5" />
+                        Hinglish
+                    </button>
+                    <button 
+                        onClick={() => handleEditControl('clear')} 
+                        className="p-1.5 bg-gray-700 text-gray-300 hover:text-white hover:bg-gray-600 rounded-lg transition-colors border border-gray-600" 
+                        title="Clear All"
+                    >
+                        <Eraser className="w-4 h-4" />
+                    </button>
+                </div>
+            </div>
+            <div className="relative mb-4">
+              <textarea ref={editTextareaRef} value={editingTextValue} onChange={(e) => setEditingTextValue(e.target.value)} className="w-full bg-gray-900 text-white p-3 rounded-lg border border-gray-600 focus:border-blue-500 outline-none min-h-[120px] text-lg resize-none" placeholder={editingScriptIndex !== null ? "Edit dialogue line..." : (pendingTextPosition ? "Type new dialogue here..." : "")} />
+            </div>
+            <div className="flex gap-2 justify-end">
+                <button onClick={() => { setIsEditingText(false); setPendingTextPosition(null); setEditingScriptIndex(null); }} className="px-4 py-2 text-gray-400 hover:text-white">Cancel</button>
+                <button onClick={saveEditedText} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 font-medium">Save</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

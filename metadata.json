@@ -1,0 +1,5 @@
+{
+  "name": "MangaFlow app",
+  "description": "A professional Manga and Webtoon reader with script support, ZIP extraction, and persistent reading state.",
+  "requestFramePermissions": []
+}

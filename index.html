@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>MangaFlow</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      /* Prevent pull-to-refresh on mobile to improve zoom experience */
+      body {
+        overscroll-behavior: none;
+        touch-action: none;
+      }
+      /* Hide scrollbar for cleaner UI in lists */
+      .no-scrollbar::-webkit-scrollbar {
+        display: none;
+      }
+      .no-scrollbar {
+        -ms-overflow-style: none;
+        scrollbar-width: none;
+      }
+    </style>
+    
+    <!-- Optimized Google Fonts for Manga/Comics (Fast Loading) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bangers&family=Bubblegum+Sans&family=Carter+One&family=Comic+Neue:ital,wght@0,300;0,400;0,700;1,300;1,400;1,700&family=Creepster&family=Fredoka:wght@300;400;600&family=Gochi+Hand&family=Indie+Flower&family=Luckiest+Guy&family=Patrick+Hand&family=Permanent+Marker&family=Russo+One&family=Special+Elite&family=VT323&display=swap" rel="stylesheet">
+
+    <!-- Custom Manga Fonts -->
+    <link href="https://db.onlinewebfonts.com/c/57948085ef8c93d2b77a19080f9a3bb4?family=Komika+Boo+V2" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/b60d8ba56e686a8a764fa23140ef9004?family=Komika" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/5389ae22bae9dcaf57e68b70ff75de90?family=Blambot+Classic+BB" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/dd2a323f9b38c6ccee946956f2cd93c3?family=Backer" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/929a46c553d6176c296e0cab0261f012?family=Back+Issues+BB" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/6c9425107c6b8779bae63473d8694d91?family=EuroComic" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/f9ced2222639ca75db5574cba95a22eb?family=Might+Makes+Right+BB" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/5d3e7827e0e2c3f4421401f92ba4a21e?family=Transistor+Regular" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/462de8ac0d7958cceed5ad9a27f505b2?family=Witzworx+Regular" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/1bab9956e6d86f1b84acc8bc028930e2?family=Action+Man" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/eeb6aa54c476b605915f4aaea82655e3?family=Anime+Ace+2.0+BB" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/71dca76ca4cf3c58e4683b81c38b768f?family=ComicType" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/6c592225131f1095267d06744628c978?family=SF+Wonder+Comic+Bold+V1" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/1ee13acf5968d948bc510bd1faab4d7a?family=Comic+Book+Commando+Distorted" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/20f6bdb837385aa6073edf593bae48ed?family=Comic+Book+Commando+Bold+V1" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/0e2e9a403c5d7177dc9b7986d3b8cd1e?family=HelveticaRounded-Condensed+Bold" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/13f36ef31999f27c57a09d26bc9b6563?family=Helvetica+Neue+LT+Com+77+Bold+Condensed+V1" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/96b7f3a79ec42f60f05d684260d5b9a2?family=Xerox+Sans+Serif+Narrow+Bold" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/899b7ecd96f63bf6eb2da4a88aaa5978?family=Magyar+Serif" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/da9ab09b749669fed106ec39b59b9106?family=AGLettericaCondensed+Bold" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/e28676136c6847b86ce38bbf9e8f0e12?family=Quartermain+Condensed" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/8160470182242435146eebd0f88e55d3?family=Flying+Leatherneck+Condensed" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/029af04935a95b332b333637a2db6a48?family=OldSansBlack" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/ba1473a5b98d1c0f26473732dc3267be?family=LFCurryFR" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/020aa39ca8a3418751d5a0c428245500?family=Basted+Clubs+ExtBd" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/b7f65ccb3d891797d1477c313b9d2e77?family=Amor+Granada" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/1ae66db4086e83c170422ddf6b484984?family=Fishmonger+TRIAL+Ex+Cond+Bold" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/0510147c0ceeb45eb40bb71761efab72?family=Collector+Comic+W10+Regular" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/6e0b269324b005728820b56dbce73c4e?family=Common+Comic+W00+Bold" rel="stylesheet" type="text/css"/>
+    <link href="https://db.onlinewebfonts.com/c/d896cfc2609e2fbd41a0bdcf012436b7?family=Comic+Balloon+New" rel="stylesheet" type="text/css"/>
+
+    <link rel="stylesheet" href="/index.css">
+  </head>
+  <body class="bg-gray-900 text-white h-screen w-screen overflow-hidden">
+    <div id="root" class="h-full w-full"></div>
+    <script type="module" src="/index.tsx"></script>
+  </body>
+</html>

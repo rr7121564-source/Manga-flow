@@ -1,0 +1,95 @@
+
+export type ReadingMode = 'webtoon' | 'manga';
+
+export interface HistoryState { 
+  texts: Record<string, PlacedDialogue[]>; 
+  drawings: Record<string, PenStroke[]>; 
+}
+
+export interface ScriptLine {
+  index: string;
+  text: string;
+}
+
+export interface ScriptFile {
+  name: string;
+  content: ScriptLine[];
+}
+
+export interface MangaChapter {
+  id: string;
+  originalName: string;
+  displayName: string;
+  file?: File; // Optional because it cannot be persisted in localStorage
+  chapterNumber: number; // For sorting
+  script?: ScriptLine[]; // Flat list of all dialogues
+  availableScripts?: ScriptFile[]; // All scripts found in the import
+  lastScriptIndex?: number; // Persist where we left off in the script
+  placedTexts?: Record<string, PlacedDialogue[]>; // pageName -> dialogues
+  drawings?: Record<string, PenStroke[]>; // pageName -> strokes
+  history?: HistoryState[]; // Persist Undo Stack
+  historyIndex?: number; // Persist Undo Position
+}
+
+export interface PenStroke {
+  points: {x: number, y: number}[]; // Array of percentage coordinates (0-100)
+  color: BackgroundColor; // 'white' | 'black'
+  size: number; // Relative size
+  isEraser: boolean;
+}
+
+export interface MangaPage {
+  fileName: string;
+  blobUrl: string | null; // Loaded lazily or on demand
+}
+
+export type TextShape = 'rectangle' | 'rounded' | 'ellipse';
+export type TextAlign = 'left' | 'center' | 'right';
+export type BackgroundColor = 'white' | 'black' | 'transparent';
+
+export interface TextPreset {
+  id: string;
+  name: string;
+  fontSize: number;
+  strokeWidth: number;
+  backgroundColor: BackgroundColor;
+  paddingX: number;
+  paddingY: number;
+  fontStyle: 'normal' | 'italic';
+  fontWeight: 'normal' | 'bold';
+  fontFamily: string;
+  lineHeight: number;
+  shape: TextShape;
+  lineWrap: number | 'auto';
+  textAlign: TextAlign;
+}
+
+export interface PlacedDialogue {
+  id: string;
+  text: string;
+  x: number;
+  y: number; // Percentages relative to image
+  fontSize: number; // Base font size
+  scale: number; // Transform scale (for resizing without reflow)
+  rotation?: number; // Rotation in degrees
+  width: number; // Percentage width for wrapping control
+  height?: number; // Percentage height for shapes
+  shape?: TextShape; // Default is rectangle
+  textAlign?: TextAlign; 
+  strokeWidth?: number; // 0 = none, 1, 2, 3... relative thickness
+  backgroundColor?: BackgroundColor; // 'white' | 'black' | 'transparent'
+  paddingX?: number; // Extra horizontal padding (0-100)
+  paddingY?: number; // Extra vertical padding (0-100)
+  borderRadius?: number; // 0 to 50 (percentage of size)
+  fontStyle?: 'normal' | 'italic'; // New property for Italic support
+  fontWeight?: 'normal' | 'bold'; // New property for Bold support
+  fontFamily?: string; // Custom font family name
+  lineHeight?: number; // 1-10 mapping for line spacing
+  isShape?: boolean; // Flag to identify if this was created as a shape
+  isUsedInManager?: boolean; // Flag to mark shape as filled in manager
+}
+
+export enum ViewState {
+  LIBRARY = 'LIBRARY',
+  READER = 'READER',
+}
