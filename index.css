@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+/* Prevent pull-to-refresh on mobile to improve zoom experience */
+body {
+  overscroll-behavior: none;
+  touch-action: none;
+}
+/* Hide scrollbar for cleaner UI in lists */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
