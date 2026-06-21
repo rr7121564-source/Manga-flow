@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Upload, FileArchive, Trash2, BookOpen, Download, Loader2, AlertTriangle, X, Smartphone, Book, Settings, RotateCcw, Trash } from 'lucide-react';
+import { Upload, FileArchive, Trash2, BookOpen, Download, Loader2, AlertTriangle, X, Smartphone, Book, Settings, RotateCcw, Trash, Check } from 'lucide-react';
 import { MangaChapter, ReadingMode, ScriptFile, ScriptLine } from '../types';
 import { parseChapterName, sortChapters, parseScript } from '../utils';
 import { generateEditedZip, extractMainZip, extractScriptsFromZip } from '../services/zipService';
@@ -198,6 +198,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
+        setChapters(prev => prev.map(c => c.id === chapter.id ? { ...c, isExported: true } : c));
         return;
     }
 
@@ -226,6 +227,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             a.click();
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
+            setChapters(prev => prev.map(c => c.id === chapter.id ? { ...c, isExported: true } : c));
         } else {
             alert("Failed to create ZIP.");
         }
@@ -342,9 +344,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                   </div>
                   <ChapterThumbnail file={chapter.file} />
                   <div className="flex flex-col overflow-hidden">
-                    <span className="font-bold text-lg text-gray-100 truncate">
-                      {chapter.displayName}
-                    </span>
+                    <div className="flex items-center gap-2">
+                        <span className="font-bold text-lg text-gray-100 truncate">
+                          {chapter.displayName}
+                        </span>
+                        {chapter.isExported && (
+                            <span className="bg-green-500/20 text-green-400 text-[10px] px-2 py-0.5 rounded-full font-bold flex items-center gap-1 border border-green-500/30 whitespace-nowrap"><Check className="w-3 h-3" /> Exported</span>
+                        )}
+                    </div>
                     {!chapter.file && <span className="text-xs text-red-400">File missing - Re-import</span>}
                   </div>
                 </div>

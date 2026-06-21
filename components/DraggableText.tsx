@@ -28,6 +28,25 @@ interface DraggableTextProps {
   onApplyPreset?: (presetId: string) => void;
 }
 
+const getSvgPathForShape = (shape: string): string => {
+  switch (shape) {
+    case 'cloud':
+      return "M 25 15 A 12 12 0 0 1 45 12 A 15 15 0 0 1 70 12 A 12 12 0 0 1 85 20 A 12 12 0 0 1 92 40 A 12 12 0 0 1 90 65 A 12 12 0 0 1 75 85 A 18 18 0 0 1 45 88 A 15 15 0 0 1 20 82 A 12 12 0 0 1 8 60 A 12 12 0 0 1 10 35 A 12 12 0 0 1 25 15 Z";
+    case 'spiky':
+      return "M 50 2 L 53 20 L 68 10 L 65 28 L 85 20 L 76 38 L 98 35 L 83 48 L 98 62 L 80 62 L 90 80 L 72 72 L 77 92 L 60 80 L 58 98 L 48 80 L 38 95 L 38 78 L 20 88 L 26 70 L 2 72 L 18 58 L 2 45 L 20 42 L 8 25 L 28 30 L 22 10 L 38 22 L 42 2 L 50 15 Z";
+    case 'burst':
+      return "M 50 10 L 53 30 L 75 12 L 68 36 L 92 25 L 78 45 L 98 48 L 80 54 L 95 68 L 74 65 L 85 85 L 67 74 L 72 95 L 56 80 L 50 98 L 44 80 L 28 95 L 33 74 L 15 85 L 26 65 L 5 68 L 20 54 L 2 48 L 22 45 L 8 25 L 32 36 L 25 12 L 47 30 Z";
+    case 'speech-left':
+      return "M 50 10 C 75 10, 92 25, 92 45 C 92 65, 75 80, 50 80 C 42 80, 35 78, 28 75 L 12 88 L 18 70 C 10 65, 8 55, 8 45 C 8 25, 25 10, 50 10 Z";
+    case 'speech-right':
+      return "M 50 10 C 75 10, 92 25, 92 45 C 92 55, 90 65, 82 70 L 88 88 L 72 75 C 65 78, 58 80, 50 80 C 25 80, 8 65, 8 45 C 8 25, 25 10, 50 10 Z";
+    case 'electric':
+      return "M 10 10 L 20 12 L 30 8 L 40 12 L 50 8 L 60 12 L 70 8 L 80 12 L 90 10 L 88 20 L 92 35 L 88 50 L 92 65 L 88 80 L 90 90 L 80 88 L 70 92 L 60 88 L 50 92 L 40 88 L 30 92 L 20 88 L 10 90 L 12 80 L 8 65 L 12 50 L 8 35 L 12 20 Z";
+    default:
+      return "";
+  }
+};
+
 export const DraggableText = React.memo<DraggableTextProps>(({
   textData,
   pageName,
@@ -338,25 +357,45 @@ export const DraggableText = React.memo<DraggableTextProps>(({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onDoubleClick={(e) => { if (!isGhost && !isDrawingMode) { e.stopPropagation(); onDoubleClick(); } }}
+      onDoubleClick={(e) => { if (!isGhost && !isDrawingMode) { e.stopPropagation(); onDoubleClick(textData.text); } }}
     >
         {/* BACKGROUND SHAPE */}
-        <div 
-            className={`background-shape ${showControls ? 'has-outline' : ''}`}
-            style={{
-                position: 'absolute',
-                top: `-${totalPadY}px`,
-                bottom: `-${totalPadY}px`,
-                left: `-${totalPadX}px`,
-                right: `-${totalPadX}px`,
-                backgroundColor: bgColor,
-                border: strokeWidthPx > 0 ? `${strokeWidthPx}px solid ${strokeColor}` : 'none',
-                borderRadius: textData.shape === 'ellipse' ? '50%' : '4px',
-                zIndex: 0,
-                boxShadow: showControls ? `0 0 0 ${outlineWidth}px #2563eb` : 'none',
-            }}
-        >
-             {showControls && (
+        {(() => {
+            const isCustomSvgShape = ['cloud', 'spiky', 'burst', 'speech-left', 'speech-right', 'electric'].includes(textData.shape || '');
+            return (
+                <div 
+                    className={`background-shape ${showControls ? 'has-outline' : ''}`}
+                    style={{
+                        position: 'absolute',
+                        top: `-${totalPadY}px`,
+                        bottom: `-${totalPadY}px`,
+                        left: `-${totalPadX}px`,
+                        right: `-${totalPadX}px`,
+                        backgroundColor: isCustomSvgShape ? 'transparent' : bgColor,
+                        border: !isCustomSvgShape && strokeWidthPx > 0 ? `${strokeWidthPx}px solid ${strokeColor}` : 'none',
+                        borderRadius: textData.shape === 'ellipse' ? '50%' : (textData.shape === 'rounded' ? '16px' : '4px'),
+                        zIndex: 0,
+                        boxShadow: showControls ? `0 0 0 ${outlineWidth}px #2563eb` : 'none',
+                    }}
+                >
+                     {isCustomSvgShape && (
+                         <svg 
+                             viewBox="0 0 100 100" 
+                             preserveAspectRatio="none" 
+                             className="absolute inset-0 w-full h-full pointer-events-none"
+                             style={{ overflow: 'visible' }}
+                         >
+                             <path 
+                                 d={getSvgPathForShape(textData.shape || '')} 
+                                 fill={bgColor} 
+                                 stroke={strokeWidthPx > 0 ? strokeColor : 'none'} 
+                                 strokeWidth={strokeWidthPx} 
+                                 vectorEffect="non-scaling-stroke"
+                                 strokeLinejoin="miter"
+                             />
+                         </svg>
+                     )}
+                     {showControls && (
                 <>
                     <div 
                         className={`control-handle absolute ${isRightEdge ? 'left-[-36px]' : 'right-[-36px]'} top-1/2 -translate-y-1/2 w-7 h-7 bg-blue-600 rounded-full flex items-center justify-center shadow-lg cursor-ew-resize z-50 text-white border border-white hover:bg-blue-500 hover:scale-110 transition-transform`}
@@ -383,7 +422,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                     </div>
                 </>
             )}
-        </div>
+        </div>); })()}
 
         <div 
             ref={angleLabelRef}

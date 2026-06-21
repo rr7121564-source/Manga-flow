@@ -109,6 +109,43 @@ const drawEllipse = (ctx: CanvasRenderingContext2D, x: number, y: number, w: num
   if (stroke) ctx.stroke();
 }
 
+const drawCustomSvgShape = (
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  shape: string,
+  stroke: boolean
+) => {
+  let d = "";
+  if (shape === 'cloud') {
+    d = "M 25 15 A 12 12 0 0 1 45 12 A 15 15 0 0 1 70 12 A 12 12 0 0 1 85 20 A 12 12 0 0 1 92 40 A 12 12 0 0 1 90 65 A 12 12 0 0 1 75 85 A 18 18 0 0 1 45 88 A 15 15 0 0 1 20 82 A 12 12 0 0 1 8 60 A 12 12 0 0 1 10 35 A 12 12 0 0 1 25 15 Z";
+  } else if (shape === 'spiky') {
+    d = "M 50 2 L 53 20 L 68 10 L 65 28 L 85 20 L 76 38 L 98 35 L 83 48 L 98 62 L 80 62 L 90 80 L 72 72 L 77 92 L 60 80 L 58 98 L 48 80 L 38 95 L 38 78 L 20 88 L 26 70 L 2 72 L 18 58 L 2 45 L 20 42 L 8 25 L 28 30 L 22 10 L 38 22 L 42 2 L 50 15 Z";
+  } else if (shape === 'burst') {
+    d = "M 50 10 L 53 30 L 75 12 L 68 36 L 92 25 L 78 45 L 98 48 L 80 54 L 95 68 L 74 65 L 85 85 L 67 74 L 72 95 L 56 80 L 50 98 L 44 80 L 28 95 L 33 74 L 15 85 L 26 65 L 5 68 L 20 54 L 2 48 L 22 45 L 8 25 L 32 36 L 25 12 L 47 30 Z";
+  } else if (shape === 'speech-left') {
+    d = "M 50 10 C 75 10, 92 25, 92 45 C 92 65, 75 80, 50 80 C 42 80, 35 78, 28 75 L 12 88 L 18 70 C 10 65, 8 55, 8 45 C 8 25, 25 10, 50 10 Z";
+  } else if (shape === 'speech-right') {
+    d = "M 50 10 C 75 10, 92 25, 92 45 C 92 55, 90 65, 82 70 L 88 88 L 72 75 C 65 78, 58 80, 50 80 C 25 80, 8 65, 8 45 C 8 25, 25 10, 50 10 Z";
+  } else if (shape === 'electric') {
+    d = "M 10 10 L 20 12 L 30 8 L 40 12 L 50 8 L 60 12 L 70 8 L 80 12 L 90 10 L 88 20 L 92 35 L 88 50 L 92 65 L 88 80 L 90 90 L 80 88 L 70 92 L 60 88 L 50 92 L 40 88 L 30 92 L 20 88 L 10 90 L 12 80 L 8 65 L 12 50 L 8 35 L 12 20 Z";
+  }
+
+  if (!d) return;
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(w / 100, h / 100);
+  const p = new Path2D(d);
+  ctx.fill(p);
+  if (stroke) {
+    ctx.stroke(p);
+  }
+  ctx.restore();
+}
+
 // Function to render strokes onto canvas
 const renderDrawings = (
   ctx: CanvasRenderingContext2D,
@@ -224,18 +261,30 @@ const renderTextOnCanvas = (
         ctx.strokeStyle = '#000000'; 
     }
 
+    const customShapes = ['cloud', 'spiky', 'burst', 'speech-left', 'speech-right', 'electric'];
+
     if (finalRectW > 0 && rectH > 0) {
         if (text.backgroundColor !== 'transparent') {
-            if (text.shape === 'ellipse') {
+            if (text.shape && customShapes.includes(text.shape)) {
+                drawCustomSvgShape(ctx, rectX, rectY, finalRectW, rectH, text.shape, shouldStroke);
+            } else if (text.shape === 'ellipse') {
                 drawEllipse(ctx, rectX, rectY, finalRectW, rectH, shouldStroke);
+            } else if (text.shape === 'rounded') {
+                const radius = 16 * scale;
+                roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
             } else {
                 const radius = 4 * scale; 
                 roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
             }
         } else if (shouldStroke) {
              // If transparent but has stroke, we still draw the shape stroke
-             if (text.shape === 'ellipse') {
+             if (text.shape && customShapes.includes(text.shape)) {
+                drawCustomSvgShape(ctx, rectX, rectY, finalRectW, rectH, text.shape, shouldStroke);
+            } else if (text.shape === 'ellipse') {
                 drawEllipse(ctx, rectX, rectY, finalRectW, rectH, shouldStroke);
+            } else if (text.shape === 'rounded') {
+                const radius = 16 * scale;
+                roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
             } else {
                 const radius = 4 * scale; 
                 roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);

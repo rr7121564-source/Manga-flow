@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
-import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit2, Undo2, Redo2, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, Wand2, Italic, Copy, ChevronLeft, ChevronRight, Type, Bold, Lock, Unlock, Circle, Square, CaseSensitive, Upload, Plus, Star, Move, Eraser, Trash2, ArrowRight, SkipForward, SkipBack, PenTool, Sparkles, Check, Palette, Ghost, WrapText, Minimize, ChevronDown, ChevronUp, Languages, AlertTriangle, List, Home } from 'lucide-react';
+import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit2, Undo2, Redo2, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, Wand2, Italic, Copy, ChevronLeft, ChevronRight, Type, Bold, Lock, Unlock, Circle, Square, CaseSensitive, Upload, Plus, Star, Move, Eraser, Trash2, ArrowRight, SkipForward, SkipBack, PenTool, Sparkles, Check, Palette, Ghost, WrapText, Minimize, ChevronDown, ChevronUp, Languages, AlertTriangle, List, Home, SlidersHorizontal, FoldVertical, UnfoldVertical, Scissors, MousePointerClick } from 'lucide-react';
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
@@ -39,7 +39,8 @@ const PageItem = React.memo(({
     mode,
     scale,
     presets,
-    onApplyPreset
+    onApplyPreset,
+    filterString
 }: any) => {
     
     const containerRef = useRef<HTMLDivElement>(null);
@@ -86,7 +87,8 @@ const PageItem = React.memo(({
         display: 'block',
         minHeight: mode === 'manga' ? '100%' : 'auto',
         touchAction: shouldLockScroll ? 'none' : 'manipulation',
-        WebkitTouchCallout: 'none'
+        WebkitTouchCallout: 'none',
+        filter: filterString || undefined
     };
 
     return (
@@ -176,7 +178,8 @@ const PageItem = React.memo(({
         prev.hideControls === next.hideControls &&
         prev.isDrawingMode === next.isDrawingMode &&
         prev.mode === next.mode &&
-        prev.scale === next.scale 
+        prev.scale === next.scale &&
+        prev.filterString === next.filterString
     );
 });
 
@@ -189,13 +192,7 @@ interface ReaderProps {
   onUpdateChapter: (id: string, data: Partial<MangaChapter>) => void;
 }
 
-const DEFAULT_PRESETS: import('../types').TextPreset[] = [
-    { id: 'p1', name: 'Speech', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 10, paddingY: 10, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
-    { id: 'p2', name: 'Thought', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 10, paddingY: 10, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
-    { id: 'p3', name: 'Narration', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 5, paddingY: 5, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'rectangle', lineWrap: 'auto', textAlign: 'center' },
-    { id: 'p4', name: 'Shouting', fontSize: 3.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 15, paddingY: 15, fontStyle: 'normal', fontWeight: 'bold', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
-    { id: 'p5', name: 'Whisper', fontSize: 1.5, strokeWidth: 0, backgroundColor: 'transparent', paddingX: 5, paddingY: 5, fontStyle: 'italic', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'rectangle', lineWrap: 'auto', textAlign: 'center' }
-];
+const DEFAULT_PRESETS: import('../types').TextPreset[] = [];
 
 export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack, onUpdateChapter }) => {
   // Page State
@@ -225,6 +222,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   // Tools
   const [isDrawingMode, setIsDrawingMode] = useState(false); 
   const [isMagicWandMode, setIsMagicWandMode] = useState(false);
+
+  // Page Adjustments states
+  const [showAdjustments, setShowAdjustments] = useState(false);
+  const [grayscale, setGrayscale] = useState<number>(300); 
+  const [contrast, setContrast] = useState<number>(60); 
+  const [brightness, setBrightness] = useState<number>(300); 
+  const [isCleanupMode, setIsCleanupMode] = useState<boolean>(false);
+  const [isFiltersActive, setIsFiltersActive] = useState<boolean>(false);
+  const [applyFiltersToAll, setApplyFiltersToAll] = useState<boolean>(true);
+
   const [activeTool, setActiveTool] = useState<'brush' | 'eraser'>('brush');
   const [brushSize, setBrushSize] = useState(20);
   const [isResizingBrush, setIsResizingBrush] = useState(false);
@@ -232,9 +239,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   
   const [isGlobalDragging, setIsGlobalDragging] = useState(false); 
   const [isResizingHandle, setIsResizingHandle] = useState(false);
+  const [isUiReduced, setIsUiReduced] = useState(false);
+  const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [removePageGap, setRemovePageGap] = useState(true);
+
+  // Tools Menu Long Press
+  const adjustmentLongPressTimer = useRef<NodeJS.Timeout | null>(null);
+  const adjustmentLongPressHandled = useRef(false);
+
+  const presetLongPressTimer = useRef<NodeJS.Timeout | null>(null);
+  const presetLongPressHandled = useRef(false);
 
   // Text Tools State
   const [isTextToolsMinimized, setIsTextToolsMinimized] = useState(true);
+  const [isPresetSettingsExpanded, setIsPresetSettingsExpanded] = useState(false);
   const [isExtraToolsExpanded, setIsExtraToolsExpanded] = useState(false);
   const [isShapeMode, setIsShapeMode] = useState(false);
   const [isAutoPasteEnabled, setIsAutoPasteEnabled] = useState(true);
@@ -267,17 +285,41 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [defaultShape, setDefaultShape] = useState<TextShape>(initialSettings.shape);
   const [defaultLineWrap, setDefaultLineWrap] = useState<number | 'auto'>(initialSettings.lineWrap); 
   const [defaultTextAlign, setDefaultTextAlign] = useState<TextAlign>(initialSettings.textAlign || 'center');
-  const [presets, setPresets] = useState<import('../types').TextPreset[]>(
-    initialSettings.presets && initialSettings.presets.length > 0 
-      ? initialSettings.presets 
-      : DEFAULT_PRESETS
-  );
+  const [presets, setPresets] = useState<import('../types').TextPreset[]>(initialSettings.presets || DEFAULT_PRESETS);
   const [activePresetId, setActivePresetId] = useState<string | null>(
-    initialSettings.activePresetId || (DEFAULT_PRESETS.length > 0 ? DEFAULT_PRESETS[0].id : null)
+    initialSettings.activePresetId || (initialSettings.presets && initialSettings.presets.length > 0 ? initialSettings.presets[0].id : null)
   );
 
   const [paddingLocked, setPaddingLocked] = useState(false);
   const [isAdjustingStyle, setIsAdjustingStyle] = useState(false);
+  const [isCreatingPreset, setIsCreatingPreset] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+
+  const handleCreatePreset = () => {
+      if (!newPresetName.trim()) return;
+      const newPreset: import('../types').TextPreset = {
+          id: 'preset_' + Date.now(),
+          name: newPresetName.trim(),
+          fontSize: defaultFontSize,
+          strokeWidth: defaultStrokeWidth,
+          backgroundColor: defaultBgColor,
+          paddingX: defaultPaddingX,
+          paddingY: defaultPaddingY,
+          fontStyle: defaultFontStyle,
+          fontWeight: defaultFontWeight,
+          fontFamily: defaultFontFamily,
+          lineHeight: defaultLineHeight,
+          shape: defaultShape,
+          lineWrap: defaultLineWrap,
+          textAlign: defaultTextAlign
+      };
+      const updatedPresets = [...presets, newPreset];
+      setPresets(updatedPresets);
+      setActivePresetId(newPreset.id);
+      saveGlobalSettings({ presets: updatedPresets, activePresetId: newPreset.id });
+      setNewPresetName('');
+      setIsCreatingPreset(false);
+  };
 
   const handleSaveToPreset = () => {
     if (!activePresetId) return;
@@ -313,6 +355,38 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     // Show success toast
     setShowSaveToast(true);
     setTimeout(() => setShowSaveToast(false), 2000);
+    setIsPresetSettingsExpanded(false);
+  };
+
+  const handleCyclePreset = (dir: 1 | -1) => {
+      if (presets.length === 0) return;
+      const idx = presets.findIndex(p => p.id === activePresetId);
+      const newIdx = (idx + dir + presets.length) % presets.length;
+      handleApplyPreset(presets[newIdx].id);
+  };
+
+  const handlePresetPointerDown = (presetId: string) => {
+      presetLongPressHandled.current = false;
+      presetLongPressTimer.current = setTimeout(() => {
+          presetLongPressHandled.current = true;
+          handleApplyPreset(presetId);
+          setIsPresetSettingsExpanded(true);
+      }, 500);
+  };
+  const handlePresetPointerUp = (presetId: string) => {
+      if (presetLongPressTimer.current) {
+          clearTimeout(presetLongPressTimer.current);
+          presetLongPressTimer.current = null;
+      }
+      if (!presetLongPressHandled.current) {
+          handleApplyPreset(presetId);
+      }
+  };
+  const handlePresetPointerLeave = () => {
+      if (presetLongPressTimer.current) {
+          clearTimeout(presetLongPressTimer.current);
+          presetLongPressTimer.current = null;
+      }
   };
 
   const handleApplyPreset = (presetId: string) => {
@@ -354,8 +428,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const handleDeletePreset = (presetId: string) => {
-      setPresets(prev => prev.filter(p => p.id !== presetId));
-      if (activePresetId === presetId) setActivePresetId(null);
+      const updatedPresets = presets.filter(p => p.id !== presetId);
+      setPresets(updatedPresets);
+      const newActiveId = activePresetId === presetId ? (updatedPresets.length > 0 ? updatedPresets[0].id : null) : activePresetId;
+      setActivePresetId(newActiveId);
+      saveGlobalSettings({ presets: updatedPresets, activePresetId: newActiveId });
   };
 
   // History - Initialized from Chapter Data
@@ -373,7 +450,17 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [editingScriptIndex, setEditingScriptIndex] = useState<number | null>(null);
   const [editWordMode, setEditWordMode] = useState(false);
   const [editDeleteMode, setEditDeleteMode] = useState(false);
+  const [isPointerSelectionMode, setIsPointerSelectionMode] = useState(false);
+  const [pointerSelectionStart, setPointerSelectionStart] = useState<number | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+      if (isEditingText && editTextareaRef.current) {
+          const ta = editTextareaRef.current;
+          ta.focus({ preventScroll: true });
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+  }, [isEditingText]);
 
   // Drawing Refs
   const currentStrokeRef = useRef<{x: number, y: number}[]>([]);
@@ -412,6 +499,70 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   useEffect(() => { imagesRef.current = images; }, [images]);
 
   useEffect(() => { setFavoriteFonts(getFavoriteFonts()); }, []);
+
+  // Global Horizontal Swipe logic for Script Navigation
+  useEffect(() => {
+      let startX = 0;
+      let startY = 0;
+      let startTime = 0;
+      let swipeHandled = false;
+
+      const handleTouchStart = (e: TouchEvent) => {
+          if (e.touches.length === 1) {
+              startX = e.touches[0].clientX;
+              startY = e.touches[0].clientY;
+              startTime = Date.now();
+              swipeHandled = false;
+          } else {
+              swipeHandled = true;
+          }
+      };
+
+      const handleTouchEnd = (e: TouchEvent) => {
+          if (swipeHandled) return;
+          swipeHandled = true;
+          
+          if (isDrawingMode || isMagicWandMode || isGlobalDragging || isEditingText || isResizingHandle || activePointers.current.size > 1) {
+              return;
+          }
+          
+          // Don't swipe script if canvas is zoomed or panned significantly
+          if (Math.abs(viewStateRef.current.scale - 1) > 0.001) return;
+
+          const endX = e.changedTouches[0].clientX;
+          const endY = e.changedTouches[0].clientY;
+          
+          const dx = endX - startX;
+          const dy = endY - startY;
+          const dt = Date.now() - startTime;
+
+          // Detect fast horizontal swipe (less than 400ms, mostly horizontal)
+          if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 2 && dt < 400) {
+              if (dx > 0) {
+                  // Swipe right -> Previous script log
+                  setCurrentScriptIndex(prev => Math.max(0, prev - 1));
+              } else {
+                  // Swipe left -> Next script log
+                  setCurrentScriptIndex(prev => Math.min(scriptLines.length - 1, prev + 1));
+              }
+          }
+      };
+
+      const handleTouchCancel = () => {
+          swipeHandled = true;
+      };
+
+      window.addEventListener('touchstart', handleTouchStart, { passive: true });
+      window.addEventListener('touchend', handleTouchEnd, { passive: true });
+      window.addEventListener('touchcancel', handleTouchCancel, { passive: true });
+
+      return () => {
+          window.removeEventListener('touchstart', handleTouchStart);
+          window.removeEventListener('touchend', handleTouchEnd);
+          window.removeEventListener('touchcancel', handleTouchCancel);
+      };
+  }, [scriptLines.length, isDrawingMode, isMagicWandMode, isGlobalDragging, isEditingText, isResizingHandle]);
+
 
   useEffect(() => {
     saveGlobalSettings({
@@ -788,6 +939,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
   const handleCustomFontUpload = async (e: React.ChangeEvent<HTMLInputElement>) => { const file = e.target.files?.[0]; if (!file) return; try { const fontName = await saveFont(file); setAvailableFonts(prev => [fontName, ...prev]); setDefaultFontFamily(fontName); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true); } alert(`Font "${fontName}" loaded!`); } catch (err) { console.error(err); alert("Failed to load font."); } };
   const handleFontSelect = (fontName: string) => { setDefaultFontFamily(fontName); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true); } setShowFontList(false); };
+  
+  const handleCycleFont = (dir: 1 | -1) => {
+    const sorted = getSortedFonts();
+    const currFont = (selectedTextId && selectedPageName) ? (placedTexts[selectedPageName]?.find(t => t.id === selectedTextId)?.fontFamily || defaultFontFamily) : defaultFontFamily;
+    const idx = sorted.indexOf(currFont);
+    const newIdx = (idx + dir + sorted.length) % sorted.length;
+    handleFontSelect(sorted[newIdx]);
+  };
+
   const handleToggleFavorite = (e: React.MouseEvent, font: string) => { e.stopPropagation(); const newFavs = toggleFavoriteFont(font); setFavoriteFonts(newFavs); };
   const getSortedFonts = () => { return [...availableFonts].sort((a, b) => { const aFav = favoriteFonts.includes(a); const bFav = favoriteFonts.includes(b); if (aFav && !bFav) return -1; if (!aFav && bFav) return 1; return 0; }); };
   const calculateWidthForLines = (text: string, lines: number, fSize: number) => { const factor = 0.65; const estWidth = (text.length * fSize * factor) / lines; return Math.max(10, Math.min(90, estWidth)); };
@@ -1343,10 +1503,77 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       setEditingTextValue(normalizeText(finalResult));
   };
+
+  const handleSelectText = () => {
+      setIsPointerSelectionMode(!isPointerSelectionMode);
+      setPointerSelectionStart(null);
+      if (!isPointerSelectionMode && editTextareaRef.current) {
+          editTextareaRef.current.focus({ preventScroll: true });
+      }
+  };
+
+  const handleTextareaClick = (e: React.MouseEvent<HTMLTextAreaElement>) => {
+      if (isPointerSelectionMode) {
+          const ta = e.currentTarget;
+          const cursorPos = ta.selectionStart;
+          const text = ta.value;
+
+          let wordStart = cursorPos;
+          let wordEnd = cursorPos;
+
+          while (wordStart > 0 && !/\s/.test(text[wordStart - 1])) {
+              wordStart--;
+          }
+          while (wordEnd < text.length && !/\s/.test(text[wordEnd])) {
+              wordEnd++;
+          }
+
+          if (pointerSelectionStart === null) {
+              setPointerSelectionStart(cursorPos);
+              // Provide visual feedback by selecting the whole word
+              ta.setSelectionRange(wordStart, wordEnd);
+          } else {
+              let start1 = pointerSelectionStart;
+              let end1 = pointerSelectionStart;
+              while (start1 > 0 && !/\s/.test(text[start1 - 1])) start1--;
+              while (end1 < text.length && !/\s/.test(text[end1])) end1++;
+
+              const start = Math.min(start1, wordStart);
+              const end = Math.max(end1, wordEnd);
+              ta.setSelectionRange(start, end);
+              setPointerSelectionStart(null);
+              setIsPointerSelectionMode(false);
+          }
+      }
+  };
+
+  const handleCutSelection = () => {
+      if (editTextareaRef.current) {
+          const start = editTextareaRef.current.selectionStart;
+          const end = editTextareaRef.current.selectionEnd;
+          if (start !== end) {
+              const selectedText = editingTextValue.slice(start, end);
+              navigator.clipboard.writeText(selectedText);
+              
+              const newText = editingTextValue.slice(0, start) + editingTextValue.slice(end);
+              setEditingTextValue(newText);
+              
+              setTimeout(() => {
+                  if (editTextareaRef.current) {
+                      editTextareaRef.current.focus({ preventScroll: true });
+                      editTextareaRef.current.setSelectionRange(start, start);
+                  }
+              }, 0);
+          } else {
+              alert('Please use the pointers to select text first.');
+          }
+      }
+  };
+
   const handleEditControl = (action: 'up' | 'down' | 'left' | 'right' | 'clear') => {
       if (!editTextareaRef.current) return;
       const ta = editTextareaRef.current;
-      ta.focus();
+      ta.focus({ preventScroll: true });
       
       // Always normalize the current value before processing
       const originalVal = ta.value;
@@ -1433,6 +1660,33 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const handleDuplicateText = () => { if (!selectedTextId || !selectedPageName) return; const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId); if (!currentText) return; const newText: PlacedDialogue = { ...currentText, id: Math.random().toString(36).substr(2, 9), x: currentText.x + 2, y: currentText.y + 2 }; const updatedTexts = { ...placedTexts, [selectedPageName]: [...(placedTexts[selectedPageName] || []), newText] }; setPlacedTexts(updatedTexts); addToHistory(updatedTexts, drawings); setSelectedTextId(newText.id); };
   
   const currentTextData = selectedTextId && selectedPageName ? placedTexts[selectedPageName]?.find(t => t.id === selectedTextId) : null;
+  const overlappingTextData = useMemo(() => {
+      if (!currentTextData || !selectedPageName) return null;
+      const threshold = 5; // 5% distance threshold to register as drag-over
+      const overlapping = placedTexts[selectedPageName]?.find(t => {
+          if (t.id === currentTextData.id) return false;
+          const dx = t.x - currentTextData.x;
+          const dy = t.y - currentTextData.y;
+          // Also approximate width/height if needed, but center distance < 5% is a good heuristic
+          return Math.hypot(dx, dy) < threshold;
+      });
+      return overlapping || null;
+  }, [currentTextData, placedTexts, selectedPageName]);
+
+  const handleMergeTexts = (sourceText: PlacedDialogue, targetText: PlacedDialogue) => {
+      if (!selectedPageName) return;
+      const newMergedText = `${targetText.text} ${sourceText.text}`;
+      const newTexts = { ...placedTexts };
+      newTexts[selectedPageName] = newTexts[selectedPageName].map(t => {
+          if (t.id === targetText.id) return { ...t, text: newMergedText };
+          return t;
+      });
+      newTexts[selectedPageName] = newTexts[selectedPageName].filter(t => t.id !== sourceText.id);
+      setPlacedTexts(newTexts);
+      addToHistory(newTexts, drawings);
+      setSelectedTextId(targetText.id);
+  };
+
   const currentSizePreset = currentTextData ? Math.round(currentTextData.fontSize) : Math.round(defaultFontSize); const currentStrokePreset = currentTextData ? (currentTextData.strokeWidth || 0) : defaultStrokeWidth; const currentLineHeightPreset = currentTextData ? (currentTextData.lineHeight || 0) : defaultLineHeight; const currentAlign = currentTextData ? (currentTextData.textAlign || 'center') : 'center'; const currentShape = currentTextData ? (currentTextData.shape || defaultShape) : defaultShape; const currentPadX = currentTextData ? (currentTextData.paddingX || 0) : defaultPaddingX; const currentPadY = currentTextData ? (currentTextData.paddingY || 0) : defaultPaddingY;
   const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultFontSize(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true); }; const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); }; const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); }; const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); }; const handleFontWeightToggle = () => { const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold'; setDefaultFontWeight(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true); }; const handleFontStyleToggle = () => { const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic'; setDefaultFontStyle(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true); }; const handleCaseToggle = () => { if (selectedTextId && selectedPageName && currentTextData) { const txt = currentTextData.text; let nextTxt = txt; if (txt === txt.toUpperCase()) nextTxt = txt.toLowerCase(); else if (txt === txt.toLowerCase()) nextTxt = txt.charAt(0).toUpperCase() + txt.slice(1); else nextTxt = txt.toUpperCase(); handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt }, true); } }; 
   const handleBgColorToggle = () => { const current = currentTextData?.backgroundColor || (!currentTextData && defaultBgColor) || 'white'; let next: BackgroundColor = 'white'; if (current === 'white') next = 'black'; else if (current === 'black') next = 'transparent'; else next = 'white'; setDefaultBgColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: next }, true); }; 
@@ -1465,7 +1719,17 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const handleTextResizeEnd = React.useCallback(() => { setIsResizingHandle(false); gestureState.current.isResizingHandle = false; }, []);
   const handleTextRotateStart = React.useCallback(() => { setIsResizingHandle(true); gestureState.current.isRotating = true; }, []);
   const handleTextRotateEnd = React.useCallback(() => { setIsResizingHandle(false); gestureState.current.isRotating = false; }, []);
-  const handleTextDoubleClick = React.useCallback((txt: string) => { setEditingTextValue(normalizeText(txt)); setIsEditingText(true); }, []);
+  const handleTextDoubleClick = React.useCallback(async (txt: string) => { 
+      let newText = normalizeText(txt);
+      try {
+          const clipboardText = await navigator.clipboard.readText();
+          if (clipboardText) newText = normalizeText(clipboardText);
+      } catch (err) {
+          console.error("Clipboard read failed", err);
+      }
+      setEditingTextValue(newText); 
+      setIsEditingText(true); 
+  }, []);
 
   const handleTextDragStart = React.useCallback((e: React.PointerEvent, textId: string, pageName: string) => {
       const currentPlacedTexts = placedTextsRef.current;
@@ -1491,6 +1755,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     const isZoomed = Math.abs(scale - 1) > 0.001;
     target.setPointerCapture(e.pointerId);
 
+    // Always store touch start for swipes
+    if (pointers.length === 1) {
+        gestureState.current.startX = pointers[0].clientX;
+        gestureState.current.startY = pointers[0].clientY;
+    }
+
     // Long Press Detection
     if (pointers.length === 1 && !isDrawingMode && !isMagicWandMode) {
         const pageEl = target.closest('[data-page-name]') as HTMLElement;
@@ -1499,8 +1769,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             if (pageName) {
                 if (gestureState.current.longPressTimer) clearTimeout(gestureState.current.longPressTimer);
                 gestureState.current.longPressTriggered = false;
-                gestureState.current.startX = e.clientX;
-                gestureState.current.startY = e.clientY;
                 gestureState.current.longPressTimer = setTimeout(() => {
                     handleLongPress(e.clientX, e.clientY, pageName, target);
                 }, 600);
@@ -1887,6 +2155,24 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   const isZoomed = Math.abs(scale - 1) > 0.001; 
 
+  const getPageFilterString = (pageName: string, index: number) => {
+      if (!isFiltersActive) return '';
+
+      const shouldApply = applyFiltersToAll || (index === currentPageIndex);
+      if (!shouldApply) return '';
+
+      if (isCleanupMode) {
+          return 'grayscale(100%) contrast(300%) brightness(125%)';
+      }
+
+      const filterParts: string[] = [];
+      if (grayscale > 0) filterParts.push(`grayscale(${grayscale}%)`);
+      if (contrast !== 100) filterParts.push(`contrast(${contrast}%)`);
+      if (brightness !== 100) filterParts.push(`brightness(${brightness}%)`);
+      
+      return filterParts.join(' ');
+  };
+
   const setPageRef = (name: string, el: HTMLDivElement | null) => { if(el) pageRefs.current[name] = el; };
   const setCanvasRef = (name: string, el: HTMLCanvasElement | null) => { 
       if (el) {
@@ -1925,7 +2211,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {isProcessingWand && (<div className="absolute inset-0 z-[6000] flex items-center justify-center bg-black/50 backdrop-blur-sm flex-col text-white gap-2"><Loader2 className="w-12 h-12 text-purple-500 animate-spin" /><span>Detecting Bubble...</span></div>)}
 
       {/* Top Toolbar */}
-      <div className={`fixed top-4 left-4 right-4 z-[2000] flex justify-between items-start pointer-events-auto transition-opacity duration-200 ${isGlobalDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
+      <div className={`fixed top-4 left-4 right-4 z-[2000] flex justify-between items-start pointer-events-auto transition-opacity duration-200 ${isGlobalDragging ? 'opacity-0 pointer-events-none' : (isUiReduced ? 'opacity-25 hover:opacity-100 transition-opacity' : 'opacity-100')}`}>
           {/* Left: Back Button */}
           <button onClick={onBack} className="flex items-center gap-3 px-4 py-2 bg-black/40 backdrop-blur-md rounded-full border border-white/20 text-white hover:bg-black/60 transition-colors shadow-lg">
               <Home className="w-6 h-6" />
@@ -1936,19 +2222,85 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           </button>
 
           {/* Middle: Tools */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-start gap-4 relative">
               <button 
-                  onClick={() => { setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(!isMagicWandMode); }} 
-                  className={`p-3 rounded-full border border-white/20 backdrop-blur-md transition-colors shadow-lg ${isMagicWandMode ? 'bg-purple-600 text-white' : 'bg-black/40 text-white hover:bg-black/60'}`}
+                  onClick={() => setIsUiReduced(!isUiReduced)} 
+                  className={`p-3 rounded-full border border-white/20 backdrop-blur-md transition-colors shadow-lg ${isUiReduced ? 'bg-blue-600 text-white' : 'bg-black/40 text-white hover:bg-black/60'}`}
+                  title="Toggle UI Opacity"
               >
-                  <Sparkles className="w-6 h-6" />
+                  {isUiReduced ? <EyeOff className="w-6 h-6" /> : <Eye className="w-6 h-6" />}
               </button>
-              <button 
-                  onClick={() => { setIsMagicWandMode(false); setIsShapeMode(false); setIsDrawingMode(!isDrawingMode); if(!isDrawingMode) setActiveTool('brush'); }} 
-                  className={`p-3 rounded-full border border-white/20 backdrop-blur-md transition-colors shadow-lg ${isDrawingMode ? 'bg-blue-600 text-white' : 'bg-black/40 text-white hover:bg-black/60'}`}
+              <div 
+                  className={`flex flex-col items-center border border-white/20 backdrop-blur-md transition-all duration-300 shadow-lg ${
+                      showToolsMenu || isDrawingMode || isMagicWandMode || showAdjustments 
+                          ? 'bg-black/60 rounded-[2rem]' 
+                          : 'bg-black/40 rounded-full hover:bg-black/60'
+                  }`}
               >
-                  <PenTool className="w-6 h-6" />
-              </button>
+                  <button 
+                      onClick={() => setShowToolsMenu(!showToolsMenu)} 
+                      className="p-3 text-white transition-colors"
+                      title="Tools Menu"
+                  >
+                      {showToolsMenu ? <X className="w-6 h-6" /> : <List className="w-6 h-6" />}
+                  </button>
+                  {showToolsMenu && (
+                      <div className="flex flex-col gap-2 pb-3 px-1 animate-in slide-in-from-top-2 fade-in">
+                          <button 
+                              onClick={() => { setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(!isMagicWandMode); setShowAdjustments(false); }} 
+                              className={`p-2 rounded-full transition-colors ${isMagicWandMode ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                              title="Magic Wand"
+                          >
+                              <Sparkles className="w-5 h-5" />
+                          </button>
+                          <button 
+                              onClick={() => { setIsMagicWandMode(false); setIsShapeMode(false); setIsDrawingMode(!isDrawingMode); setShowAdjustments(false); if(!isDrawingMode) setActiveTool('brush'); }} 
+                              className={`p-2 rounded-full transition-colors ${isDrawingMode ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                              title="Drawing Brush"
+                          >
+                              <PenTool className="w-5 h-5" />
+                          </button>
+                          <button 
+                              onClick={() => setRemovePageGap(!removePageGap)} 
+                              className={`p-2 rounded-full transition-colors ${removePageGap ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                              title="Toggle Page Gap"
+                          >
+                              {removePageGap ? <UnfoldVertical className="w-5 h-5" /> : <FoldVertical className="w-5 h-5" />}
+                          </button>
+                          <button 
+                              onPointerDown={(e) => {
+                                  adjustmentLongPressHandled.current = false;
+                                  adjustmentLongPressTimer.current = setTimeout(() => {
+                                      adjustmentLongPressHandled.current = true;
+                                      setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(false); setShowAdjustments(true);
+                                  }, 500);
+                              }}
+                              onPointerUp={() => {
+                                  if (adjustmentLongPressTimer.current) {
+                                      clearTimeout(adjustmentLongPressTimer.current);
+                                      adjustmentLongPressTimer.current = null;
+                                  }
+                                  if (!adjustmentLongPressHandled.current) {
+                                      setIsFiltersActive(prev => !prev);
+                                  }
+                              }}
+                              onPointerLeave={() => {
+                                  if (adjustmentLongPressTimer.current) {
+                                      clearTimeout(adjustmentLongPressTimer.current);
+                                      adjustmentLongPressTimer.current = null;
+                                  }
+                              }}
+                              onClick={(e) => {
+                                  e.preventDefault();
+                              }}
+                              className={`p-2 rounded-full transition-colors ${showAdjustments ? 'bg-white/30 text-white' : (isFiltersActive ? 'bg-blue-600 border border-blue-400 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white')}`}
+                              title="Page Adjustments"
+                          >
+                              <SlidersHorizontal className="w-5 h-5" />
+                          </button>
+                      </div>
+                  )}
+              </div>
           </div>
 
           {/* Right: Undo/Redo */}
@@ -1963,6 +2315,142 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           <input type="file" ref={fileInputRef} onChange={handleScriptUpload} accept=".txt,.vtt,.srt,.ass" className="hidden" />
       </div>
 
+      {/* Page Adjustments & Clean-up Panel */}
+      {showAdjustments && (
+          <div className={`fixed top-24 right-4 z-[2000] animate-in slide-in-from-right-10 max-w-sm w-80 transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
+              <div className="bg-[#15191e]/95 backdrop-blur-md border border-gray-700 shadow-2xl rounded-2xl p-4 flex flex-col gap-4 text-white">
+                  <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                          <SlidersHorizontal className="w-5 h-5 text-indigo-500" />
+                          <span className="text-xs font-bold uppercase tracking-wider font-mono">Page Adjustments</span>
+                      </div>
+                      <button onClick={() => setShowAdjustments(false)} className="text-gray-400 hover:text-white transition-colors">
+                          <X className="w-4 h-4" />
+                      </button>
+                  </div>
+
+                  <div className="h-px bg-gray-850" />
+
+                  {/* Clean-up Mode Section */}
+                  <div className="flex flex-col gap-1.5 p-2 bg-gray-900/40 rounded-xl border border-gray-800/60">
+                      <div className="flex items-center justify-between">
+                          <div className="flex flex-col">
+                              <span className="text-xs font-bold text-gray-200 uppercase tracking-wide">High-Contrast Cleanup</span>
+                              <span className="text-[10px] text-gray-400 max-w-[180px]">Turn yellow/muddy scans into razor B&W lineart</span>
+                          </div>
+                          <button 
+                            onClick={() => setIsCleanupMode(!isCleanupMode)}
+                            className={`w-10 h-5 rounded-full relative transition-colors ${isCleanupMode ? 'bg-[#4f46e5]' : 'bg-gray-700'}`}
+                          >
+                            <div className={`absolute top-1 w-3 h-3 rounded-full bg-white transition-all ${isCleanupMode ? 'left-6' : 'left-1'}`} />
+                          </button>
+                      </div>
+                  </div>
+
+                  {/* Manual Settings Section */}
+                  <div className={`flex flex-col gap-3 transition-opacity ${isCleanupMode ? 'opacity-40 pointer-events-none' : 'opacity-100'}`}>
+                      <span className="text-[10px] text-gray-400 font-bold uppercase tracking-wider font-mono font-bold">Manual Adjustments</span>
+                      
+                      {/* Grayscale Slider */}
+                      <div className="flex flex-col gap-1">
+                          <div className="flex justify-between text-xs font-mono text-gray-300">
+                              <span>Grayscale</span>
+                              <span>{grayscale}%</span>
+                          </div>
+                          <input 
+                            type="range" 
+                            min="0" 
+                            max="300" 
+                            value={grayscale} 
+                            onChange={(e) => setGrayscale(Number(e.target.value))}
+                            className="w-full accent-blue-500 bg-gray-850 rounded-lg appearance-none h-1.5 cursor-pointer border-none outline-none"
+                          />
+                      </div>
+
+                      {/* Contrast Slider */}
+                      <div className="flex flex-col gap-1">
+                          <div className="flex justify-between text-xs font-mono text-gray-300">
+                              <span>Contrast</span>
+                              <span>{contrast}%</span>
+                          </div>
+                          <input 
+                            type="range" 
+                            min="50" 
+                            max="300" 
+                            value={contrast} 
+                            onChange={(e) => setContrast(Number(e.target.value))}
+                            className="w-full accent-blue-500 bg-gray-850 rounded-lg appearance-none h-1.5 cursor-pointer border-none outline-none"
+                          />
+                      </div>
+
+                      {/* Brightness Slider */}
+                      <div className="flex flex-col gap-1">
+                          <div className="flex justify-between text-xs font-mono text-gray-300">
+                              <span>Brightness</span>
+                              <span>{brightness}%</span>
+                          </div>
+                          <input 
+                            type="range" 
+                            min="50" 
+                            max="300" 
+                            value={brightness} 
+                            onChange={(e) => setBrightness(Number(e.target.value))}
+                            className="w-full accent-blue-500 bg-gray-850 rounded-lg appearance-none h-1.5 cursor-pointer border-none outline-none"
+                          />
+                      </div>
+                  </div>
+
+                  <div className="h-px bg-gray-850" />
+
+                  {/* Global Toggle Section */}
+                  <div className="flex flex-col gap-3">
+                      <div className="flex items-center justify-between">
+                          <div className="flex flex-col">
+                              <span className="text-xs font-bold text-gray-200 uppercase tracking-wide">Apply To All Pages</span>
+                              <span className="text-[10px] text-gray-400">Apply filters to all pages of this chapter</span>
+                          </div>
+                          <button 
+                            onClick={() => setApplyFiltersToAll(!applyFiltersToAll)}
+                            className={`w-10 h-5 rounded-full relative transition-colors ${applyFiltersToAll ? 'bg-blue-600' : 'bg-gray-700'}`}
+                          >
+                            <div className={`absolute top-1 w-3 h-3 rounded-full bg-white transition-all ${applyFiltersToAll ? 'left-6' : 'left-1'}`} />
+                          </button>
+                      </div>
+
+                      <div className="flex items-center justify-between">
+                          <div className="flex flex-col">
+                              <span className="text-xs font-bold text-gray-200 uppercase tracking-wide border-none outline-none">Enable Filters</span>
+                              <span className="text-[10px] text-gray-400">Toggle active editing filters on / off</span>
+                          </div>
+                          <button 
+                            onClick={() => setIsFiltersActive(!isFiltersActive)}
+                            className={`w-10 h-5 rounded-full relative transition-colors ${isFiltersActive ? 'bg-emerald-600' : 'bg-gray-700'}`}
+                          >
+                            <div className={`absolute top-1 w-3 h-3 rounded-full bg-white transition-all ${isFiltersActive ? 'left-6' : 'left-1'}`} />
+                          </button>
+                      </div>
+                  </div>
+
+                  {/* Reset Filters */}
+                  <button
+                    onClick={() => {
+                        setGrayscale(0);
+                        setContrast(100);
+                        setBrightness(100);
+                        setIsCleanupMode(false);
+                    }}
+                    className="w-full py-1.5 mt-1 bg-gray-800 hover:bg-gray-750 text-[10px] text-gray-200 font-bold rounded-lg border border-gray-700 font-mono transition-all uppercase tracking-wider"
+                  >
+                    Reset Adjustments
+                  </button>
+
+                  <div className="text-[9px] text-gray-500 font-medium leading-relaxed font-sans text-center">
+                    Note: Filters are applied to the display during editing only and will not be baked into the downloaded export.
+                  </div>
+              </div>
+          </div>
+      )}
+
       {/* Shape Tool Default Settings Panel */}
       {isShapeMode && !selectedTextId && !isGlobalDragging && !isDrawingMode && (
           <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[2000] animate-in slide-in-from-top-10">
@@ -1971,10 +2459,57 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Default Shape</span>
                       <button onClick={() => setIsShapeMode(false)} className="text-gray-500 hover:text-white"><X className="w-4 h-4" /></button>
                   </div>
-                  <div className="flex gap-2">
-                      <button onClick={() => setShapeDefaultShape('rectangle')} className={`p-2 rounded-lg border-2 transition-all ${shapeDefaultShape === 'rectangle' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-gray-800 border-gray-700 text-gray-400'}`}><Square className="w-5 h-5" /></button>
-                      <button onClick={() => setShapeDefaultShape('rounded')} className={`p-2 rounded-lg border-2 transition-all ${shapeDefaultShape === 'rounded' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-gray-800 border-gray-700 text-gray-400'}`}><div className="w-5 h-5 border-2 border-current rounded-sm" /></button>
-                      <button onClick={() => setShapeDefaultShape('ellipse')} className={`p-2 rounded-lg border-2 transition-all ${shapeDefaultShape === 'ellipse' ? 'bg-blue-600/20 border-blue-500 text-white' : 'bg-gray-800 border-gray-700 text-gray-400'}`}><Circle className="w-5 h-5" /></button>
+                  <div className="grid grid-cols-3 gap-2">
+                      {[
+                        { id: 'rectangle', label: 'Square', icon: <Square className="w-4 h-4" /> },
+                        { id: 'rounded', label: 'Pill', icon: <div className="w-4 h-4 border-2 border-current rounded-md" /> },
+                        { id: 'ellipse', label: 'Circle', icon: <Circle className="w-4 h-4" /> },
+                        { id: 'cloud', label: 'Cloud', icon: (
+                          <svg viewBox="0 0 100 100" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="12">
+                            <path d="M 25 15 A 12 12 0 0 1 45 12 A 15 15 0 0 1 70 12 A 12 12 0 0 1 85 20 A 12 12 0 0 1 92 40 A 12 12 0 0 1 90 65 A 12 12 0 0 1 75 85 A 18 18 0 0 1 45 88 A 15 15 0 0 1 20 82 A 12 12 0 0 1 8 60 A 12 12 0 0 1 10 35 A 12 12 0 0 1 25 15 Z" />
+                          </svg>
+                        )},
+                        { id: 'spiky', label: 'Spiky', icon: (
+                          <svg viewBox="0 0 100 100" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="12" strokeLinejoin="miter">
+                            <path d="M 50 2 L 53 20 L 68 10 L 65 28 L 85 20 L 76 38 L 98 35 L 83 48 L 98 62 L 80 62 L 90 80 L 72 72 L 77 92 L 60 80 L 58 98 L 48 80 L 38 95 L 38 78 L 20 88 L 26 70 L 2 72 L 18 58 L 2 45 L 20 42 L 8 25 L 28 30 L 22 10 L 38 22 L 42 2 L 50 15 Z" />
+                          </svg>
+                        ) },
+                        { id: 'burst', label: 'Burst', icon: (
+                          <svg viewBox="0 0 100 100" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="12" strokeLinejoin="miter">
+                            <path d="M 50 10 L 53 30 L 75 12 L 68 36 L 92 25 L 78 45 L 98 48 L 80 54 L 95 68 L 74 65 L 85 85 L 67 74 L 72 95 L 56 80 L 50 98 L 44 80 L 28 95 L 33 74 L 15 85 L 26 65 L 5 68 L 20 54 L 2 48 L 22 45 L 8 25 L 32 36 L 25 12 L 47 30 Z" />
+                          </svg>
+                        ) },
+                        { id: 'speech-left', label: 'Tail-L', icon: (
+                          <svg viewBox="0 0 100 100" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="10">
+                            <path d="M 50 10 C 75 10, 92 25, 92 45 C 92 65, 75 80, 50 80 C 42 80, 35 78, 28 75 L 12 88 L 18 70 C 10 65, 8 55, 8 45 C 8 25, 25 10, 50 10 Z" />
+                          </svg>
+                        ) },
+                        { id: 'speech-right', label: 'Tail-R', icon: (
+                          <svg viewBox="0 0 100 100" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="10">
+                            <path d="M 50 10 C 75 10, 92 25, 92 45 C 92 55, 90 65, 82 70 L 88 88 L 72 75 C 65 78, 58 80, 50 80 C 25 80, 8 65, 8 45 C 8 25, 25 10, 50 10 Z" />
+                          </svg>
+                        ) },
+                        { id: 'electric', label: 'Radio', icon: (
+                          <svg viewBox="0 0 100 100" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="10" strokeLinejoin="miter">
+                            <path d="M 10 10 L 20 12 L 30 8 L 40 12 L 50 8 L 60 12 L 70 8 L 80 12 L 90 10 L 88 20 L 92 35 L 88 50 L 92 65 L 88 80 L 90 90 L 80 88 L 70 92 L 60 88 L 50 92 L 40 88 L 30 92 L 20 88 L 10 90 L 12 80 L 8 65 L 12 50 L 8 35 L 12 20 Z" />
+                          </svg>
+                        ) },
+                      ].map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setShapeDefaultShape(s.id as TextShape)}
+                          className={`p-2 py-2.5 rounded-xl border flex flex-col items-center justify-center gap-1.5 transition-all text-center ${
+                            shapeDefaultShape === s.id 
+                              ? 'bg-indigo-600/20 border-indigo-500 text-indigo-400 font-bold' 
+                              : 'bg-gray-900/60 border-gray-800 text-gray-400 hover:text-white hover:bg-gray-800'
+                          }`}
+                          title={s.label}
+                        >
+                          {s.icon}
+                          <span className="text-[8px] font-mono whitespace-nowrap leading-none tracking-tight">{s.label}</span>
+                        </button>
+                      ))}
                   </div>
                   <div className="h-px bg-gray-700" />
                   <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Default Color</span>
@@ -2015,7 +2550,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   <div className="flex items-center gap-2">
                       <button 
                         onClick={() => setShowShapesManager(false)}
-                        className="p-2 bg-gray-800 hover:bg-gray-700 text-white rounded-xl transition-all active:scale-95"
+                        className="p-2 bg-gray-800 hover:bg-gray-700 text-white rounded-xl transition-all"
                       >
                         <ArrowLeft className="w-6 h-6" />
                       </button>
@@ -2030,7 +2565,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
                   <button 
                     onClick={() => setShowShapesManager(false)}
-                    className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl transition-all active:scale-95"
+                    className="p-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl transition-all"
                   >
                     <X className="w-6 h-6" />
                   </button>
@@ -2137,7 +2672,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               
                                               if (autoAdvance) setCurrentScriptIndex(prev => Math.min(prev + 1, scriptLines.length));
                                           }}
-                                          className={`group relative aspect-square rounded-2xl border-2 overflow-hidden cursor-pointer transition-all active:scale-95 shadow-xl ${isFilled ? 'border-green-500/50 bg-green-500/5' : 'border-gray-800 bg-gray-900 hover:border-blue-500'}`}
+                                          className={`group relative aspect-square rounded-2xl border-2 overflow-hidden cursor-pointer transition-all shadow-xl ${isFilled ? 'border-green-500/50 bg-green-500/5' : 'border-gray-800 bg-gray-900 hover:border-blue-500'}`}
                                       >
                                           {/* Centered Image Preview - True centering even at edges */}
                                           <div className="absolute inset-0 w-full h-full flex items-center justify-center overflow-hidden bg-gray-950">
@@ -2229,20 +2764,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <div className="flex items-center gap-2">
                               {isScriptMinimized ? (
                                   <>
-                                      <button 
-                                          onClick={() => setCurrentScriptIndex(prev => Math.max(0, prev - 1))} 
-                                          disabled={currentScriptIndex === 0} 
-                                          className="p-1.5 rounded-full hover:bg-gray-700 text-gray-300 disabled:opacity-20"
-                                      >
-                                          <ChevronLeft className="w-5 h-5" />
-                                      </button>
-                                      <button 
-                                          onClick={() => setCurrentScriptIndex(prev => Math.min(scriptLines.length - 1, prev + 1))} 
-                                          disabled={currentScriptIndex === scriptLines.length - 1} 
-                                          className="p-1.5 rounded-full hover:bg-gray-700 text-gray-300 disabled:opacity-20"
-                                      >
-                                          <ChevronRight className="w-5 h-5" />
-                                      </button>
                                   </>
                               ) : (
                                   <>
@@ -2292,7 +2813,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                     setSelectedTextId(null);
                     setSelectedPageName(null);
                 }}
-                className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-3 font-bold text-sm tracking-tight transition-all active:scale-95 border border-blue-400/30"
+                className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-3 font-bold text-sm tracking-tight transition-all border border-blue-400/30"
               >
                 <List className="w-5 h-5" />
                 BACK TO SHAPES LIST
@@ -2323,7 +2844,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 transformOrigin: '0 0'
             }}
         >
-            <div className={`flex relative gap-2 ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
+            <div className={`flex relative ${removePageGap ? 'gap-0' : 'gap-2'} ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
                 {allPages.map((pageName, index) => (
                     <PageItem 
                         key={pageName}
@@ -2357,6 +2878,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         scale={scale}
                         presets={presets}
                         onApplyPreset={handleApplyPreset}
+                        filterString={getPageFilterString(pageName, index)}
                     />
                 ))}
             </div>
@@ -2369,7 +2891,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         <div className={`fixed bottom-36 right-4 z-[2000] transition-opacity duration-200 ${isEditingText || isDrawingMode || isGlobalDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
             <button 
                 onClick={handleZoomReset} 
-                className="p-3 bg-black/60 backdrop-blur-md rounded-full text-white shadow-xl border border-gray-600 hover:bg-gray-800 active:scale-95 transition-all"
+                className="p-3 bg-black/60 backdrop-blur-md rounded-full text-white shadow-xl border border-gray-600 hover:bg-gray-800 transition-all"
             >
                 <Minimize className="w-6 h-6" />
             </button>
@@ -2378,16 +2900,25 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
         <>
-            <div className="fixed top-24 right-4 flex flex-col gap-3 z-[2000] items-end">
+            <div className={`fixed top-24 right-4 flex flex-col gap-3 z-[2000] items-end transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
                 <div className="flex gap-3">
-                    <button onClick={handleDuplicateText} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:scale-110 transition-transform"><Copy className="w-5 h-5"/></button>
-                    <button onClick={handleDeleteSelected} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:scale-110 transition-transform"><X className="w-5 h-5"/></button>
+                    <button onClick={handleDuplicateText} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:bg-gray-700 transition-all"><Copy className="w-5 h-5"/></button>
+                    <button onClick={handleDeleteSelected} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:bg-gray-700 transition-all"><X className="w-5 h-5"/></button>
                 </div>
-                <button onClick={() => { const t = (Object.values(placedTexts).flat() as PlacedDialogue[]).find(x => x.id === selectedTextId); if(t) { setEditingTextValue(normalizeText(t.text)); setIsEditingText(true); } }} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:scale-110 transition-transform"><Edit2 className="w-5 h-5"/></button>
+                {overlappingTextData && currentTextData && (
+                    <button 
+                        onClick={() => handleMergeTexts(currentTextData, overlappingTextData)}
+                        title="Merge with overlapping dialogue"
+                        className="p-3 bg-blue-600/80 backdrop-blur-md text-white rounded-full shadow-xl border border-blue-400 hover:bg-blue-600 transition-all"
+                    >
+                        <Plus className="w-5 h-5" />
+                    </button>
+                )}
+                <button onClick={() => { const t = (Object.values(placedTexts).flat() as PlacedDialogue[]).find(x => x.id === selectedTextId); if(t) { setEditingTextValue(normalizeText(t.text)); setIsEditingText(true); } }} className="p-3 bg-black/60 backdrop-blur-md text-white rounded-full shadow-xl border border-gray-600 hover:bg-gray-700 transition-all"><Edit2 className="w-5 h-5"/></button>
             </div>
 
             {/* Floating X and Y Sliders */}
-            <div className={`fixed left-1/2 -translate-x-1/2 w-full max-w-sm px-4 z-[1950] pointer-events-auto transition-all duration-300 ${isTextToolsMinimized ? 'bottom-16' : 'bottom-64'}`}>
+            <div className={`fixed left-1/2 -translate-x-1/2 w-full max-w-sm px-4 z-[1950] pointer-events-auto transition-all duration-300 ${isTextToolsMinimized ? 'bottom-16' : 'bottom-64'} ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
                 <div className="flex items-center gap-4 p-3 bg-black/60 backdrop-blur-md rounded-full border border-white/20 shadow-2xl">
                     <div className="flex items-center gap-2 flex-1">
                         <span className="text-white font-bold text-xs">X</span>
@@ -2453,19 +2984,24 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       {/* Text Edit Controls (Collapsible) */}
       {selectedTextId && currentTextData && !isGlobalDragging && !isEditingText && !isDrawingMode && (
-          <div className="fixed bottom-0 left-0 right-0 z-[2000] animate-in slide-in-from-bottom-10">
+          <div className={`fixed bottom-0 left-0 right-0 z-[2000] animate-in slide-in-from-bottom-10 transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
               <div className="bg-black/60 backdrop-blur-md border-t border-white/20 shadow-2xl rounded-t-3xl overflow-hidden max-w-xl mx-auto">
                   {/* Minimized Header / Expand Button */}
-                  <div 
-                    onClick={() => setIsTextToolsMinimized(!isTextToolsMinimized)}
-                    className="flex justify-center items-center py-3 bg-transparent cursor-pointer relative"
-                  >
+                  <div className="flex justify-between items-center py-2 px-4 bg-transparent border-b border-gray-600/50">
                       {isTextToolsMinimized ? (
-                          <div className="flex items-center gap-2 text-white font-bold text-sm">
-                              <ChevronUp className="w-5 h-5" /> Edit Tools <ChevronUp className="w-5 h-5" />
-                          </div>
+                          <>
+                              <button onClick={(e) => { e.stopPropagation(); handleCyclePreset(-1); }} className="p-2 bg-gray-800 rounded-full hover:bg-gray-700 transition-colors border border-gray-600 shadow-lg" title="Previous Preset">
+                                  <ChevronLeft className="w-4 h-4 text-white" />
+                              </button>
+                              <div onClick={() => setIsTextToolsMinimized(false)} className="flex items-center gap-2 text-white font-bold text-sm cursor-pointer hover:text-blue-400 transition-colors flex-1 justify-center">
+                                  <ChevronUp className="w-5 h-5" /> {activePresetId ? presets.find(p => p.id === activePresetId)?.name || 'Edit Tools' : 'Edit Tools'} <ChevronUp className="w-5 h-5" />
+                              </div>
+                              <button onClick={(e) => { e.stopPropagation(); handleCyclePreset(1); }} className="p-2 bg-gray-800 rounded-full hover:bg-gray-700 transition-colors border border-gray-600 shadow-lg" title="Next Preset">
+                                  <ChevronRight className="w-4 h-4 text-white" />
+                              </button>
+                          </>
                       ) : (
-                          <div className="flex items-center gap-2 text-white font-bold text-sm">
+                          <div onClick={() => setIsTextToolsMinimized(true)} className="flex w-full justify-center items-center gap-2 text-white font-bold text-sm cursor-pointer hover:text-blue-400 transition-colors py-1">
                               <ChevronDown className="w-5 h-5" /> Minimize <ChevronDown className="w-5 h-5" />
                           </div>
                       )}
@@ -2473,74 +3009,155 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
                   {!isTextToolsMinimized && (
                     <div className="p-4 pb-8 flex flex-col gap-4">
-                        {/* Save Preset Button */}
-                        <div className="flex justify-end">
-                            <button 
-                                onClick={handleSaveToPreset}
-                                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-full transition-all active:scale-95"
-                            >
-                                Save preset
-                            </button>
-                        </div>
-
                         {/* Presets */}
-                        <div className="flex flex-wrap justify-center gap-2">
-                            {presets.map((preset) => (
+                        {!isPresetSettingsExpanded && !isCreatingPreset && (
+                            <div className="flex flex-wrap justify-center gap-2">
+                                {presets.map((preset) => (
+                                    <button
+                                        key={preset.id}
+                                        onPointerDown={(e) => { e.preventDefault(); handlePresetPointerDown(preset.id); }}
+                                        onPointerUp={(e) => { e.preventDefault(); handlePresetPointerUp(preset.id); }}
+                                        onPointerLeave={handlePresetPointerLeave}
+                                        onContextMenu={(e) => e.preventDefault()}
+                                        className={`select-none touch-none px-4 py-1.5 rounded-full flex items-center justify-center text-xs font-bold transition-all border ${activePresetId === preset.id ? 'bg-transparent border-white text-white shadow-lg' : 'bg-transparent border-gray-600 text-gray-300 hover:border-gray-400'}`}
+                                    >
+                                        {preset.name}
+                                    </button>
+                                ))}
                                 <button
-                                    key={preset.id}
-                                    onClick={() => handleApplyPreset(preset.id)}
-                                    className={`px-4 py-1.5 rounded-full flex items-center justify-center text-xs font-bold transition-all border ${activePresetId === preset.id ? 'bg-transparent border-white text-white' : 'bg-transparent border-gray-600 text-gray-300 hover:border-gray-400'}`}
+                                    onClick={() => setIsCreatingPreset(true)}
+                                    className="select-none px-4 py-1.5 rounded-full flex items-center justify-center text-xs font-bold transition-all border border-blue-500 text-blue-400 hover:bg-blue-500/10"
                                 >
-                                    {preset.name}
+                                    <Plus className="w-3 h-3 mr-1" /> New Preset
                                 </button>
-                            ))}
-                        </div>
+                            </div>
+                        )}
 
-                        {/* Fonts, Size, Spacing */}
-                        <div className="flex gap-4 justify-between items-end">
-                            <div className="flex flex-col flex-1 min-w-0">
-                                <label className="text-xs text-white font-bold mb-1 text-center">Fonts</label>
-                                <div className="relative">
-                                    <button onClick={() => setShowFontList(!showFontList)} className="w-full bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none flex justify-between items-center px-4">
-                                        <span className="truncate text-left">{currentTextData ? currentTextData.fontFamily || 'Selected font name' : 'Selected font name'}</span>
-                                        <ChevronDown className="w-4 h-4 ml-2 flex-shrink-0" />
+                        {isCreatingPreset && (
+                            <div className="flex items-center gap-2 max-w-sm mx-auto w-full">
+                                <input
+                                    type="text"
+                                    value={newPresetName}
+                                    onChange={(e) => setNewPresetName(e.target.value)}
+                                    placeholder="Preset name..."
+                                    className="flex-1 bg-gray-800 text-white border border-gray-600 rounded-full px-4 py-2 text-sm focus:outline-none focus:border-blue-500"
+                                    autoFocus
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') handleCreatePreset();
+                                        else if (e.key === 'Escape') {
+                                            setIsCreatingPreset(false);
+                                            setNewPresetName('');
+                                        }
+                                    }}
+                                />
+                                <button onClick={handleCreatePreset} className="bg-blue-600 hover:bg-blue-500 text-white rounded-full p-2">
+                                    <Check className="w-5 h-5" />
+                                </button>
+                                <button onClick={() => {setIsCreatingPreset(false); setNewPresetName('');}} className="bg-gray-700 hover:bg-gray-600 text-white rounded-full p-2">
+                                    <X className="w-5 h-5" />
+                                </button>
+                            </div>
+                        )}
+
+                        {/* Preset Settings */}
+                        {isPresetSettingsExpanded && activePresetId && (
+                            <div className="flex flex-col gap-4 animate-in fade-in slide-in-from-top-4">
+                                {/* Font Selection */}
+                                <div className="flex justify-between items-center gap-3">
+                                    <button onClick={() => setShowFontList(!showFontList)} className="flex-1 min-w-0 bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none flex justify-between items-center px-4 shadow-lg shadow-black/20">
+                                        <span className="truncate text-left block w-[calc(100%-20px)]">{currentTextData ? currentTextData.fontFamily || 'Selected font name' : 'Selected font name'}</span>
+                                        <ChevronDown className="w-4 h-4 ml-1 flex-shrink-0" />
+                                    </button>
+                                    <div className="flex items-center gap-1 flex-shrink-0">
+                                        <button onClick={() => handleCycleFont(-1)} className="p-2 bg-gray-800 rounded-full hover:bg-gray-700 transition-colors border border-gray-600 shadow-lg">
+                                            <ChevronLeft className="w-4 h-4 text-white" />
+                                        </button>
+                                        <button onClick={() => handleCycleFont(1)} className="p-2 bg-gray-800 rounded-full hover:bg-gray-700 transition-colors border border-gray-600 shadow-lg">
+                                            <ChevronRight className="w-4 h-4 text-white" />
+                                        </button>
+                                    </div>
+                                </div>
+                                <div className="flex justify-center gap-2 mb-2">
+                                    <button 
+                                        onClick={() => setIsPresetSettingsExpanded(false)}
+                                        className="w-[100px] py-2 bg-transparent text-white text-sm font-bold rounded-full transition-all border border-gray-600 hover:border-gray-400"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button 
+                                        onClick={handleSaveToPreset}
+                                        className="w-[100px] py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold rounded-full transition-all shadow-lg border border-blue-500/50"
+                                    >
+                                        Save
+                                    </button>
+                                    <button 
+                                        onClick={() => {
+                                            handleDeletePreset(activePresetId);
+                                            setIsPresetSettingsExpanded(false);
+                                        }}
+                                        className="w-[100px] py-2 bg-red-600/20 hover:bg-red-600/40 text-red-400 text-sm font-bold rounded-full transition-all border border-red-500/30"
+                                    >
+                                        Delete
                                     </button>
                                 </div>
-                            </div>
-                            <div className="flex flex-col w-16 flex-shrink-0">
-                                <label className="text-xs text-white font-bold mb-1 text-center">Size</label>
-                                <div className="relative">
-                                    <select value={currentSizePreset} onChange={handleSizePreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none appearance-none text-center">
-                                        {[1,2,3,4,5,6,7,8,9,10].map(n => <option key={n} value={n} className="bg-gray-800">{n}</option>)}
-                                    </select>
-                                </div>
-                            </div>
-                            <div className="flex flex-col w-16 flex-shrink-0">
-                                <label className="text-xs text-white font-bold mb-1 text-center">Spacing</label>
-                                <div className="relative">
-                                    <select value={currentLineHeightPreset} onChange={handleLineHeightPreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none appearance-none text-center">
-                                        {[-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5].map(n => <option key={n} value={n} className="bg-gray-800">{n > 0 ? `+${n}` : n}</option>)}
-                                    </select>
-                                </div>
-                            </div>
-                            <div className="flex flex-col w-16 flex-shrink-0">
-                                <label className="text-xs text-white font-bold mb-1 text-center">Stroke</label>
-                                <div className="relative">
-                                    <select value={currentStrokePreset} onChange={handleStrokePreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full p-2 text-sm font-bold outline-none appearance-none text-center">
-                                        {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => <option key={n} value={n} className="bg-gray-800">{n}</option>)}
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
 
-                        {/* Color, Shape, Alignment, Style */}
-                        <div className="flex justify-between items-center gap-2">
-                            <button onClick={handleBgColorToggle} className="px-4 py-2 rounded-full border border-gray-600 text-white text-sm font-bold bg-transparent hover:bg-gray-800 transition-colors">
-                                {bgColorDisplay === 'white' ? 'White' : (bgColorDisplay === 'black' ? 'Black' : 'Clear')}
-                            </button>
-                            <button onClick={toggleShape} className="px-4 py-2 rounded-full border border-gray-600 text-white text-sm font-bold bg-transparent hover:bg-gray-800 transition-colors">
-                                {currentShape === 'ellipse' ? 'Circle' : 'Square'}
-                            </button>
+                                {/* Size, Spacing, Stroke */}
+                                <div className="flex gap-4 justify-center items-end">
+                                    <div className="flex flex-col w-20 flex-shrink-0">
+                                        <label className="text-[10px] text-gray-400 font-bold mb-1 text-center uppercase tracking-wider">Size</label>
+                                        <div className="relative">
+                                            <select value={currentSizePreset} onChange={handleSizePreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full py-2 px-1 text-sm font-bold outline-none appearance-none text-center">
+                                                {[1,2,3,4,5,6,7,8,9,10].map(n => <option key={n} value={n} className="bg-gray-800">{n}</option>)}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-col w-20 flex-shrink-0">
+                                        <label className="text-[10px] text-gray-400 font-bold mb-1 text-center uppercase tracking-wider">Spcng</label>
+                                        <div className="relative">
+                                            <select value={currentLineHeightPreset} onChange={handleLineHeightPreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full py-2 px-1 text-sm font-bold outline-none appearance-none text-center">
+                                                {[-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5].map(n => <option key={n} value={n} className="bg-gray-800">{n > 0 ? `+${n}` : n}</option>)}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div className="flex flex-col w-20 flex-shrink-0">
+                                        <label className="text-[10px] text-gray-400 font-bold mb-1 text-center uppercase tracking-wider">Strk</label>
+                                        <div className="relative">
+                                            <select value={currentStrokePreset} onChange={handleStrokePreset} className="w-full bg-transparent text-white border border-gray-600 rounded-full py-2 px-1 text-sm font-bold outline-none appearance-none text-center">
+                                                {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => <option key={n} value={n} className="bg-gray-800">{n}</option>)}
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Color, Shape, Alignment, Style */}
+                                <div className="flex justify-between items-center gap-2 mt-2">
+                                    <button onClick={handleBgColorToggle} className="px-4 py-2 rounded-full border border-gray-600 text-white text-sm font-bold bg-transparent hover:bg-gray-800 transition-colors">
+                                        {bgColorDisplay === 'white' ? 'White' : (bgColorDisplay === 'black' ? 'Black' : 'Clear')}
+                                    </button>
+                                    <div className="relative">
+                                        <select 
+                                          value={currentShape || 'ellipse'} 
+                                          onChange={(e) => {
+                                              const next = e.target.value as TextShape;
+                                              setDefaultShape(next);
+                                              if (selectedTextId && selectedPageName) {
+                                                  handleUpdateText(selectedPageName, selectedTextId, { shape: next }, true);
+                                              }
+                                          }} 
+                                  className="px-4 py-2 rounded-full border border-gray-600 text-white text-sm font-bold bg-[#1a1f26]/90 hover:bg-gray-800 transition-colors outline-none appearance-none cursor-pointer text-center pr-8"
+                                >
+                                    <option value="ellipse" className="bg-gray-900 text-white">Circle</option>
+                                    <option value="rounded" className="bg-gray-900 text-white">Pill</option>
+                                    <option value="rectangle" className="bg-gray-900 text-white">Square</option>
+                                    <option value="cloud" className="bg-gray-900 text-white">Cloud</option>
+                                    <option value="spiky" className="bg-gray-900 text-white">Spiky</option>
+                                    <option value="burst" className="bg-gray-900 text-white">Burst</option>
+                                    <option value="speech-left" className="bg-gray-900 text-white">Tail L</option>
+                                    <option value="speech-right" className="bg-gray-900 text-white">Tail R</option>
+                                    <option value="electric" className="bg-gray-900 text-white">Radio</option>
+                                </select>
+                                <ChevronDown className="w-3.5 h-3.5 text-gray-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            </div>
                             
                             <div className="flex items-center border border-gray-600 rounded-full overflow-hidden">
                                 <button onClick={cycleAlignment} className="p-2 px-3 bg-transparent hover:bg-gray-800 text-white flex justify-center">
@@ -2564,6 +3181,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                 </button>
                             </div>
                         </div>
+                        </div>
+                        )}
 
                     </div>
                   )}
@@ -2591,7 +3210,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       </div>
                   </div>
                   <div ref={fontListRef} className="overflow-y-auto p-2 no-scrollbar">
-                      {getSortedFonts().map(font => (
+                      {getSortedFonts().map((font, idx) => (
                           <button
                               key={font}
                               onClick={() => handleFontSelect(font)}
@@ -2601,8 +3220,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   : 'text-gray-300 hover:bg-gray-700'
                               }`}
                           >
-                              <span style={{ fontFamily: font }} className="text-lg truncate">{font}</span>
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center min-w-0 flex-1 mr-4">
+                                  <span className="text-gray-500 text-xs font-mono mr-3 w-6 text-left flex-shrink-0">{idx + 1}.</span>
+                                  <span style={{ fontFamily: font }} className="text-lg truncate leading-tight">{font}</span>
+                              </div>
+                              <div className="flex items-center gap-2 flex-shrink-0">
                                   <div 
                                       onClick={(e) => handleToggleFavorite(e, font)}
                                       className={`p-2 rounded-full transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400' : 'text-gray-500 hover:text-gray-300'}`}
@@ -2621,32 +3243,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {/* Bottom Script Navigation */}
       {!selectedTextId && !isDrawingMode && (
           isScriptMinimized ? (
-              <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[1900] pointer-events-auto">
+              <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[1900] pointer-events-auto transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
                   <div className="flex items-center gap-4 px-4 py-3 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-2xl text-white">
                       {scriptLines.length > 0 ? (
                           <>
-                              <button 
-                                  onClick={() => setCurrentScriptIndex(prev => Math.max(0, prev - 1))} 
-                                  disabled={currentScriptIndex === 0} 
-                                  className="p-1 hover:bg-white/20 rounded-full transition-colors disabled:opacity-50"
-                              >
-                                  <ChevronLeft className="w-6 h-6" />
-                              </button>
-                              
                               <div 
                                   className="max-w-[250px] md:max-w-[400px] truncate font-bold text-sm text-center cursor-pointer"
                                   onClick={() => setScriptMinimized(false)}
                               >
                                   {scriptLines[currentScriptIndex]?.text || "END OF SCRIPT"}
                               </div>
-
-                              <button 
-                                  onClick={() => setCurrentScriptIndex(prev => Math.min(scriptLines.length - 1, prev + 1))} 
-                                  disabled={currentScriptIndex === scriptLines.length - 1} 
-                                  className="p-1 hover:bg-white/20 rounded-full transition-colors disabled:opacity-50"
-                              >
-                                  <ChevronRight className="w-6 h-6" />
-                              </button>
                           </>
                       ) : (
                           <div 
@@ -2659,7 +3265,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   </div>
               </div>
           ) : (
-              <div className="fixed bottom-0 left-0 right-0 z-[1900] h-[40vh] bg-black/60 backdrop-blur-md border-t border-white/20 shadow-2xl animate-in slide-in-from-bottom-10 rounded-t-3xl overflow-hidden flex flex-col">
+              <div className={`fixed bottom-0 left-0 right-0 z-[1900] h-[40vh] bg-black/60 backdrop-blur-md border-t border-white/20 shadow-2xl animate-in slide-in-from-bottom-10 rounded-t-3xl overflow-hidden flex flex-col transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
                   {/* Minimized Header / Expand Button */}
                   <div className="flex justify-between items-center py-3 px-6 bg-transparent relative shrink-0 border-b border-white/10">
                       <button onClick={() => fileInputRef.current?.click()} className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1 hover:text-blue-300 transition-colors">
@@ -2719,13 +3325,36 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           <div className="bg-gray-800 rounded-2xl w-full max-w-md p-4 shadow-2xl border border-gray-700 flex flex-col">
             <div className="flex items-center justify-between mb-3 bg-gray-900/50 p-2 rounded-xl border border-gray-700">
                 <h3 className="text-white font-bold text-sm ml-1">{editingScriptIndex !== null ? 'Edit Script' : (pendingTextPosition ? 'Add Text' : 'Edit Text')}</h3>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                    <button 
+                        onClick={handleSelectText} 
+                        className={`p-1.5 rounded-lg transition-colors border ${isPointerSelectionMode ? 'bg-blue-600 text-white border-blue-500 shadow-lg' : 'bg-gray-700 text-gray-300 hover:text-white hover:bg-gray-600 border-gray-600'}`} 
+                        title="Select Text (Show Pointers)"
+                    >
+                        <MousePointerClick className="w-4 h-4" />
+                    </button>
+                    <button 
+                        onClick={handleCutSelection} 
+                        className="p-1.5 bg-gray-700 text-gray-300 hover:text-white hover:bg-gray-600 rounded-lg transition-colors border border-gray-600" 
+                        title="Cut & Copy Selection"
+                    >
+                        <Scissors className="w-4 h-4" />
+                    </button>
                     <button 
                         onClick={handleHinglishConversion} 
-                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-bold rounded-lg flex items-center gap-1.5 transition-all active:scale-95 shadow-lg"
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-bold rounded-lg flex items-center gap-1.5 transition-all shadow-lg"
                     >
                         <Languages className="w-3.5 h-3.5" />
                         Hinglish
+                    </button>
+                    <button 
+                        onClick={() => {
+                            navigator.clipboard.writeText(editingTextValue);
+                        }} 
+                        className="p-1.5 bg-gray-700 text-gray-300 hover:text-white hover:bg-gray-600 rounded-lg transition-colors border border-gray-600" 
+                        title="Copy to Clipboard"
+                    >
+                        <Copy className="w-4 h-4" />
                     </button>
                     <button 
                         onClick={() => handleEditControl('clear')} 
@@ -2736,8 +3365,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                     </button>
                 </div>
             </div>
-            <div className="relative mb-4">
-              <textarea ref={editTextareaRef} value={editingTextValue} onChange={(e) => setEditingTextValue(e.target.value)} className="w-full bg-gray-900 text-white p-3 rounded-lg border border-gray-600 focus:border-blue-500 outline-none min-h-[120px] text-lg resize-none" placeholder={editingScriptIndex !== null ? "Edit dialogue line..." : (pendingTextPosition ? "Type new dialogue here..." : "")} />
+            <div className={`relative mb-4 ${isPointerSelectionMode ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-gray-800 rounded-lg' : ''}`}>
+              {isPointerSelectionMode && (
+                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-lg z-10 pointer-events-none">
+                      {pointerSelectionStart === null ? "Click to set start point" : "Click to set end point"}
+                  </div>
+              )}
+              <textarea ref={editTextareaRef} onClick={handleTextareaClick} value={editingTextValue} onChange={(e) => setEditingTextValue(e.target.value)} className={`w-full bg-gray-900 text-white p-3 rounded-lg border border-gray-600 focus:border-blue-500 outline-none min-h-[120px] text-lg resize-none ${isPointerSelectionMode ? 'cursor-crosshair' : ''}`} placeholder={editingScriptIndex !== null ? "Edit dialogue line..." : (pendingTextPosition ? "Type new dialogue here..." : "")} />
             </div>
             <div className="flex gap-2 justify-end">
                 <button onClick={() => { setIsEditingText(false); setPendingTextPosition(null); setEditingScriptIndex(null); }} className="px-4 py-2 text-gray-400 hover:text-white">Cancel</button>

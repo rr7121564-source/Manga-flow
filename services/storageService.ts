@@ -63,14 +63,8 @@ export const defaultSettings: GlobalSettings = {
   shape: 'rectangle',
   lineWrap: 'auto',
   textAlign: 'center',
-  presets: [
-    { id: 'p1', name: '1. Speech', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 10, paddingY: 10, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
-    { id: 'p2', name: '2. Thought', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 10, paddingY: 10, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
-    { id: 'p3', name: '3. Narration', fontSize: 2.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 5, paddingY: 5, fontStyle: 'normal', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'rectangle', lineWrap: 'auto', textAlign: 'center' },
-    { id: 'p4', name: '4. Shouting', fontSize: 3.0, strokeWidth: 0, backgroundColor: 'white', paddingX: 15, paddingY: 15, fontStyle: 'normal', fontWeight: 'bold', fontFamily: 'Inter', lineHeight: 0, shape: 'ellipse', lineWrap: 'auto', textAlign: 'center' },
-    { id: 'p5', name: '5. Whisper', fontSize: 1.5, strokeWidth: 0, backgroundColor: 'transparent', paddingX: 5, paddingY: 5, fontStyle: 'italic', fontWeight: 'normal', fontFamily: 'Inter', lineHeight: 0, shape: 'rectangle', lineWrap: 'auto', textAlign: 'center' }
-  ],
-  activePresetId: 'p1'
+  presets: [],
+  activePresetId: null
 };
 
 const safeGetItem = (key: string): string | null => {
@@ -109,11 +103,6 @@ export const getGlobalSettings = (): GlobalSettings => {
       const data = safeGetItem(STORAGE_KEYS.SETTINGS);
       const parsed = data ? JSON.parse(data) : {};
       const settings = { ...defaultSettings, ...parsed };
-      
-      // Force default presets if empty
-      if (!settings.presets || settings.presets.length === 0) {
-          settings.presets = defaultSettings.presets;
-      }
       
       return settings;
   } catch (e) {

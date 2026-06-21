@@ -29,6 +29,7 @@ export interface MangaChapter {
   drawings?: Record<string, PenStroke[]>; // pageName -> strokes
   history?: HistoryState[]; // Persist Undo Stack
   historyIndex?: number; // Persist Undo Position
+  isExported?: boolean; // Flag to indicate if chapter has been exported/downloaded
 }
 
 export interface PenStroke {
@@ -43,7 +44,7 @@ export interface MangaPage {
   blobUrl: string | null; // Loaded lazily or on demand
 }
 
-export type TextShape = 'rectangle' | 'rounded' | 'ellipse';
+export type TextShape = 'rectangle' | 'rounded' | 'ellipse' | 'cloud' | 'spiky' | 'burst' | 'speech-left' | 'speech-right' | 'electric';
 export type TextAlign = 'left' | 'center' | 'right';
 export type BackgroundColor = 'white' | 'black' | 'transparent';
 
