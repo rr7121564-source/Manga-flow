@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { ArrowLeft, Loader2, ImageIcon, FileText } from 'lucide-react';
+import { ArrowLeft, Loader2, ImageIcon, FileText, Check } from 'lucide-react';
 import { MangaChapter } from '../types';
 import { getZipFileNames, getImageBlob } from '../services/zipService';
 import { sortPageNames, parseScript } from '../utils';
@@ -59,6 +59,7 @@ const GridItem: React.FC<{
 export const ChapterDetail: React.FC<ChapterDetailProps> = ({ chapter, onBack, onPageSelect, onUpdateChapter }) => {
   const [pages, setPages] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [showImportToast, setShowImportToast] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -79,11 +80,22 @@ export const ChapterDetail: React.FC<ChapterDetailProps> = ({ chapter, onBack, o
     const text = await file.text();
     const parsed = parseScript(text);
     onUpdateChapter(chapter.id, { script: parsed });
-    alert(`Imported ${parsed.length} dialogues successfully!`);
+    setShowImportToast(`Imported ${parsed.length} dialogues successfully!`);
+    setTimeout(() => setShowImportToast(null), 3000);
   };
 
   return (
-    <div className="flex flex-col h-full bg-gray-900">
+    <div className="flex flex-col h-full bg-gray-900 relative">
+      {showImportToast && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-[9000] animate-in fade-in zoom-in slide-in-from-top-4 duration-300">
+          <div className="bg-blue-600 text-white text-xs font-bold px-6 py-3 rounded-2xl shadow-2xl flex items-center gap-2 border border-blue-500/50 backdrop-blur-md">
+            <div className="bg-white/20 p-1 rounded-full">
+              <Check className="w-4 h-4" />
+            </div>
+            <span>{showImportToast.toUpperCase()}</span>
+          </div>
+        </div>
+      )}
       {/* Header */}
       <div className="flex items-center gap-4 p-4 bg-gray-800 border-b border-gray-700 shadow-md z-10 sticky top-0">
         <Button variant="ghost" onClick={onBack} className="!p-2">
@@ -101,7 +113,7 @@ export const ChapterDetail: React.FC<ChapterDetailProps> = ({ chapter, onBack, o
         <Button 
             variant="secondary"
             onClick={() => fileInputRef.current?.click()} 
-            className="!py-1 !px-3 text-sm flex items-center gap-2"
+            className="!py-1 !px-3 text-sm flex items-center gap-2 active:scale-95 transition-all duration-200"
         >
             <FileText className="w-4 h-4" />
             {chapter.script ? 'Update Script' : 'Import Script'}

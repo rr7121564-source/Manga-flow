@@ -18,7 +18,7 @@ export default defineConfig(({ mode }) => {
           registerType: 'autoUpdate',
           includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'mask-icon.svg'],
           manifest: {
-            name: 'MangaFlow',
+            name: 'MangaFlow Studio',
             short_name: 'MangaFlow',
             description: 'Offline Manga & Comic Editor',
             theme_color: '#111827',

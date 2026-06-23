@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import { PlacedDialogue } from '../types';
 import { ChevronsLeftRight, Maximize2, RefreshCw, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 
@@ -25,7 +25,11 @@ interface DraggableTextProps {
   onRotateEnd?: () => void;
   onDelete?: (id: string, pageName: string) => void;
   presets?: import('../types').TextPreset[];
+  activePresetId?: string | null;
   onApplyPreset?: (presetId: string) => void;
+  onEditPreset?: (presetId: string) => void;
+  onNewPreset?: () => void;
+  scale?: number;
 }
 
 const getSvgPathForShape = (shape: string): string => {
@@ -59,6 +63,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   isGhost = false,
   offsetY = 0,
   isDrawingMode = false,
+  scale = 1,
   onSelect,
   onUpdate,
   onDoubleClick,
@@ -70,10 +75,44 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   onRotateEnd,
   onDelete,
   presets = [],
-  onApplyPreset
+  activePresetId = null,
+  onApplyPreset,
+  onEditPreset,
+  onNewPreset
 }) => {
   const elementRef = useRef<HTMLDivElement>(null);
   const angleLabelRef = useRef<HTMLDivElement>(null);
+  const [isPresetMenuOpen, setIsPresetMenuOpen] = useState(false);
+  
+  const presetLongPressTimer = useRef<NodeJS.Timeout | null>(null);
+  const presetLongPressHandled = useRef(false);
+
+  const handlePresetDown = (e: React.PointerEvent, presetId: string) => {
+    e.stopPropagation();
+    presetLongPressHandled.current = false;
+    presetLongPressTimer.current = setTimeout(() => {
+        presetLongPressHandled.current = true;
+        if (onEditPreset) onEditPreset(presetId);
+        setIsPresetMenuOpen(false);
+    }, 500);
+  };
+
+  const handlePresetUp = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    if (presetLongPressTimer.current) {
+        clearTimeout(presetLongPressTimer.current);
+        presetLongPressTimer.current = null;
+    }
+  };
+
+  const handlePresetClick = (e: React.MouseEvent, presetId: string) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!presetLongPressHandled.current) {
+        if (onApplyPreset) onApplyPreset(presetId);
+        setIsPresetMenuOpen(false);
+    }
+  };
   
   const stateRef = useRef({
     x: textData.x,
@@ -458,6 +497,73 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 {textData.text}
             </div>
         </div>
+
+        {showControls && (
+            <>
+                <div 
+                    className="absolute z-[100]"
+                    style={{
+                        bottom: '-45px',
+                        left: '50%',
+                        transform: `translateX(-50%) rotate(-${stateRef.current.rotation}deg) scale(${1 / (stateRef.current.scale || 1) / scale})`,
+                        transformOrigin: 'top center',
+                        touchAction: 'none'
+                    }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
+                onMouseUp={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); e.preventDefault(); }}
+            >
+                <div className="relative">
+                    <button 
+                        onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            if (presets.length === 0 && onNewPreset) {
+                                onNewPreset();
+                            } else {
+                                setIsPresetMenuOpen(!isPresetMenuOpen);
+                            }
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="bg-black/80 backdrop-blur-md border border-gray-600 text-white font-bold text-[10px] px-3 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 whitespace-nowrap hover:bg-gray-800 transition-colors"
+                    >
+                        <span>{presets.length === 0 ? 'Create Preset' : (activePresetId ? presets.find(p => p.id === activePresetId)?.name || 'Preset' : 'Preset')}</span>
+                        {presets.length > 0 && (isPresetMenuOpen ? <ChevronUp className="w-3 h-3"/> : <ChevronDown className="w-3 h-3"/>)}
+                    </button>
+                    {isPresetMenuOpen && presets.length > 0 && (
+                        <div 
+                            className="absolute top-full left-1/2 -translate-x-1/2 mt-2 bg-black/95 backdrop-blur-md border border-gray-600 rounded-xl shadow-2xl p-1.5 flex flex-col gap-0.5 w-48 max-h-48 overflow-y-auto no-scrollbar z-[110]"
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            {presets.map(preset => (
+                                <button
+                                    key={preset.id}
+                                    onPointerDown={(e) => handlePresetDown(e, preset.id)}
+                                    onPointerUp={handlePresetUp}
+                                    onClick={(e) => handlePresetClick(e, preset.id)}
+                                    onContextMenu={(e) => e.preventDefault()}
+                                    className={`text-left w-full px-3 py-2 rounded-lg text-xs font-bold truncate transition-colors touch-none ${activePresetId === preset.id ? 'bg-blue-600 border shadow-md border-blue-400 text-white' : 'hover:bg-white/10 text-white'}`}
+                                >
+                                    {preset.name}
+                                </button>
+                            ))}
+                            {onNewPreset && (
+                                <button
+                                    onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); setTimeout(() => setIsPresetMenuOpen(false), 50); onNewPreset(); }}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="text-left w-full px-3 py-2 rounded-lg hover:bg-white/10 text-blue-400 font-bold text-xs truncate transition-colors touch-none mt-1 border border-blue-500/30 bg-blue-500/10"
+                                >
+                                    + New Preset
+                                </button>
+                            )}
+                        </div>
+                    )}
+                </div>
+            </div>
+            </>
+        )}
     </div>
   );
 });

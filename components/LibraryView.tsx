@@ -14,6 +14,74 @@ interface LibraryViewProps {
   onChapterSelect: (chapter: MangaChapter, mode: ReadingMode) => void;
 }
 
+interface ChapterItemProps {
+  chapter: MangaChapter;
+  index: number;
+  processingState: any;
+  deleteConfirmId: string | null;
+  onChapterClick: () => void;
+  onDownloadClick: (e: React.MouseEvent) => void;
+  onDeleteClick: (e: React.MouseEvent) => void;
+}
+
+const ChapterItem: React.FC<ChapterItemProps> = ({
+  chapter, index, processingState, deleteConfirmId, onChapterClick, onDownloadClick, onDeleteClick
+}) => {
+  const [imageCount, setImageCount] = useState<number>(0);
+  
+  const serialNumberFormatted = `#${String(index + 1).padStart(2, '0')}`;
+  
+  // Use chapter.chapterNumber if it is a valid number, otherwise default to index + 1
+  const chapNo = (chapter.chapterNumber !== undefined && chapter.chapterNumber < 9999) 
+    ? chapter.chapterNumber 
+    : index + 1;
+  const chapterFormatted = `CHAPTER ${String(chapNo).padStart(2, '0')}`;
+
+  return (
+    <div 
+      onClick={() => !processingState && !deleteConfirmId && onChapterClick()}
+      className={`bg-black/60 backdrop-blur-md p-4 rounded-xl flex items-center justify-between border border-white/10 shadow-lg transition-all ${processingState || deleteConfirmId ? 'opacity-50 pointer-events-none' : 'active:scale-[0.98] cursor-pointer hover:bg-white/10 hover:border-white/20'}`}
+    >
+      <div className="flex items-center gap-4 min-w-0 flex-1">
+        <div className="ml-1">
+          <ChapterThumbnail 
+            file={chapter.file} 
+            serialNumber={serialNumberFormatted}
+            onImageCountLoaded={setImageCount}
+          />
+        </div>
+        <div className="flex flex-col min-w-0 ml-3 justify-center">
+          <span className="font-bold text-lg text-gray-100 truncate leading-tight">
+            {chapterFormatted}
+          </span>
+          {imageCount > 0 && (
+            <span className="text-[10px] text-gray-400 font-mono leading-tight mt-0.5">Total Page : {imageCount}</span>
+          )}
+          {!chapter.file && <span className="text-[10px] text-red-400 mt-0.5 leading-tight">File missing - Re-import</span>}
+        </div>
+      </div>
+      
+      <div className="flex items-center gap-2">
+          {chapter.file && (
+              <button 
+                onClick={onDownloadClick}
+                className="p-2 hover:bg-green-500/20 rounded-full transition-colors group"
+                title="Download Edited ZIP"
+              >
+                <Download className={`w-6 h-6 transition-colors ${chapter.isExported ? 'text-green-500 fill-green-500' : 'text-gray-500 group-hover:text-green-400'}`} />
+              </button>
+          )}
+          <button 
+            onClick={onDeleteClick}
+            className="p-2 hover:bg-red-500/20 rounded-full text-gray-500 hover:text-red-400 transition-colors"
+          >
+            <Trash2 className="w-5 h-5" />
+          </button>
+      </div>
+    </div>
+  );
+};
+
 export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters, onChapterSelect }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [processingState, setProcessingState] = useState<{ id: string, percent: number } | null>(null);
@@ -303,13 +371,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
 
       <div className="bg-black/60 backdrop-blur-md p-6 rounded-2xl shadow-2xl mb-6 border border-white/20">
         <div className="flex justify-center items-center mb-4">
-            <h1 className="text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-400">
-            MangaFlow
+            <h1 className="text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight">
+            MangaFlow Studio
             </h1>
         </div>
         <div 
           onClick={() => fileInputRef.current?.click()}
-          className="border-2 border-dashed border-white/20 rounded-xl p-8 flex flex-col items-center justify-center cursor-pointer hover:border-blue-500/50 hover:bg-white/5 transition-colors group"
+          className="border-2 border-dashed border-white/20 rounded-xl p-8 flex flex-col items-center justify-center cursor-pointer hover:border-blue-500/50 hover:bg-white/5 active:scale-95 transition-all duration-300 group"
         >
           <Upload className="w-12 h-12 text-gray-400 group-hover:text-blue-400 mb-3 transition-colors" />
           <p className="text-lg font-medium text-gray-300">Tap to import multiple ZIPs</p>
@@ -333,47 +401,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
         ) : (
           <div className="grid gap-3 pb-20">
             {chapters.map((chapter, index) => (
-              <div 
+              <ChapterItem
                 key={chapter.id}
-                onClick={() => !processingState && !deleteConfirmId && handleChapterClick(chapter)}
-                className={`bg-black/60 backdrop-blur-md p-4 rounded-xl flex items-center justify-between border border-white/10 shadow-lg transition-all ${processingState || deleteConfirmId ? 'opacity-50 pointer-events-none' : 'active:scale-[0.98] cursor-pointer hover:bg-white/10 hover:border-white/20'}`}
-              >
-                <div className="flex items-center gap-4 overflow-hidden flex-1">
-                  <div className="flex items-center justify-center w-10 h-10 bg-blue-900/30 rounded-full text-blue-400 font-bold font-mono">
-                    #{index + 1}
-                  </div>
-                  <ChapterThumbnail file={chapter.file} />
-                  <div className="flex flex-col overflow-hidden">
-                    <div className="flex items-center gap-2">
-                        <span className="font-bold text-lg text-gray-100 truncate">
-                          {chapter.displayName}
-                        </span>
-                        {chapter.isExported && (
-                            <span className="bg-green-500/20 text-green-400 text-[10px] px-2 py-0.5 rounded-full font-bold flex items-center gap-1 border border-green-500/30 whitespace-nowrap"><Check className="w-3 h-3" /> Exported</span>
-                        )}
-                    </div>
-                    {!chapter.file && <span className="text-xs text-red-400">File missing - Re-import</span>}
-                  </div>
-                </div>
-                
-                <div className="flex items-center gap-2">
-                    {chapter.file && (
-                        <button 
-                          onClick={(e) => downloadChapter(e, chapter)}
-                          className="p-2 hover:bg-green-500/20 rounded-full text-gray-500 hover:text-green-400 transition-colors"
-                          title="Download Edited ZIP"
-                        >
-                          <Download className="w-5 h-5" />
-                        </button>
-                    )}
-                    <button 
-                      onClick={(e) => handleDeleteClick(e, chapter.id)}
-                      className="p-2 hover:bg-red-500/20 rounded-full text-gray-500 hover:text-red-400 transition-colors"
-                    >
-                      <Trash2 className="w-5 h-5" />
-                    </button>
-                </div>
-              </div>
+                chapter={chapter}
+                index={index}
+                processingState={processingState}
+                deleteConfirmId={deleteConfirmId}
+                onChapterClick={() => handleChapterClick(chapter)}
+                onDownloadClick={(e) => downloadChapter(e, chapter)}
+                onDeleteClick={(e) => handleDeleteClick(e, chapter.id)}
+              />
             ))}
           </div>
         )}
