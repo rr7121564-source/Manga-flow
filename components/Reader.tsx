@@ -1458,21 +1458,95 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const end = editTextareaRef.current.selectionEnd;
           if (start !== end) {
               const selectedText = editingTextValue.slice(start, end);
-              try {
-                  navigator.clipboard.writeText(selectedText);
-              } catch (err) {
-                  // Ignore
+              const newTextVal = editingTextValue.slice(0, start) + editingTextValue.slice(end);
+              const cleanedNewTextVal = normalizeText(newTextVal);
+              
+              let placedOnPage = false;
+              if (selectedTextId && selectedPageName) {
+                  const originalText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+                  if (originalText) {
+                      const heightOffset = originalText.height ? originalText.height : 10;
+                      const newY = Math.min(95, originalText.y + heightOffset + 2);
+
+                      const newDialogue: PlacedDialogue = {
+                          ...originalText,
+                          id: Math.random().toString(36).substr(2, 9),
+                          text: normalizeText(selectedText).toUpperCase(),
+                          y: newY,
+                          x: originalText.x,
+                      };
+
+                      const updatedPageTexts = (placedTexts[selectedPageName] || []).map(t => {
+                          if (t.id === selectedTextId) {
+                              return { ...t, text: cleanedNewTextVal.toUpperCase() };
+                          }
+                          return t;
+                      });
+
+                      const newState = {
+                          ...placedTexts,
+                          [selectedPageName]: [...updatedPageTexts, newDialogue]
+                      };
+
+                      setPlacedTexts(newState);
+                      addToHistory(newState, drawings);
+                      placedOnPage = true;
+                  }
+              } else if (pendingTextPosition) {
+                  const baseSettings = {
+                      fontSize: defaultFontSize,
+                      strokeWidth: defaultStrokeWidth,
+                      backgroundColor: defaultBgColor,
+                      paddingX: defaultPaddingX,
+                      paddingY: defaultPaddingY,
+                      fontStyle: defaultFontStyle,
+                      fontWeight: defaultFontWeight,
+                      fontFamily: defaultFontFamily,
+                      lineHeight: defaultLineHeight,
+                      shape: defaultShape,
+                      textAlign: defaultTextAlign,
+                      lineWrap: defaultLineWrap
+                  };
+
+                  const newDialogue: PlacedDialogue = {
+                      id: Math.random().toString(36).substr(2, 9),
+                      text: normalizeText(selectedText).toUpperCase(),
+                      x: pendingTextPosition.x,
+                      y: Math.min(95, pendingTextPosition.y + 12),
+                      scale: 1.0,
+                      width: 25,
+                      ...baseSettings
+                  };
+
+                  const newState = {
+                      ...placedTexts,
+                      [pendingTextPosition.pageName]: [...(placedTexts[pendingTextPosition.pageName] || []), newDialogue]
+                  };
+
+                  setPlacedTexts(newState);
+                  addToHistory(newState, drawings);
+                  placedOnPage = true;
+              } else if (editingScriptIndex !== null) {
+                  const newScript = [...scriptLines];
+                  newScript[editingScriptIndex] = { ...newScript[editingScriptIndex], text: cleanedNewTextVal };
+                  updateScriptWithHistory(newScript);
+                  placedOnPage = true;
+              }
+
+              if (!placedOnPage) {
+                  try {
+                      navigator.clipboard.writeText(selectedText);
+                  } catch (err) {
+                      // Ignore
+                  }
               }
               
-              const newText = editingTextValue.slice(0, start) + editingTextValue.slice(end);
-              setEditingTextValue(newText);
-              
-              setTimeout(() => {
-                  if (editTextareaRef.current) {
-                      editTextareaRef.current.focus({ preventScroll: true });
-                      editTextareaRef.current.setSelectionRange(start, start);
-                  }
-              }, 0);
+              setEditingTextValue(cleanedNewTextVal);
+              setIsEditingText(false);
+              setPendingTextPosition(null);
+              setEditingScriptIndex(null);
+              setIsPointerSelectionMode(false);
+              setPointerSelectionStart(null);
           } else {
               alert('Please use the pointers to select text first.');
           }
@@ -2229,8 +2303,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                        currentShape === 'rounded' ? <div className="w-5 h-3.5 border-[2px] border-current rounded-full" /> : 
                                        <Circle className="w-5 h-5 shrink-0" />}
                                   </button>
-                                  
-                                  <button onClick={(e) => { handleDeleteSelected(); setShowToolsMenu(false); }} className="p-2 text-red-400 rounded-full hover:bg-red-500/20 hover:text-red-300 transition-colors shrink-0" title="Delete"><Trash2 className="w-5 h-5"/></button>
                               </>
                           ) : (
                               <>
@@ -2344,6 +2416,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       )}
                   </div>
               )}
+
+              {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
+                  <button 
+                      onClick={(e) => { handleDeleteSelected(); }}
+                      title="Delete selected dialogue"
+                      className="p-3 text-white bg-red-600/80 hover:bg-red-600 border border-white/20 backdrop-blur-md shadow-lg rounded-full flex items-center justify-center w-[46px] h-[46px] transition-all hover:scale-105 active:scale-95 duration-200 animate-in zoom-in-50 duration-200"
+                  >
+                      <Trash2 className="w-5 h-5 text-white" />
+                  </button>
+              )}
           </div>
           <input type="file" ref={fileInputRef} onChange={handleScriptUpload} accept=".txt,.vtt,.srt,.ass" className="hidden" />
       </div>
@@ -2351,7 +2433,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {/* Page Adjustments & Clean-up Panel */}
       {showAdjustments && (
           <div className={`fixed top-24 right-4 z-[2000] animate-in slide-in-from-right-10 max-w-sm w-80 transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
-              <div className="bg-[#15191e]/95 backdrop-blur-md border border-gray-700 shadow-2xl rounded-2xl p-4 flex flex-col gap-4 text-white">
+              <div className="bg-slate-900/95 backdrop-blur-md border border-white/10 shadow-2xl rounded-2xl p-4 flex flex-col gap-4 text-white">
                   <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                           <SlidersHorizontal className="w-5 h-5 text-indigo-500" />
@@ -2487,7 +2569,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {/* Shape Tool Default Settings Panel */}
       {isShapeMode && !selectedTextId && !isGlobalDragging && !isDrawingMode && (
           <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[2000] animate-in slide-in-from-top-10">
-              <div className="bg-[#15191e] border border-gray-700 shadow-2xl rounded-2xl p-3 flex flex-col gap-3 min-w-[200px]">
+              <div className="bg-slate-900/95 backdrop-blur-md border border-white/10 shadow-2xl rounded-2xl p-3 flex flex-col gap-3 min-w-[200px]">
                   <div className="flex items-center justify-between">
                       <span className="text-[10px] text-gray-500 font-bold uppercase tracking-wider">Default Shape</span>
                       <button onClick={() => setIsShapeMode(false)} className="text-gray-500 hover:text-white"><X className="w-4 h-4" /></button>
@@ -2942,31 +3024,60 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                     />
                 </div>
             )}
-            <div className="fixed bottom-0 left-0 right-0 bg-[#15191e] border-t border-gray-700 p-4 pb-8 z-[2500] shadow-2xl animate-in slide-in-from-bottom-10">
-                <div className="flex flex-col gap-4 max-w-lg mx-auto">
-                    <div className="flex items-center justify-between gap-4">
-                        <div className="flex items-center gap-2 bg-gray-800 p-1.5 rounded-full border border-gray-700">
-                            <button onClick={() => setActiveTool('brush')} className={`p-3 rounded-full transition-all ${activeTool === 'brush' ? 'bg-blue-600 text-white shadow-lg' : 'text-gray-400 hover:text-white hover:bg-gray-700'}`}><PenTool className="w-5 h-5" /></button>
-                            <button onClick={() => setActiveTool('eraser')} className={`p-3 rounded-full transition-all ${activeTool === 'eraser' ? 'bg-red-600 text-white shadow-lg' : 'text-gray-400 hover:text-white hover:bg-gray-700'}`}><Eraser className="w-5 h-5" /></button>
-                        </div>
-                        <div className="flex-1 flex items-center justify-center gap-3 bg-gray-800 p-3 rounded-xl border border-gray-700">
-                             <div className="flex items-center gap-2 w-full justify-between px-2">
-                                <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">{activeTool === 'brush' ? 'Brush Size' : 'Eraser Size'}</span>
-                                <select 
-                                    value={brushSize} 
-                                    onChange={(e) => setBrushSize(parseInt(e.target.value))} 
-                                    className="bg-gray-700 text-white border border-gray-600 rounded px-3 py-1 text-center font-bold outline-none focus:border-blue-500"
-                                >
-                                    {[5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150].map(size => (
-                                        <option key={size} value={size}>{size}</option>
-                                    ))}
-                                </select>
-                             </div>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            {activeTool === 'brush' && (<button onClick={handleBgColorToggle} className={`w-11 h-11 rounded-full border-2 flex items-center justify-center shadow-lg ${defaultBgColor === 'white' ? 'bg-white border-gray-300' : 'bg-black border-gray-600'}`}><div className={`w-4 h-4 rounded-full ${defaultBgColor === 'white' ? 'bg-black' : 'bg-white'}`}></div></button>)}
-                            <button onClick={() => setIsDrawingMode(false)} className="p-3 bg-green-600 text-white rounded-full hover:bg-green-500 shadow-lg"><Check className="w-5 h-5" /></button>
-                        </div>
+            <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-2xl shadow-2xl z-[2500] w-[92%] max-w-md animate-in slide-in-from-bottom-5 duration-300">
+                <div className="flex items-center justify-between gap-3">
+                    {/* Tool Selection (Brush / Eraser) */}
+                    <div className="flex items-center gap-1 bg-slate-850 p-1 rounded-xl border border-white/5">
+                        <button 
+                            onClick={() => setActiveTool('brush')} 
+                            className={`p-2.5 rounded-lg transition-all ${activeTool === 'brush' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}
+                            title="Brush"
+                        >
+                            <PenTool className="w-4 h-4" />
+                        </button>
+                        <button 
+                            onClick={() => setActiveTool('eraser')} 
+                            className={`p-2.5 rounded-lg transition-all ${activeTool === 'eraser' ? 'bg-violet-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}
+                            title="Eraser"
+                        >
+                            <Eraser className="w-4 h-4" />
+                        </button>
+                    </div>
+
+                    {/* Size selector */}
+                    <div className="flex-1 flex items-center justify-between gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap truncate">
+                            {activeTool === 'brush' ? 'Brush' : 'Eraser'}
+                        </span>
+                        <select 
+                            value={brushSize} 
+                            onChange={(e) => setBrushSize(parseInt(e.target.value))} 
+                            className="bg-slate-700 text-white border border-slate-600 rounded-lg px-2 py-0.5 text-xs font-bold outline-none focus:border-indigo-500 cursor-pointer"
+                        >
+                            {[5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150].map(size => (
+                                <option key={size} value={size} className="bg-slate-800">{size}px</option>
+                            ))}
+                        </select>
+                    </div>
+
+                    {/* Color Selector / Confirm button */}
+                    <div className="flex items-center gap-2 shrink-0">
+                        {activeTool === 'brush' && (
+                            <button 
+                                onClick={handleBgColorToggle} 
+                                className={`w-9 h-9 rounded-full border-2 flex items-center justify-center shadow-lg transition-transform active:scale-95 ${defaultBgColor === 'white' ? 'bg-white border-slate-300' : 'bg-black border-slate-700'}`}
+                                title="Toggle Color"
+                            >
+                                <div className={`w-3.5 h-3.5 rounded-full ${defaultBgColor === 'white' ? 'bg-black' : 'bg-white'}`}></div>
+                            </button>
+                        )}
+                        <button 
+                            onClick={() => setIsDrawingMode(false)} 
+                            className="p-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-500 shadow-lg transition-all active:scale-95 flex items-center justify-center border border-indigo-400/20"
+                            title="Done"
+                        >
+                            <Check className="w-4 h-4" />
+                        </button>
                     </div>
                 </div>
             </div>
