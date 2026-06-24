@@ -187,6 +187,50 @@ const renderDrawings = (
     ctx.globalCompositeOperation = 'source-over';
 };
 
+const sampleCanvasColor = (
+  ctx: CanvasRenderingContext2D,
+  xPercent: number,
+  yPercent: number,
+  canvasWidth: number,
+  canvasHeight: number
+) => {
+  try {
+    const px = Math.min(canvasWidth - 1, Math.max(0, Math.round((xPercent / 100) * canvasWidth)));
+    const py = Math.min(canvasHeight - 1, Math.max(0, Math.round((yPercent / 100) * canvasHeight)));
+    
+    // Sample a 10x10 area around the center to get an average (similar to editor)
+    const sampleSize = 10;
+    const startX = Math.max(0, px - Math.floor(sampleSize / 2));
+    const startY = Math.max(0, py - Math.floor(sampleSize / 2));
+    const actualW = Math.min(canvasWidth - startX, sampleSize);
+    const actualH = Math.min(canvasHeight - startY, sampleSize);
+    
+    if (actualW > 0 && actualH > 0) {
+      const data = ctx.getImageData(startX, startY, actualW, actualH).data;
+      let r = 0, g = 0, b = 0, count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        r += data[i];
+        g += data[i+1];
+        b += data[i+2];
+        count++;
+      }
+      if (count > 0) {
+        r = Math.round(r / count);
+        g = Math.round(g / count);
+        b = Math.round(b / count);
+        const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+        return {
+          bg: `rgb(${r},${g},${b})`,
+          isDark: brightness < 128
+        };
+      }
+    }
+  } catch (e) {
+    console.warn("Failed to sample background color from canvas", e);
+  }
+  return { bg: '#FFFFFF', isDark: false };
+};
+
 const renderTextOnCanvas = (
   ctx: CanvasRenderingContext2D,
   canvasWidth: number,
@@ -250,15 +294,76 @@ const renderTextOnCanvas = (
     const rectX = -(finalRectW / 2);
     const rectY = -(rectH / 2);
 
-    const isBlackBg = text.backgroundColor === 'black';
-    ctx.fillStyle = isBlackBg ? '#000000' : '#FFFFFF';
+    // Determine background color and its brightness
+    const isAuto = text.backgroundColor === 'auto';
+    let bgColor = '#FFFFFF';
+    let isDarkBg = false;
+
+    if (isAuto) {
+        const sampled = sampleCanvasColor(ctx, text.x, text.y, canvasWidth, canvasHeight);
+        bgColor = sampled.bg;
+        isDarkBg = sampled.isDark;
+    } else {
+        const bg = text.backgroundColor || 'white';
+        if (bg === 'white') {
+            bgColor = '#FFFFFF';
+            isDarkBg = false;
+        } else if (bg === 'black') {
+            bgColor = '#000000';
+            isDarkBg = true;
+        } else if (bg === 'transparent') {
+            bgColor = 'transparent';
+            isDarkBg = false;
+        } else {
+            bgColor = bg;
+            if (bg.startsWith('#')) {
+                const hex = bg.replace('#', '');
+                const r = parseInt(hex.substring(0, 2), 16) || 0;
+                const g = parseInt(hex.substring(2, 4), 16) || 0;
+                const b = parseInt(hex.substring(4, 6), 16) || 0;
+                const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+                isDarkBg = brightness < 128;
+            } else if (bg.startsWith('rgb')) {
+                const matches = bg.match(/\d+/g);
+                if (matches && matches.length >= 3) {
+                    const r = parseInt(matches[0]);
+                    const g = parseInt(matches[1]);
+                    const b = parseInt(matches[2]);
+                    const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+                    isDarkBg = brightness < 128;
+                }
+            }
+        }
+    }
+
+    // Determine text color and border stroke color
+    let strokeColor = isDarkBg ? '#FFFFFF' : '#000000';
+    let textColor = isDarkBg ? '#FFFFFF' : '#000000';
+
+    if (text.textColor && text.textColor !== 'auto') {
+        if (text.textColor === 'black') {
+            textColor = '#000000';
+            strokeColor = '#FFFFFF';
+        } else if (text.textColor === 'white') {
+            textColor = '#FFFFFF';
+            strokeColor = '#000000';
+        } else if (text.textColor === 'red') {
+            textColor = '#FF0000';
+            strokeColor = '#FFFFFF';
+        } else {
+            textColor = text.textColor;
+            strokeColor = textColor === '#FFFFFF' ? '#000000' : '#FFFFFF';
+        }
+    }
+
+    ctx.fillStyle = bgColor;
     
     const strokeWidthInput = text.strokeWidth || 0;
     const shouldStroke = strokeWidthInput > 0;
     
     if (shouldStroke) {
         ctx.lineWidth = (canvasWidth * 0.0015 * strokeWidthInput) * scale;
-        ctx.strokeStyle = '#000000'; 
+        ctx.strokeStyle = strokeColor; 
     }
 
     const customShapes = ['cloud', 'spiky', 'burst', 'speech-left', 'speech-right', 'electric'];
@@ -270,10 +375,10 @@ const renderTextOnCanvas = (
             } else if (text.shape === 'ellipse') {
                 drawEllipse(ctx, rectX, rectY, finalRectW, rectH, shouldStroke);
             } else if (text.shape === 'rounded') {
-                const radius = 16 * scale;
+                const radius = (canvasWidth * 0.02) * scale;
                 roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
             } else {
-                const radius = 4 * scale; 
+                const radius = (canvasWidth * 0.005) * scale; 
                 roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
             }
         } else if (shouldStroke) {
@@ -283,16 +388,16 @@ const renderTextOnCanvas = (
             } else if (text.shape === 'ellipse') {
                 drawEllipse(ctx, rectX, rectY, finalRectW, rectH, shouldStroke);
             } else if (text.shape === 'rounded') {
-                const radius = 16 * scale;
+                const radius = (canvasWidth * 0.02) * scale;
                 roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
             } else {
-                const radius = 4 * scale; 
+                const radius = (canvasWidth * 0.005) * scale; 
                 roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
             }
         }
     }
 
-    ctx.fillStyle = isBlackBg ? '#FFFFFF' : '#000000';
+    ctx.fillStyle = textColor;
     
     const textAlign = text.textAlign || 'center';
     ctx.textAlign = textAlign;

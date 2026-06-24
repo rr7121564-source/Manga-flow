@@ -46,7 +46,7 @@ export interface MangaPage {
 
 export type TextShape = 'rectangle' | 'rounded' | 'ellipse' | 'cloud' | 'spiky' | 'burst' | 'speech-left' | 'speech-right' | 'electric';
 export type TextAlign = 'left' | 'center' | 'right';
-export type BackgroundColor = 'white' | 'black' | 'transparent';
+export type BackgroundColor = 'white' | 'black' | 'transparent' | 'auto' | string;
 
 export interface TextPreset {
   id: string;
@@ -88,6 +88,7 @@ export interface PlacedDialogue {
   lineHeight?: number; // 1-10 mapping for line spacing
   isShape?: boolean; // Flag to identify if this was created as a shape
   isUsedInManager?: boolean; // Flag to mark shape as filled in manager
+  textColor?: string; // Custom text color option: auto, black, white, red
 }
 
 export enum ViewState {

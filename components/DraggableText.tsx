@@ -7,6 +7,7 @@ interface DraggableTextProps {
   pageName: string;
   pageWidth: number;
   pageHeight: number;
+  imageUrl?: string | null;
   isSelected: boolean;
   isGlobalDragging: boolean;
   isResizing: boolean;
@@ -56,6 +57,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   pageName,
   pageWidth,
   pageHeight,
+  imageUrl,
   isSelected,
   isGlobalDragging,
   isResizing,
@@ -83,6 +85,43 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   const elementRef = useRef<HTMLDivElement>(null);
   const angleLabelRef = useRef<HTMLDivElement>(null);
   const [isPresetMenuOpen, setIsPresetMenuOpen] = useState(false);
+  const [autoResolvedBg, setAutoResolvedBg] = useState<{bg: string, isDark: boolean}>({bg: 'white', isDark: false});
+  
+  useEffect(() => {
+    if (textData.backgroundColor === 'auto' && imageUrl && !isGlobalDragging) {
+       const img = new Image();
+       img.crossOrigin = "Anonymous";
+       img.src = imageUrl;
+       img.onload = () => {
+           const canvas = document.createElement('canvas');
+           const ctx = canvas.getContext('2d');
+           if (!ctx) return;
+           
+           // Sample the area roughly matching the text box center
+           const sampleSize = 20; // 20x20 pixels
+           canvas.width = sampleSize;
+           canvas.height = sampleSize;
+           
+           const centerX = (textData.x / 100) * img.naturalWidth;
+           const centerY = (textData.y / 100) * img.naturalHeight;
+           
+           ctx.drawImage(img, centerX - sampleSize/2, centerY - sampleSize/2, sampleSize, sampleSize, 0, 0, sampleSize, sampleSize);
+           const data = ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+           
+           let r = 0, g = 0, b = 0, count = 0;
+           for (let i = 0; i < data.length; i += 4) {
+               r += data[i]; g += data[i+1]; b += data[i+2];
+               count++;
+           }
+           
+           if (count > 0) {
+               r = Math.round(r / count); g = Math.round(g / count); b = Math.round(b / count);
+               const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+               setAutoResolvedBg({ bg: `rgb(${r},${g},${b})`, isDark: brightness < 128 });
+           }
+       };
+    }
+  }, [textData.backgroundColor, imageUrl, textData.x, textData.y, isGlobalDragging]);
   
   const presetLongPressTimer = useRef<NodeJS.Timeout | null>(null);
   const presetLongPressHandled = useRef(false);
@@ -356,14 +395,45 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   const totalPadY = basePadding + ((textData.paddingY || 0) * paddingUnit);
   const strokeWidthPx = (textData.strokeWidth || 0) * (pageWidth * 0.0015);
   
-  const isTransparent = textData.backgroundColor === 'transparent';
-  const bgColor = isTransparent ? 'transparent' : (textData.backgroundColor === 'black' ? '#000000' : '#FFFFFF');
-  const strokeColor = textData.backgroundColor === 'black' ? '#FFFFFF' : '#000000';
+  const isAuto = textData.backgroundColor === 'auto';
+  const resolvedBgMode = isAuto ? autoResolvedBg.bg : textData.backgroundColor;
+  const isTransparent = resolvedBgMode === 'transparent';
+  const isCustomHex = typeof resolvedBgMode === 'string' && (resolvedBgMode.startsWith('#') || resolvedBgMode.startsWith('rgb'));
   
-  // If transparent, force black text unless manually set otherwise (usually transparent needs dark text to read)
-  // But logic handles user preference if they toggle. 
-  // Standard logic: if bg is black, text is white. Else text is black.
-  const textColor = textData.backgroundColor === 'black' ? '#FFFFFF' : '#000000';
+  const bgColor = isAuto ? autoResolvedBg.bg : (isTransparent ? 'transparent' : (isCustomHex ? resolvedBgMode : (resolvedBgMode === 'black' ? '#000000' : '#FFFFFF')));
+  
+  const isDarkBg = (() => {
+      if (isAuto) return autoResolvedBg.isDark;
+      if (resolvedBgMode === 'black') return true;
+      if (isCustomHex && resolvedBgMode.startsWith('#')) {
+          const hex = resolvedBgMode.replace('#', '');
+          const r = parseInt(hex.substring(0, 2), 16) || 0;
+          const g = parseInt(hex.substring(2, 4), 16) || 0;
+          const b = parseInt(hex.substring(4, 6), 16) || 0;
+          const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+          return brightness < 128;
+      }
+      return false;
+  })();
+  
+  let strokeColor = isDarkBg ? '#FFFFFF' : '#000000';
+  let textColor = isDarkBg ? '#FFFFFF' : '#000000';
+
+  if (textData.textColor && textData.textColor !== 'auto') {
+      if (textData.textColor === 'black') {
+          textColor = '#000000';
+          strokeColor = '#FFFFFF';
+      } else if (textData.textColor === 'white') {
+          textColor = '#FFFFFF';
+          strokeColor = '#000000';
+      } else if (textData.textColor === 'red') {
+          textColor = '#FF0000';
+          strokeColor = '#FFFFFF';
+      } else {
+          textColor = textData.textColor;
+          strokeColor = textColor === '#FFFFFF' ? '#000000' : '#FFFFFF';
+      }
+  }
   
   const lhMap = textData.lineHeight || 0;
   const cssLineHeight = 1.2 + (lhMap * 0.1);

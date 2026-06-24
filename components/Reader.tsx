@@ -134,6 +134,7 @@ const PageItem = React.memo(({
                             // BUG FIX: Default to window width instead of 800 to prevent giant text on mobile init
                             pageWidth={containerRef.current?.clientWidth || window.innerWidth} 
                             pageHeight={containerRef.current?.clientHeight || 1200} 
+                            imageUrl={imageSrc}
                             isSelected={selectedTextId === t.id} 
                             isGlobalDragging={isGlobalDragging && selectedTextId === t.id} 
                             isResizing={false} 
@@ -165,10 +166,10 @@ const PageItem = React.memo(({
             )}
 
             {mode === 'webtoon' && ghostsPrev?.map((t: PlacedDialogue) => (
-                <DraggableText key={`ghost-prev-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={-100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} />
+                <DraggableText key={`ghost-prev-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} imageUrl={imageSrc} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={-100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} />
             ))}
             {mode === 'webtoon' && ghostsNext?.map((t: PlacedDialogue) => (
-                <DraggableText key={`ghost-next-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} />
+                <DraggableText key={`ghost-next-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} imageUrl={imageSrc} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} />
             ))}
         </div>
     );
@@ -249,6 +250,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [isResizingHandle, setIsResizingHandle] = useState(false);
   const [isUiReduced, setIsUiReduced] = useState(false);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
+  const [showSizeMenu, setShowSizeMenu] = useState(false);
   const [showQuickActions, setShowQuickActions] = useState(false);
   const [removePageGap, setRemovePageGap] = useState(true);
 
@@ -265,6 +267,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [isPreviewingPresetSettings, setIsPreviewingPresetSettings] = useState(false);
   const [isExtraToolsExpanded, setIsExtraToolsExpanded] = useState(false);
   const [isShapeMode, setIsShapeMode] = useState(false);
+  const [isEyedropperMode, setIsEyedropperMode] = useState(false);
   const [isAutoPasteEnabled, setIsAutoPasteEnabled] = useState(true);
   const [showShapesManager, setShowShapesManager] = useState(false);
   const [isAdjustingFromManager, setIsAdjustingFromManager] = useState(false);
@@ -286,6 +289,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [defaultFontSize, setDefaultFontSize] = useState<number>(initialSettings.fontSize); 
   const [defaultStrokeWidth, setDefaultStrokeWidth] = useState<number>(initialSettings.strokeWidth);
   const [defaultBgColor, setDefaultBgColor] = useState<BackgroundColor>(initialSettings.backgroundColor);
+  const [defaultTextColor, setDefaultTextColor] = useState<string>('auto');
   const [defaultPaddingX, setDefaultPaddingX] = useState<number>(initialSettings.paddingX);
   const [defaultPaddingY, setDefaultPaddingY] = useState<number>(initialSettings.paddingY);
   const [defaultFontStyle, setDefaultFontStyle] = useState<'normal' | 'italic'>(initialSettings.fontStyle);
@@ -1022,25 +1026,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   const wordCount = textToPaste.trim().split(/\s+/).length;
                   const isShortText = wordCount <= 3;
 
-                  const baseSettings = activePreset ? {
-                      fontSize: activePreset.fontSize,
-                      strokeWidth: activePreset.strokeWidth,
-                      backgroundColor: activePreset.backgroundColor,
-                      paddingX: isShortText ? 0 : activePreset.paddingX,
-                      paddingY: isShortText ? 0 : activePreset.paddingY,
-                      fontStyle: activePreset.fontStyle,
-                      fontWeight: activePreset.fontWeight,
-                      fontFamily: activePreset.fontFamily,
-                      lineHeight: activePreset.lineHeight,
-                      shape: activePreset.shape,
-                      textAlign: activePreset.textAlign,
-                      lineWrap: activePreset.lineWrap
-                  } : {
+                  const baseSettings = {
                       fontSize: defaultFontSize,
                       strokeWidth: defaultStrokeWidth,
                       backgroundColor: defaultBgColor,
-                      paddingX: isShortText ? 0 : defaultPaddingX,
-                      paddingY: isShortText ? 0 : defaultPaddingY,
+                      textColor: defaultTextColor,
+                      paddingX: defaultPaddingX,
+                      paddingY: defaultPaddingY,
                       fontStyle: defaultFontStyle,
                       fontWeight: defaultFontWeight,
                       fontFamily: defaultFontFamily,
@@ -1075,6 +1067,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       textAlign: baseSettings.textAlign,
                       strokeWidth: baseSettings.strokeWidth,
                       backgroundColor: baseSettings.backgroundColor,
+                      textColor: baseSettings.textColor,
                       paddingX: baseSettings.paddingX,
                       paddingY: baseSettings.paddingY,
                       fontStyle: baseSettings.fontStyle,
@@ -1130,25 +1123,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
       const isShortText = textToPaste.trim().split(/\s+/).length <= 3;
       
-      const baseSettings = activePreset ? {
-          fontSize: activePreset.fontSize,
-          strokeWidth: activePreset.strokeWidth,
-          backgroundColor: activePreset.backgroundColor,
-          paddingX: isShortText ? 0 : activePreset.paddingX,
-          paddingY: isShortText ? 0 : activePreset.paddingY,
-          fontStyle: activePreset.fontStyle,
-          fontWeight: activePreset.fontWeight,
-          fontFamily: activePreset.fontFamily,
-          lineHeight: activePreset.lineHeight,
-          shape: activePreset.shape,
-          textAlign: activePreset.textAlign,
-          lineWrap: activePreset.lineWrap
-      } : {
+      const baseSettings = {
           fontSize: defaultFontSize,
           strokeWidth: defaultStrokeWidth,
           backgroundColor: defaultBgColor,
-          paddingX: isShortText ? 0 : defaultPaddingX,
-          paddingY: isShortText ? 0 : defaultPaddingY,
+          textColor: defaultTextColor,
+          paddingX: defaultPaddingX,
+          paddingY: defaultPaddingY,
           fontStyle: defaultFontStyle,
           fontWeight: defaultFontWeight,
           fontFamily: defaultFontFamily,
@@ -1203,6 +1184,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 textAlign: baseSettings.textAlign, 
                 strokeWidth: baseSettings.strokeWidth, 
                 backgroundColor: baseSettings.backgroundColor, 
+                textColor: baseSettings.textColor,
                 paddingX: baseSettings.paddingX, 
                 paddingY: baseSettings.paddingY, 
                 fontStyle: baseSettings.fontStyle, 
@@ -1235,6 +1217,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               textAlign: baseSettings.textAlign, 
               strokeWidth: baseSettings.strokeWidth, 
               backgroundColor: baseSettings.backgroundColor, 
+              textColor: baseSettings.textColor,
               paddingX: baseSettings.paddingX, 
               paddingY: baseSettings.paddingY, 
               fontStyle: baseSettings.fontStyle, 
@@ -1367,25 +1350,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const wordCount = editingTextValue.trim().split(/\s+/).length;
           const isShortText = wordCount <= 3;
 
-          const baseSettings = activePreset ? {
-              fontSize: activePreset.fontSize,
-              strokeWidth: activePreset.strokeWidth,
-              backgroundColor: activePreset.backgroundColor,
-              paddingX: isShortText ? 0 : activePreset.paddingX,
-              paddingY: isShortText ? 0 : activePreset.paddingY,
-              fontStyle: activePreset.fontStyle,
-              fontWeight: activePreset.fontWeight,
-              fontFamily: activePreset.fontFamily,
-              lineHeight: activePreset.lineHeight,
-              shape: activePreset.shape,
-              textAlign: activePreset.textAlign,
-              lineWrap: activePreset.lineWrap
-          } : {
+          const baseSettings = {
               fontSize: defaultFontSize,
               strokeWidth: defaultStrokeWidth,
               backgroundColor: defaultBgColor,
-              paddingX: isShortText ? 0 : defaultPaddingX,
-              paddingY: isShortText ? 0 : defaultPaddingY,
+              textColor: defaultTextColor,
+              paddingX: defaultPaddingX,
+              paddingY: defaultPaddingY,
               fontStyle: defaultFontStyle,
               fontWeight: defaultFontWeight,
               fontFamily: defaultFontFamily,
@@ -1627,7 +1598,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   const currentSizePreset = currentTextData ? Math.round(currentTextData.fontSize) : Math.round(defaultFontSize); const currentStrokePreset = currentTextData ? (currentTextData.strokeWidth || 0) : defaultStrokeWidth; const currentLineHeightPreset = currentTextData ? (currentTextData.lineHeight || 0) : defaultLineHeight; const currentAlign = currentTextData ? (currentTextData.textAlign || 'center') : 'center'; const currentShape = currentTextData ? (currentTextData.shape || defaultShape) : defaultShape; const currentPadX = currentTextData ? (currentTextData.paddingX || 0) : defaultPaddingX; const currentPadY = currentTextData ? (currentTextData.paddingY || 0) : defaultPaddingY;
   const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultFontSize(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true); }; const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); }; const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); }; const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); }; const handleFontWeightToggle = () => { const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold'; setDefaultFontWeight(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true); }; const handleFontStyleToggle = () => { const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic'; setDefaultFontStyle(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true); }; const handleCaseToggle = () => { if (selectedTextId && selectedPageName && currentTextData) { const txt = currentTextData.text; let nextTxt = txt; if (txt === txt.toUpperCase()) nextTxt = txt.toLowerCase(); else if (txt === txt.toLowerCase()) nextTxt = txt.charAt(0).toUpperCase() + txt.slice(1); else nextTxt = txt.toUpperCase(); handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt }, true); } }; 
-  const handleBgColorToggle = () => { const current = currentTextData?.backgroundColor || (!currentTextData && defaultBgColor) || 'white'; let next: BackgroundColor = 'white'; if (current === 'white') next = 'black'; else if (current === 'black') next = 'transparent'; else next = 'white'; setDefaultBgColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: next }, true); }; 
+  const handleBgColorToggle = () => { const current = currentTextData?.backgroundColor || (!currentTextData && defaultBgColor) || 'white'; let next: BackgroundColor = 'white'; if (current === 'white') next = 'black'; else if (current === 'black') next = 'transparent'; else if (current === 'transparent') next = 'auto'; else next = 'white'; setDefaultBgColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: next }, true); if (next === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } }; 
+  const handleTextColorToggle = () => { const current = currentTextData?.textColor || (!currentTextData && defaultTextColor) || 'auto'; let next = 'auto'; if (current === 'auto') next = 'black'; else if (current === 'black') next = 'white'; else if (current === 'white') next = 'red'; else next = 'auto'; setDefaultTextColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textColor: next }, true); }; 
   const handleLineWrapPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { 
       const val = e.target.value; 
       const numVal = val === 'auto' ? 'auto' : parseInt(val); 
@@ -1645,8 +1617,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setDefaultShape(next);
       if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { shape: next }, true); 
   }; 
-  const handleStyleInteractionStart = () => { setIsAdjustingStyle(true); }; 
-  const handleStyleInteractionEnd = () => { setIsAdjustingStyle(false); addToHistory(placedTexts, drawings); }; const handlePaddingXChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingX(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingX: val }; if (paddingLocked) { setDefaultPaddingY(val); updates.paddingY = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } }; const handlePaddingYChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingY(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingY: val }; if (paddingLocked) { setDefaultPaddingX(val); updates.paddingX = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } };
+  const handleStyleInteractionStart = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(true); }; 
+  const handleStyleInteractionEnd = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(false); addToHistory(placedTexts, drawings); }; const handlePaddingXChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingX(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingX: val }; if (paddingLocked) { setDefaultPaddingY(val); updates.paddingY = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } }; const handlePaddingYChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingY(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingY: val }; if (paddingLocked) { setDefaultPaddingX(val); updates.paddingX = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } };
 
   // Gesture Logic...
   const gestureState = useRef({ isDragging: false, isPinching: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false });
@@ -1702,7 +1674,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
 
     // Long Press Detection
-    if (pointers.length === 1 && !isDrawingMode && !isMagicWandMode) {
+    if (pointers.length === 1 && !isDrawingMode && !isMagicWandMode && !isEyedropperMode) {
         const pageEl = target.closest('[data-page-name]') as HTMLElement;
         if (pageEl && target.tagName === 'IMG') {
             const pageName = pageEl.getAttribute('data-page-name');
@@ -1712,6 +1684,49 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 gestureState.current.longPressTimer = setTimeout(() => {
                     handleLongPress(e.clientX, e.clientY, pageName, target);
                 }, 600);
+            }
+        }
+    }
+
+    // EYEDROPPER LOGIC
+    if (isEyedropperMode && pointers.length === 1) {
+        let pageEl = target.closest('[data-page-name]') as HTMLElement;
+        if (pageEl && target.tagName === 'IMG') {
+            const pageName = pageEl.getAttribute('data-page-name');
+            if (pageName) {
+                e.preventDefault();
+                e.stopPropagation();
+                
+                const img = target as HTMLImageElement;
+                const rect = img.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+                
+                const scaleX = img.naturalWidth / rect.width;
+                const scaleY = img.naturalHeight / rect.height;
+                const imgX = Math.floor(x * scaleX);
+                const imgY = Math.floor(y * scaleY);
+                
+                const canvas = document.createElement('canvas');
+                canvas.width = 1;
+                canvas.height = 1;
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                if (ctx) {
+                    try {
+                        ctx.drawImage(img, imgX, imgY, 1, 1, 0, 0, 1, 1);
+                        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+                        const hex = `#${(1 << 24 | r << 16 | g << 8 | b).toString(16).slice(1)}`;
+                        
+                        setDefaultBgColor(hex);
+                        if (selectedTextId && selectedPageName) {
+                            handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: hex }, true);
+                        }
+                        setIsEyedropperMode(false);
+                    } catch (err) {
+                        console.error('Failed to extract color', err);
+                    }
+                }
+                return;
             }
         }
     }
@@ -2124,6 +2139,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const bgColorDisplay = (!currentTextData && defaultBgColor) || currentTextData?.backgroundColor || 'white';
+  const textColorDisplay = currentTextData?.textColor || (!currentTextData && defaultTextColor) || 'auto';
 
   // Ensure scroll is locked when text is selected so we can "Remote Drag" without scrolling the page
   const shouldLockScroll = isDrawingMode || selectedTextId !== null;
@@ -2163,7 +2179,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           </div>
 
           {/* Right: Tools Pill */}
-          <div className="flex items-start">
+          <div className="flex flex-col items-end gap-2">
               <div 
                   className={`flex flex-col items-center border border-white/20 backdrop-blur-md transition-all duration-300 shadow-lg ${
                       showToolsMenu || isDrawingMode || isMagicWandMode || showAdjustments 
@@ -2176,7 +2192,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       className="p-3 text-white transition-colors flex items-center justify-center shrink-0 w-[46px] h-[46px]"
                       title="Tools Menu"
                   >
-                      {showToolsMenu ? <X className="w-6 h-6" /> : <List className="w-6 h-6" />}
+                      {showToolsMenu ? <X className="w-6 h-6" /> : (selectedTextId ? <Edit2 className="w-5 h-5" /> : <List className="w-6 h-6" />)}
                   </button>
                   {showToolsMenu && (
                       <div className="flex flex-col items-center gap-2 pb-2 px-1 animate-in slide-in-from-top-2 fade-in">
@@ -2184,24 +2200,28 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               <>
                                   <button onClick={() => { const t = (Object.values(placedTexts).flat() as PlacedDialogue[]).find(x => x.id === selectedTextId); if(t) { setEditingTextValue(normalizeText(t.text)); setIsEditingText(true); setShowToolsMenu(false); } }} className="p-2 text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors" title="Edit Text"><Type className="w-5 h-5"/></button>
                                   <button onClick={handleDuplicateText} className="p-2 text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors" title="Duplicate Text"><Copy className="w-5 h-5"/></button>
-                                  {overlappingTextData && currentTextData && (
-                                      <button 
-                                          onClick={() => handleMergeTexts(currentTextData, overlappingTextData)}
-                                          title="Merge with overlapping dialogue"
-                                          className="p-2 text-white rounded-full hover:bg-blue-600 transition-colors bg-blue-600/50"
-                                      >
-                                          <Plus className="w-5 h-5" />
-                                      </button>
-                                  )}
+                                  
                                   <button onClick={handleBgColorToggle} className="w-9 h-9 flex justify-center items-center text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors relative overflow-hidden group shrink-0" title="Change Background Color">
                                       <span className="font-bold text-sm relative z-10 font-mono">
-                                          {bgColorDisplay === 'white' ? 'W' : bgColorDisplay === 'black' ? 'B' : 'C'}
+                                          {bgColorDisplay === 'white' ? 'W' : bgColorDisplay === 'black' ? 'B' : bgColorDisplay === 'auto' ? 'A' : 'C'}
                                       </span>
                                       <div className="absolute inset-0 z-0 flex items-center justify-center opacity-40 group-hover:opacity-60 transition-opacity">
                                           {bgColorDisplay === 'white' && <div className="w-full h-full bg-white opacity-20" />}
                                           {bgColorDisplay === 'black' && <div className="w-full h-full bg-black opacity-40" />}
                                           {bgColorDisplay === 'transparent' && <div className="w-full h-full bg-transparent" />}
-                                          {bgColorDisplay !== 'white' && bgColorDisplay !== 'black' && bgColorDisplay !== 'transparent' && <div className="w-full h-full bg-gray-500 opacity-20" />}
+                                          {bgColorDisplay === 'auto' && <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-500 opacity-30" />}
+                                          {bgColorDisplay !== 'white' && bgColorDisplay !== 'black' && bgColorDisplay !== 'transparent' && bgColorDisplay !== 'auto' && <div className="w-full h-full opacity-50" style={{backgroundColor: bgColorDisplay as string}} />}
+                                      </div>
+                                  </button>
+                                  <button onClick={handleTextColorToggle} className="w-9 h-9 flex justify-center items-center text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors relative overflow-hidden group shrink-0" title="Change Text Color">
+                                      <span className="font-bold text-xs relative z-10 font-mono">
+                                          {textColorDisplay === 'auto' ? 'T-A' : textColorDisplay === 'black' ? 'T-B' : textColorDisplay === 'white' ? 'T-W' : 'T-R'}
+                                      </span>
+                                      <div className="absolute inset-0 z-0 flex items-center justify-center opacity-40 group-hover:opacity-60 transition-opacity">
+                                          {textColorDisplay === 'auto' && <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-500 opacity-30" />}
+                                          {textColorDisplay === 'black' && <div className="w-full h-full bg-black opacity-40" />}
+                                          {textColorDisplay === 'white' && <div className="w-full h-full bg-white opacity-20" />}
+                                          {textColorDisplay === 'red' && <div className="w-full h-full bg-red-600 opacity-40" />}
                                       </div>
                                   </button>
                                   <button onClick={toggleShape} className="p-2 text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors flex items-center justify-center relative group shrink-0" title="Toggle Shape">
@@ -2277,6 +2297,53 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       </div>
                   )}
               </div>
+
+              {overlappingTextData && currentTextData && (
+                  <button 
+                      onClick={() => handleMergeTexts(currentTextData, overlappingTextData)}
+                      title="Merge with overlapping dialogue"
+                      className="p-3 text-white rounded-full hover:bg-blue-600 transition-all bg-blue-600/80 border border-white/20 backdrop-blur-md shadow-lg flex items-center justify-center w-[46px] h-[46px] animate-in zoom-in-50 duration-200"
+                  >
+                      <Plus className="w-5 h-5 animate-pulse" />
+                  </button>
+              )}
+
+              {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
+                  <div 
+                      className={`flex flex-col items-center border border-white/20 backdrop-blur-md transition-all duration-300 shadow-lg w-[46px] ${
+                          showSizeMenu ? 'bg-black/60 rounded-[2rem]' : 'bg-black/40 rounded-full hover:bg-black/60'
+                      }`}
+                  >
+                      <button 
+                          onClick={() => setShowSizeMenu(!showSizeMenu)} 
+                          className="p-3 text-white transition-colors flex items-center justify-center shrink-0 w-[46px] h-[46px]"
+                          title="Shape Size Options"
+                      >
+                          {showSizeMenu ? <X className="w-6 h-6" /> : <span className="font-bold text-lg leading-none">S</span>}
+                      </button>
+                      {showSizeMenu && (
+                          <div className="flex flex-col items-center gap-3 pb-4 px-3 pt-2 animate-in slide-in-from-top-2 fade-in">
+                              <div className="flex flex-col items-center gap-2">
+                                  <span className="text-white font-bold text-[10px] text-center uppercase tracking-widest text-gray-300">H</span>
+                                  <div className="h-24 flex items-center justify-center">
+                                      <input type="range" min="0" max="200" step="1" value={currentPadY} onPointerDown={handleStyleInteractionStart} onPointerUp={handleStyleInteractionEnd} onTouchStart={handleStyleInteractionStart} onTouchEnd={handleStyleInteractionEnd} onChange={handlePaddingYChange} style={{ WebkitAppearance: 'slider-vertical', writingMode: 'bt-lr' as any }} className="w-1.5 h-24 bg-gray-600 rounded-lg cursor-pointer accent-blue-500 touch-none" />
+                                  </div>
+                              </div>
+                              <div className="flex items-center justify-center pt-2 pb-2">
+                                  <button onClick={() => setPaddingLocked(!paddingLocked)} className={`p-1.5 rounded-full transition-colors ${paddingLocked ? 'bg-white/20 text-white' : 'text-gray-400 hover:text-white'}`}>
+                                      {paddingLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+                                  </button>
+                              </div>
+                              <div className="flex flex-col items-center gap-2">
+                                  <span className="text-white font-bold text-[10px] text-center uppercase tracking-widest text-gray-300">W</span>
+                                  <div className="h-24 flex items-center justify-center">
+                                      <input type="range" min="0" max="200" step="1" value={currentPadX} onPointerDown={handleStyleInteractionStart} onPointerUp={handleStyleInteractionEnd} onTouchStart={handleStyleInteractionStart} onTouchEnd={handleStyleInteractionEnd} onChange={handlePaddingXChange} style={{ WebkitAppearance: 'slider-vertical', writingMode: 'bt-lr' as any }} className="w-1.5 h-24 bg-gray-600 rounded-lg cursor-pointer accent-blue-500 touch-none" />
+                                  </div>
+                              </div>
+                          </div>
+                      )}
+                  </div>
+              )}
           </div>
           <input type="file" ref={fileInputRef} onChange={handleScriptUpload} accept=".txt,.vtt,.srt,.ass" className="hidden" />
       </div>
@@ -2561,25 +2628,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               const wordCount = textToPaste.trim().split(/\s+/).length;
                                               const isShortText = wordCount <= 3;
 
-                                              const baseSettings = activePreset ? {
-                                                  fontSize: activePreset.fontSize,
-                                                  strokeWidth: activePreset.strokeWidth,
-                                                  backgroundColor: activePreset.backgroundColor,
-                                                  paddingX: isShortText ? 0 : activePreset.paddingX,
-                                                  paddingY: isShortText ? 0 : activePreset.paddingY,
-                                                  fontStyle: activePreset.fontStyle,
-                                                  fontWeight: activePreset.fontWeight,
-                                                  fontFamily: activePreset.fontFamily,
-                                                  lineHeight: activePreset.lineHeight,
-                                                  shape: activePreset.shape,
-                                                  textAlign: activePreset.textAlign,
-                                                  lineWrap: activePreset.lineWrap
-                                              } : {
+                                              const baseSettings = {
                                                   fontSize: defaultFontSize,
                                                   strokeWidth: defaultStrokeWidth,
                                                   backgroundColor: defaultBgColor,
-                                                  paddingX: isShortText ? 0 : defaultPaddingX,
-                                                  paddingY: isShortText ? 0 : defaultPaddingY,
+                                                  paddingX: defaultPaddingX,
+                                                  paddingY: defaultPaddingY,
                                                   fontStyle: defaultFontStyle,
                                                   fontWeight: defaultFontWeight,
                                                   fontFamily: defaultFontFamily,
@@ -2871,28 +2925,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         </div>
       )}
 
-      {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
-        <>
 
-
-            {/* Floating X and Y Sliders */}
-            <div className={`fixed left-1/2 -translate-x-1/2 w-full max-w-sm px-4 z-[1950] pointer-events-auto transition-all duration-300 ${isTextToolsMinimized ? 'bottom-16' : 'bottom-64'} ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
-                <div className="flex items-center gap-4 p-3 bg-black/60 backdrop-blur-md rounded-full border border-white/20 shadow-2xl">
-                    <div className="flex items-center gap-2 flex-1">
-                        <span className="text-white font-bold text-xs">X</span>
-                        <input type="range" min="0" max="200" step="1" value={currentPadX} onPointerDown={handleStyleInteractionStart} onPointerUp={handleStyleInteractionEnd} onChange={handlePaddingXChange} className="w-full h-1 bg-gray-600 rounded-lg appearance-none cursor-pointer accent-blue-500" />
-                    </div>
-                    <button onClick={() => setPaddingLocked(!paddingLocked)} className={`p-1.5 rounded-full transition-colors ${paddingLocked ? 'bg-white/20 text-white' : 'text-gray-400 hover:text-white'}`}>
-                        {paddingLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-                    </button>
-                    <div className="flex items-center gap-2 flex-1">
-                        <span className="text-white font-bold text-xs">Y</span>
-                        <input type="range" min="0" max="200" step="1" value={currentPadY} onPointerDown={handleStyleInteractionStart} onPointerUp={handleStyleInteractionEnd} onChange={handlePaddingYChange} className="w-full h-1 bg-gray-600 rounded-lg appearance-none cursor-pointer accent-blue-500" />
-                    </div>
-                </div>
-            </div>
-        </>
-      )}
 
       {/* UPDATED Drawing Toolbar (Better UI) */}
       {isDrawingMode && (
