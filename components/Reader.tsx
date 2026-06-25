@@ -1791,14 +1791,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const handleTextResizeEnd = React.useCallback(() => { setIsResizingHandle(false); gestureState.current.isResizingHandle = false; }, []);
   const handleTextRotateStart = React.useCallback(() => { setIsResizingHandle(true); gestureState.current.isRotating = true; }, []);
   const handleTextRotateEnd = React.useCallback(() => { setIsResizingHandle(false); gestureState.current.isRotating = false; }, []);
-  const handleTextDoubleClick = React.useCallback(async (txt: string) => { 
-      let newText = normalizeText(txt);
-      try {
-          const clipboardText = await navigator.clipboard.readText();
-          if (clipboardText) newText = normalizeText(clipboardText);
-      } catch (err) {
-          // Clipboard API may be blocked in iframe
-      }
+  const handleTextDoubleClick = React.useCallback((txt: string) => { 
+      const newText = normalizeText(txt);
       setEditingTextValue(newText); 
       setIsEditingText(true); 
   }, []);
