@@ -23,6 +23,7 @@ export interface MangaChapter {
   file?: File; // Optional because it cannot be persisted in localStorage
   chapterNumber: number; // For sorting
   script?: ScriptLine[]; // Flat list of all dialogues
+  scriptFileName?: string; // Persist the imported script file name
   availableScripts?: ScriptFile[]; // All scripts found in the import
   lastScriptIndex?: number; // Persist where we left off in the script
   placedTexts?: Record<string, PlacedDialogue[]>; // pageName -> dialogues

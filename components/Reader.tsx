@@ -5,7 +5,7 @@ import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
 import { parseScript, sortPageNames, parseChapterName, normalizeText, convertToHinglish } from '../utils';
 import { DraggableText } from './DraggableText';
-import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS } from '../services/fontService';
+import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
 
 // --- Memoized Page Component ---
@@ -213,7 +213,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   
   // Script
   const [scriptLines, setScriptLines] = useState<ScriptLine[]>(chapter.script || []);
-  const [currentScriptChapterId, setCurrentScriptChapterId] = useState<string>(chapter.id);
+  const [currentScriptChapterId, setCurrentScriptChapterId] = useState<string>(chapter.scriptFileName || chapter.id);
   const [showScriptSelector, setShowScriptSelector] = useState(false);
   const [currentScriptIndex, setCurrentScriptIndex] = useState(chapter.lastScriptIndex || 0); 
   const [isScriptMinimized, setScriptMinimized] = useState(true);
@@ -282,6 +282,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [availableFonts, setAvailableFonts] = useState<string[]>(PREDEFINED_FONTS);
   const [favoriteFonts, setFavoriteFonts] = useState<string[]>([]);
   const [showFontList, setShowFontList] = useState(false);
+  const [fontToDelete, setFontToDelete] = useState<string | null>(null);
   const [showSaveToast, setShowSaveToast] = useState(false);
   const fontListRef = useRef<HTMLDivElement>(null);
 
@@ -491,6 +492,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
   const [isPointerSelectionMode, setIsPointerSelectionMode] = useState(false);
   const [pointerSelectionStart, setPointerSelectionStart] = useState<number | null>(null);
+  const [hasSelection, setHasSelection] = useState(false);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -498,6 +500,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const ta = editTextareaRef.current;
           ta.focus({ preventScroll: true });
           ta.setSelectionRange(ta.value.length, ta.value.length);
+      } else if (!isEditingText) {
+          setHasSelection(false);
+          setIsPointerSelectionMode(false);
+          setPointerSelectionStart(null);
       }
   }, [isEditingText]);
 
@@ -526,8 +532,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   useEffect(() => {
       setScriptLines(chapter.script || []);
-      setCurrentScriptChapterId(chapter.id);
-  }, [chapter.id]);
+      setCurrentScriptChapterId(chapter.scriptFileName || chapter.id);
+  }, [chapter.id, chapter.scriptFileName]);
 
   useEffect(() => { viewStateRef.current = { scale, translate }; }, [scale, translate]);
   useEffect(() => { placedTextsRef.current = placedTexts; }, [placedTexts]);
@@ -539,6 +545,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   useEffect(() => { setShowQuickActions(false); }, [selectedTextId]);
 
   useEffect(() => { setFavoriteFonts(getFavoriteFonts()); }, []);
+
+  // Auto-scroll selected font into center when the font list opens
+  useEffect(() => {
+    if (showFontList && fontListRef.current) {
+      const timer = setTimeout(() => {
+        const selectedElement = fontListRef.current?.querySelector('[data-selected="true"]');
+        if (selectedElement) {
+          selectedElement.scrollIntoView({ block: 'center', behavior: 'auto' });
+        }
+      }, 120);
+      return () => clearTimeout(timer);
+    }
+  }, [showFontList]);
 
   // Global Horizontal Swipe logic for Script Navigation
   useEffect(() => {
@@ -645,7 +664,23 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       return () => clearTimeout(handler);
   }, [history, historyIndex, chapter.id, onUpdateChapter]);
 
-  useEffect(() => { loadAllFontsToDocument(); }, []);
+  useEffect(() => {
+    const initFonts = async () => {
+      await loadAllFontsToDocument();
+      try {
+        const customFonts = await loadCustomFontsFromDB();
+        if (customFonts.length > 0) {
+          setAvailableFonts(prev => {
+            const unique = new Set([...customFonts, ...prev]);
+            return Array.from(unique);
+          });
+        }
+      } catch (err) {
+        console.error("Failed to load custom fonts from DB", err);
+      }
+    };
+    initFonts();
+  }, []);
 
   useEffect(() => {
     scriptIndexRef.current = currentScriptIndex;
@@ -659,10 +694,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     if (!isScriptMinimized && scriptLines.length > 0) {
         const timeoutId = setTimeout(() => {
             const activeLineEl = document.getElementById(`script-line-${currentScriptIndex}`);
-            if (activeLineEl) activeLineEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            if (activeLineEl) activeLineEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
             
             const managerLineEl = document.getElementById(`manager-script-line-${currentScriptIndex}`);
-            if (managerLineEl) managerLineEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            if (managerLineEl) managerLineEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
         }, 100); // Wait for transition to start/finish
         return () => clearTimeout(timeoutId);
     }
@@ -944,7 +979,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setCurrentScriptChapterId(name);
       setShowScriptSelector(false);
       // Persist the selected script to the chapter data
-      onUpdateChapter(chapter.id, { script: content });
+      onUpdateChapter(chapter.id, { script: content, scriptFileName: name });
   };
   const handleMergeUp = (e: React.MouseEvent, index: number) => { e.stopPropagation(); if (index <= 0) return; const newScript = [...scriptLines]; newScript[index - 1] = { ...newScript[index - 1], text: `${newScript[index - 1].text} ${newScript[index].text}` }; newScript.splice(index, 1); updateScriptWithHistory(newScript); if (currentScriptIndex >= index) setCurrentScriptIndex(Math.max(0, currentScriptIndex - 1)); };
   const handleMergeDown = (e: React.MouseEvent, index: number) => { e.stopPropagation(); if (index >= scriptLines.length - 1) return; const newScript = [...scriptLines]; newScript[index] = { ...newScript[index], text: `${newScript[index].text} ${newScript[index + 1].text}` }; newScript.splice(index + 1, 1); updateScriptWithHistory(newScript); };
@@ -972,13 +1007,30 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     setScriptHistoryIndex(0); 
     setScriptLines(parsed); // Update local state immediately
     setCurrentScriptChapterId(file.name); // Update the header to show the new script's name/number
-    onUpdateChapter(chapter.id, { script: parsed }); 
+    onUpdateChapter(chapter.id, { script: parsed, scriptFileName: file.name }); 
     setCurrentScriptIndex(0); 
     setShowImportToast(`Imported ${parsed.length} dialogues successfully!`);
     setTimeout(() => setShowImportToast(null), 3000);
     if (fileInputRef.current) fileInputRef.current.value = ''; 
   };
-  const handleCustomFontUpload = async (e: React.ChangeEvent<HTMLInputElement>) => { const file = e.target.files?.[0]; if (!file) return; try { const fontName = await saveFont(file); setAvailableFonts(prev => [fontName, ...prev]); setDefaultFontFamily(fontName); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true); } alert(`Font "${fontName}" loaded!`); } catch (err) { console.error(err); alert("Failed to load font."); } };
+  const handleCustomFontUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const fontName = await saveFont(file);
+      setAvailableFonts(prev => [fontName, ...prev]);
+      setDefaultFontFamily(fontName);
+      if (selectedTextId && selectedPageName) {
+        handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true);
+      }
+      setShowImportToast(`Font "${fontName}" loaded successfully!`);
+      setTimeout(() => setShowImportToast(null), 3000);
+    } catch (err) {
+      console.error(err);
+      setShowImportToast("Failed to load font file.");
+      setTimeout(() => setShowImportToast(null), 3000);
+    }
+  };
   const handleFontSelect = (fontName: string) => { setDefaultFontFamily(fontName); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true); } setShowFontList(false); };
   
   const handleCycleFont = (dir: 1 | -1) => {
@@ -990,7 +1042,26 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const handleToggleFavorite = (e: React.MouseEvent, font: string) => { e.stopPropagation(); const newFavs = toggleFavoriteFont(font); setFavoriteFonts(newFavs); };
-  const getSortedFonts = () => { return [...availableFonts].sort((a, b) => { const aFav = favoriteFonts.includes(a); const bFav = favoriteFonts.includes(b); if (aFav && !bFav) return -1; if (!aFav && bFav) return 1; return 0; }); };
+  const getSortedFonts = () => {
+    const imported = availableFonts.filter(f => !PREDEFINED_FONTS.includes(f));
+    const system = availableFonts.filter(f => PREDEFINED_FONTS.includes(f));
+    
+    const sortFontsWithRules = (fonts: string[]) => {
+      return [...fonts].sort((a, b) => {
+        const cleanA = a.trim();
+        const cleanB = b.trim();
+        const firstA = cleanA.charAt(0);
+        const firstB = cleanB.charAt(0);
+        const isAlphaA = /[a-zA-Z]/.test(firstA);
+        const isAlphaB = /[a-zA-Z]/.test(firstB);
+        if (isAlphaA && !isAlphaB) return -1;
+        if (!isAlphaA && isAlphaB) return 1;
+        return cleanA.localeCompare(cleanB, undefined, { sensitivity: 'base' });
+      });
+    };
+    
+    return [...sortFontsWithRules(imported), ...sortFontsWithRules(system)];
+  };
   const calculateWidthForLines = (text: string, lines: number, fSize: number) => { const factor = 0.65; const estWidth = (text.length * fSize * factor) / lines; return Math.max(10, Math.min(90, estWidth)); };
 
   const handleDeleteText = (id: string, pageName: string) => {
@@ -1410,6 +1481,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   }, [editingTextValue]);
 
   const handleSelectText = () => {
+      if (editTextareaRef.current) {
+          const start = editTextareaRef.current.selectionStart;
+          const end = editTextareaRef.current.selectionEnd;
+          if (start !== end) {
+              handleCutSelection();
+              setHasSelection(false);
+              return;
+          }
+      }
       setIsPointerSelectionMode(!isPointerSelectionMode);
       setPointerSelectionStart(null);
       if (!isPointerSelectionMode && editTextareaRef.current) {
@@ -1437,6 +1517,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               setPointerSelectionStart(cursorPos);
               // Provide visual feedback by selecting the whole word
               ta.setSelectionRange(wordStart, wordEnd);
+              setHasSelection(wordStart !== wordEnd);
           } else {
               let start1 = pointerSelectionStart;
               let end1 = pointerSelectionStart;
@@ -1448,6 +1529,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               ta.setSelectionRange(start, end);
               setPointerSelectionStart(null);
               setIsPointerSelectionMode(false);
+              setHasSelection(start !== end);
           }
       }
   };
@@ -2851,10 +2933,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
               {/* Script List at the bottom of Shapes Manager */}
               {scriptLines.length > 0 && (
-                  <div className={`mt-auto z-[10001] transition-all duration-300 ${isScriptMinimized ? 'h-14 bg-gray-900' : 'h-[30vh] bg-gray-900/95'} border-t border-gray-700 shadow-2xl rounded-t-2xl overflow-hidden`}>
-                      <div className="flex items-center justify-between p-2 px-4 border-b border-gray-700 bg-gray-800">
+                  <div className={`mt-auto z-[10001] transition-all duration-300 ${isScriptMinimized ? 'h-14 bg-slate-900' : 'h-[30vh] bg-slate-900/95'} border-t border-slate-800 shadow-2xl rounded-t-2xl overflow-hidden`}>
+                      <div className="flex items-center justify-between p-2 px-4 border-b border-slate-800 bg-slate-950/40">
                           <div className="flex items-center gap-3 overflow-hidden flex-1">
-                              <span className="text-[10px] text-blue-400 font-bold uppercase tracking-widest">
+                              <span className="text-[10px] text-indigo-400 font-bold uppercase tracking-widest">
                                   {isScriptMinimized ? 'NEXT DIALOGUE:' : 'SCRIPT LIST'}
                               </span>
                               {isScriptMinimized && (
@@ -2869,35 +2951,45 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   </>
                               ) : (
                                   <>
-                                      <button onClick={handleScriptUndo} className="p-1.5 rounded-full hover:bg-gray-700 text-gray-300"><Undo2 className="w-4 h-4" /></button>
-                                      <button onClick={handleScriptRedo} className="p-1.5 rounded-full hover:bg-gray-700 text-gray-300"><Redo2 className="w-4 h-4" /></button>
+                                      <button onClick={handleScriptUndo} className="p-1.5 rounded-full hover:bg-slate-800 text-gray-300"><Undo2 className="w-4 h-4" /></button>
+                                      <button onClick={handleScriptRedo} className="p-1.5 rounded-full hover:bg-slate-800 text-gray-300"><Redo2 className="w-4 h-4" /></button>
                                   </>
                               )}
                               <button 
                                   onClick={() => setScriptMinimized(!isScriptMinimized)} 
-                                  className="p-2 text-gray-400 hover:text-white ml-2"
+                                  className="p-2 text-gray-400 hover:text-white ml-2 rounded-full hover:bg-slate-800/60 transition-colors"
                               >
                                   {isScriptMinimized ? <Eye className="w-5 h-5"/> : <EyeOff className="w-5 h-5"/>}
                               </button>
                           </div>
                       </div>
                       {!isScriptMinimized && (
-                          <div className="overflow-y-auto h-full pb-16 p-4 no-scrollbar">
-                              {scriptLines.map((line, idx) => (
-                                  <div 
-                                      key={idx} 
-                                      id={`manager-script-line-${idx}`} 
-                                      onClick={() => setCurrentScriptIndex(idx)} 
-                                      className={`p-3 mb-2 rounded-xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none ${idx === currentScriptIndex ? 'bg-blue-600 text-white shadow-lg' : Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text)) ? 'bg-gray-800/50 text-gray-500 line-through' : 'bg-gray-800/80 text-gray-300 hover:bg-gray-700'}`}
-                                  >
-                                      <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${idx === currentScriptIndex ? 'bg-white/20 text-white' : 'bg-gray-700 text-gray-400'}`}>
-                                          {idx + 1}
+                          <div className="overflow-y-auto h-full pb-16 p-4 no-scrollbar flex flex-col gap-1.5">
+                              {scriptLines.map((line, idx) => {
+                                  const isSelected = idx === currentScriptIndex;
+                                  const isPlaced = Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text));
+                                  return (
+                                      <div 
+                                          key={idx} 
+                                          id={`manager-script-line-${idx}`} 
+                                          onClick={() => setCurrentScriptIndex(idx)} 
+                                          className={`p-3 rounded-xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none border ${
+                                              isSelected 
+                                              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20 border-indigo-500/30' 
+                                              : isPlaced 
+                                                ? 'bg-slate-850/20 border-slate-800/40 text-slate-500 line-through' 
+                                                : 'bg-slate-850/50 text-slate-300 border-white/5 hover:bg-slate-800'
+                                          }`}
+                                      >
+                                          <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${isSelected ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-400'}`}>
+                                              {idx + 1}
+                                          </div>
+                                          <div className="flex-1 font-medium leading-relaxed">
+                                              {line.text}
+                                          </div>
                                       </div>
-                                      <div className="flex-1 font-medium leading-relaxed">
-                                          {line.text}
-                                      </div>
-                                  </div>
-                              ))}
+                                  );
+                              })}
                           </div>
                       )}
                   </div>
@@ -3196,12 +3288,36 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       {/* Preset Preview Back Button */}
       {isPresetSettingsExpanded && isPreviewingPresetSettings && (
-          <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[3000] pointer-events-auto">
+          <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[3000] pointer-events-auto flex flex-col items-center gap-3 w-[280px]">
+              {/* Floating Font Cycler */}
+              <div className="bg-slate-900/90 backdrop-blur-md border border-slate-700/50 px-4 py-2 rounded-2xl shadow-2xl flex items-center justify-between gap-3 text-white w-full">
+                  <button 
+                      onClick={() => handleCycleFont(-1)} 
+                      className="p-2 bg-slate-800 hover:bg-slate-700 active:scale-95 rounded-xl border border-white/5 transition-all text-gray-300 hover:text-white"
+                      title="Previous Font"
+                  >
+                      <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span 
+                      style={{ fontFamily: (selectedTextId && selectedPageName) ? (placedTexts[selectedPageName]?.find(t => t.id === selectedTextId)?.fontFamily || defaultFontFamily) : defaultFontFamily }} 
+                      className="text-sm font-semibold truncate text-indigo-400 text-center flex-1 leading-tight"
+                  >
+                      {(selectedTextId && selectedPageName) ? (placedTexts[selectedPageName]?.find(t => t.id === selectedTextId)?.fontFamily || defaultFontFamily) : defaultFontFamily}
+                  </span>
+                  <button 
+                      onClick={() => handleCycleFont(1)} 
+                      className="p-2 bg-slate-800 hover:bg-slate-700 active:scale-95 rounded-xl border border-white/5 transition-all text-gray-300 hover:text-white"
+                      title="Next Font"
+                  >
+                      <ChevronRight className="w-4 h-4" />
+                  </button>
+              </div>
+              
               <button 
                  onClick={() => setIsPreviewingPresetSettings(false)}
-                 className="bg-black/90 text-white px-6 py-3 rounded-full shadow-2xl font-bold flex items-center gap-2 border border-gray-500 hover:bg-gray-800 transition-colors"
+                 className="bg-black/90 text-white px-6 py-3 rounded-full shadow-2xl font-bold flex items-center justify-center gap-2 border border-gray-600 hover:bg-gray-800 transition-colors w-full text-sm"
               >
-                  <ChevronLeft className="w-5 h-5"/> Back to Settings
+                  <ChevronLeft className="w-4 h-4"/> Back to Settings
               </button>
           </div>
       )}
@@ -3242,50 +3358,164 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
 
       {showFontList && (
-          <div className="fixed inset-0 z-[3000] flex items-end justify-center p-4 bg-black/40 backdrop-blur-sm animate-in fade-in" onClick={() => setShowFontList(false)}>
+          <div className="fixed inset-0 z-[3000] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in" onClick={() => setShowFontList(false)}>
               <div 
-                  className="bg-gray-800 w-full max-w-md rounded-2xl shadow-2xl border border-gray-700 overflow-hidden flex flex-col max-h-[60vh] animate-in slide-in-from-bottom-10"
+                  className="bg-slate-900 w-full max-w-md rounded-[28px] shadow-2xl border border-slate-700/40 overflow-hidden flex flex-col max-h-[70vh] animate-in zoom-in-95 duration-200"
                   onClick={e => e.stopPropagation()}
               >
-                  <div className="p-4 border-b border-gray-700 flex justify-between items-center bg-gray-900/50">
-                      <h3 className="text-white font-bold">Select Font</h3>
-                      <div className="flex gap-2">
-                          <label className="cursor-pointer p-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-white transition-colors flex items-center gap-2 text-xs font-bold">
-                              <Upload className="w-4 h-4" />
+                  <div className="p-5 border-b border-slate-800 flex justify-between items-center bg-slate-950/40">
+                      <h3 className="text-white font-bold text-base">Select Font</h3>
+                      <div className="flex items-center gap-3">
+                          <label className="cursor-pointer px-4 py-2 bg-indigo-600 hover:bg-indigo-500 active:scale-95 rounded-full text-white transition-all flex items-center gap-1.5 text-xs font-bold shadow-lg shadow-indigo-600/25">
+                              <Upload className="w-3.5 h-3.5" />
                               Upload
                               <input type="file" accept=".ttf,.otf,.woff,.woff2" className="hidden" onChange={handleCustomFontUpload} />
                           </label>
-                          <button onClick={() => setShowFontList(false)} className="p-2 text-gray-400 hover:text-white">
+                          <button onClick={() => setShowFontList(false)} className="p-2 text-gray-400 hover:text-white hover:bg-slate-800 rounded-full transition-all">
                               <X className="w-5 h-5" />
                           </button>
                       </div>
                   </div>
-                  <div ref={fontListRef} className="overflow-y-auto p-2 no-scrollbar">
-                      {getSortedFonts().map((font, idx) => (
-                          <button
-                              key={font}
-                              onClick={() => handleFontSelect(font)}
-                              className={`w-full flex items-center justify-between p-3 rounded-xl mb-1 transition-all ${
-                                  (currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font))
-                                  ? 'bg-blue-600 text-white shadow-lg scale-[1.02]' 
-                                  : 'text-gray-300 hover:bg-gray-700'
-                              }`}
-                          >
-                              <div className="flex items-center min-w-0 flex-1 mr-4">
-                                  <span className="text-gray-500 text-xs font-mono mr-3 w-6 text-left flex-shrink-0">{idx + 1}.</span>
-                                  <span style={{ fontFamily: font }} className="text-lg truncate leading-tight">{font}</span>
-                              </div>
-                              <div className="flex items-center gap-2 flex-shrink-0">
-                                  <div 
-                                      onClick={(e) => handleToggleFavorite(e, font)}
-                                      className={`p-2 rounded-full transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400' : 'text-gray-500 hover:text-gray-300'}`}
+                  
+                  <div ref={fontListRef} className="overflow-y-auto p-3 no-scrollbar flex flex-col gap-4">
+                      {/* Imported Fonts Section */}
+                      {getSortedFonts().filter(f => !PREDEFINED_FONTS.includes(f)).length > 0 && (
+                          <div className="flex flex-col gap-1.5">
+                              <h4 className="text-[11px] text-indigo-400 font-bold uppercase tracking-wider px-3 mb-1">
+                                  📥 Imported Fonts
+                              </h4>
+                              {getSortedFonts().filter(f => !PREDEFINED_FONTS.includes(f)).map((font, idx) => {
+                                  const isSelected = currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font);
+                                  return (
+                                      <div
+                                          key={font}
+                                          data-selected={isSelected ? "true" : "false"}
+                                          className={`w-full flex items-center justify-between p-3 rounded-2xl mb-1 transition-all ${
+                                              isSelected
+                                              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' 
+                                              : 'text-gray-300 hover:bg-slate-800 bg-slate-850/40 border border-white/5'
+                                          }`}
+                                      >
+                                          {/* Selection Area */}
+                                          <div 
+                                              onClick={() => handleFontSelect(font)}
+                                              className="flex items-center min-w-0 flex-1 py-1 mr-2 cursor-pointer select-none"
+                                          >
+                                              <span className={`text-xs font-mono mr-3 w-6 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-gray-500'}`}>{idx + 1}.</span>
+                                              <span style={{ fontFamily: `'${font}', sans-serif` }} className="text-base truncate leading-tight">{font}</span>
+                                          </div>
+                                          
+                                          {/* Separate Non-overlapping button area */}
+                                          <div className="flex items-center gap-1 flex-shrink-0" onClick={e => e.stopPropagation()}>
+                                              <button 
+                                                  onClick={() => setFontToDelete(font)}
+                                                  className="p-2 rounded-xl text-red-400 hover:text-red-350 hover:bg-red-500/10 transition-colors"
+                                                  title="Delete Font"
+                                              >
+                                                  🗑️
+                                              </button>
+                                              <button 
+                                                  onClick={(e) => handleToggleFavorite(e, font)}
+                                                  className={`p-2 rounded-xl transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400 hover:bg-yellow-400/10' : 'text-gray-500 hover:text-gray-300 hover:bg-slate-700/50'}`}
+                                              >
+                                                  <Star className={`w-4 h-4 ${favoriteFonts.includes(font) ? 'fill-current' : ''}`} />
+                                              </button>
+                                              {isSelected && <Check className="w-4 h-4 ml-1 flex-shrink-0 text-white" />}
+                                          </div>
+                                      </div>
+                                  );
+                              })}
+                          </div>
+                      )}
+
+                      {/* System Fonts Section */}
+                      <div className="flex flex-col gap-1.5">
+                          <h4 className="text-[11px] text-emerald-400 font-bold uppercase tracking-wider px-3 mb-1 mt-1">
+                              ⚙️ System Fonts
+                          </h4>
+                          {getSortedFonts().filter(f => PREDEFINED_FONTS.includes(f)).map((font, idx) => {
+                              const isSelected = currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font);
+                              return (
+                                  <div
+                                      key={font}
+                                      data-selected={isSelected ? "true" : "false"}
+                                      className={`w-full flex items-center justify-between p-3 rounded-2xl mb-1 transition-all ${
+                                          isSelected
+                                          ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' 
+                                          : 'text-gray-300 hover:bg-slate-800 bg-slate-850/40 border border-white/5'
+                                      }`}
                                   >
-                                      <Star className={`w-4 h-4 ${favoriteFonts.includes(font) ? 'fill-current' : ''}`} />
+                                      {/* Selection Area */}
+                                      <div 
+                                          onClick={() => handleFontSelect(font)}
+                                          className="flex items-center min-w-0 flex-1 py-1 mr-2 cursor-pointer select-none"
+                                      >
+                                          <span className={`text-xs font-mono mr-3 w-6 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-gray-500'}`}>{idx + 1}.</span>
+                                          <span style={{ fontFamily: `'${font}', sans-serif` }} className="text-base truncate leading-tight">{font}</span>
+                                      </div>
+                                      
+                                      {/* Separate Non-overlapping button area */}
+                                      <div className="flex items-center gap-1 flex-shrink-0" onClick={e => e.stopPropagation()}>
+                                          <button 
+                                              onClick={(e) => handleToggleFavorite(e, font)}
+                                              className={`p-2 rounded-xl transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400 hover:bg-yellow-400/10' : 'text-gray-500 hover:text-gray-300 hover:bg-slate-700/50'}`}
+                                          >
+                                              <Star className={`w-4 h-4 ${favoriteFonts.includes(font) ? 'fill-current' : ''}`} />
+                                          </button>
+                                          {isSelected && <Check className="w-4 h-4 ml-1 flex-shrink-0 text-white" />}
+                                      </div>
                                   </div>
-                                  {(currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font)) && <Check className="w-4 h-4" />}
-                              </div>
-                          </button>
-                      ))}
+                              );
+                          })}
+                      </div>
+                  </div>
+              </div>
+          </div>
+      )}
+
+      {/* Custom Font Deletion Confirmation Dialog */}
+      {fontToDelete && (
+          <div className="fixed inset-0 z-[3200] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in" onClick={() => setFontToDelete(null)}>
+              <div 
+                  className="bg-slate-900 w-full max-w-sm rounded-3xl shadow-2xl border border-red-500/20 overflow-hidden flex flex-col p-6 text-center animate-in scale-in"
+                  onClick={e => e.stopPropagation()}
+              >
+                  <div className="text-4xl mb-3">⚠️</div>
+                  <h3 className="text-white text-lg font-bold mb-2">Delete Font?</h3>
+                  <p className="text-gray-300 text-sm mb-6 leading-relaxed">
+                      Are you sure you want to delete the font <span className="text-red-450 font-semibold font-mono">"{fontToDelete}"</span>? This action cannot be undone.
+                  </p>
+                  <div className="flex gap-3 justify-center">
+                      <button 
+                          onClick={() => setFontToDelete(null)} 
+                          className="flex-1 bg-slate-800 hover:bg-slate-700 text-white rounded-2xl py-3 font-bold transition-all border border-white/5 text-sm active:scale-95"
+                      >
+                          Cancel
+                      </button>
+                      <button 
+                          onClick={async () => {
+                              const font = fontToDelete;
+                              setFontToDelete(null);
+                              try {
+                                  await deleteFontFromDB(font);
+                                  setAvailableFonts(prev => prev.filter(f => f !== font));
+                                  if (defaultFontFamily === font) {
+                                      setDefaultFontFamily(PREDEFINED_FONTS[0]);
+                                  }
+                                  if (selectedTextId && selectedPageName) {
+                                      const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+                                      if (currentText && currentText.fontFamily === font) {
+                                          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: PREDEFINED_FONTS[0] }, true);
+                                      }
+                                  }
+                              } catch (err) {
+                                  console.error(err);
+                              }
+                          }} 
+                          className="flex-1 bg-red-600 hover:bg-red-500 text-white rounded-2xl py-3 font-bold transition-all shadow-lg shadow-red-600/20 text-sm active:scale-95"
+                      >
+                          Yes, Delete
+                      </button>
                   </div>
               </div>
           </div>
@@ -3316,47 +3546,73 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   </div>
               </div>
           ) : (
-              <div className={`fixed bottom-0 left-0 right-0 z-[1900] h-[40vh] bg-black/60 backdrop-blur-md border-t border-white/20 shadow-2xl animate-in slide-in-from-bottom-10 rounded-t-3xl overflow-hidden flex flex-col transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
-                  {/* Minimized Header / Expand Button */}
-                  <div className="flex justify-between items-center py-3 px-6 bg-transparent relative shrink-0 border-b border-white/10">
-                      <button onClick={() => fileInputRef.current?.click()} className="text-xs font-bold text-blue-400 uppercase tracking-wider flex items-center gap-1 hover:text-blue-300 transition-colors">
-                          CHANGE SCRIPT
-                      </button>
-                      <div 
-                        onClick={() => setScriptMinimized(true)}
-                        className="flex items-center gap-2 text-white font-bold text-sm cursor-pointer absolute left-1/2 -translate-x-1/2"
-                      >
-                          <ChevronDown className="w-5 h-5" /> Dialogues <ChevronDown className="w-5 h-5" />
-                      </div>
-                      <div className="w-24"></div> {/* Spacer for balance */}
-                  </div>
-
-                  <div className="overflow-y-auto flex-1 p-4">
-                      {scriptLines.length > 0 ? scriptLines.map((line, idx) => (
-                          <div 
-                            key={idx} 
-                            id={`script-line-${idx}`} 
-                            onClick={() => setCurrentScriptIndex(idx)} 
-                            onDoubleClick={(e) => { e.stopPropagation(); setEditingTextValue(normalizeText(line.text)); setEditingScriptIndex(idx); setIsEditingText(true); }} 
-                            className={`p-3 mb-2 rounded-xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none ${idx === currentScriptIndex ? 'bg-blue-600 text-white shadow-lg' : Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text)) ? 'bg-gray-800/50 text-gray-500 line-through' : 'bg-gray-800/80 text-gray-300 hover:bg-gray-700'}`}
+              <>
+                  {/* Backdrop Overlay to close script panel on clicking outside, preventing text paste */}
+                  <div 
+                      className="fixed inset-0 z-[1899] bg-black/45 backdrop-blur-[2px] transition-all duration-200" 
+                      onClick={(e) => {
+                          e.stopPropagation();
+                          setScriptMinimized(true);
+                      }}
+                  />
+                  <div className={`fixed bottom-0 left-0 right-0 z-[1900] h-[40vh] bg-slate-900/95 backdrop-blur-md border-t border-slate-800 shadow-[0_-12px_40px_rgba(0,0,0,0.5)] rounded-t-[32px] animate-in slide-in-from-bottom-10 overflow-hidden flex flex-col transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
+                      <div className="flex justify-center items-center py-4 px-6 bg-slate-950/40 relative shrink-0 border-b border-slate-800/60">
+                          <button 
+                              onClick={() => fileInputRef.current?.click()} 
+                              className="text-indigo-400 hover:text-indigo-300 font-bold text-xs uppercase tracking-widest cursor-pointer transition-all active:scale-95 select-none hover:underline"
+                              title="Click to Import/Change Script"
                           >
-                              <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${idx === currentScriptIndex ? 'bg-white/20 text-white' : 'bg-gray-700 text-gray-400'}`}>
-                                  {idx + 1}
+                              {(() => {
+                                  if (currentScriptChapterId === chapter.id) {
+                                      return "IMPORT SCRIPT";
+                                  }
+                                  const name = currentScriptChapterId;
+                                  const lastDotIdx = name.lastIndexOf('.');
+                                  if (lastDotIdx > 0) {
+                                      return name.substring(0, lastDotIdx);
+                                  }
+                                  return name;
+                              })()}
+                          </button>
+                      </div>
+
+                  <div className="overflow-y-auto flex-1 p-4 no-scrollbar flex flex-col gap-1.5">
+                      {scriptLines.length > 0 ? scriptLines.map((line, idx) => {
+                          const isSelected = idx === currentScriptIndex;
+                          const isPlaced = Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text));
+                          return (
+                              <div 
+                                key={idx} 
+                                id={`script-line-${idx}`} 
+                                onClick={() => setCurrentScriptIndex(idx)} 
+                                onDoubleClick={(e) => { e.stopPropagation(); setEditingTextValue(normalizeText(line.text)); setEditingScriptIndex(idx); setIsEditingText(true); }} 
+                                className={`p-3.5 rounded-2xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none border ${
+                                    isSelected 
+                                    ? 'bg-indigo-600 text-white shadow-xl shadow-indigo-600/20 border-indigo-500/30 font-semibold' 
+                                    : isPlaced 
+                                      ? 'bg-slate-850/20 border-slate-800/40 text-slate-500 line-through' 
+                                      : 'bg-slate-850/50 text-slate-200 border border-white/5 hover:bg-slate-800'
+                                }`}
+                              >
+                                  <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${isSelected ? 'bg-white/20 text-white' : isPlaced ? 'bg-slate-800/30 text-slate-600' : 'bg-slate-800 text-slate-400 font-mono'}`}>
+                                      {idx + 1}
+                                  </div>
+                                  <div className="flex-1 leading-relaxed">
+                                      {line.text}
+                                  </div>
                               </div>
-                              <div className="flex-1 font-medium leading-relaxed">
-                                  {line.text}
-                              </div>
-                          </div>
-                      )) : (
-                          <div className="flex flex-col items-center justify-center h-full text-gray-500 gap-4">
-                              <p className="italic">No script selected.</p>
-                              <button onClick={() => fileInputRef.current?.click()} className="px-6 py-2 bg-blue-600 text-white rounded-full font-bold hover:bg-blue-500 active:scale-95 transition-all duration-200">
+                          );
+                      }) : (
+                          <div className="flex flex-col items-center justify-center h-full text-slate-500 gap-4">
+                              <p className="italic text-sm">No script selected.</p>
+                              <button onClick={() => fileInputRef.current?.click()} className="px-6 py-3 bg-indigo-600 text-white rounded-full font-bold hover:bg-indigo-500 active:scale-95 transition-all duration-200 text-sm shadow-lg shadow-indigo-600/25">
                                   Import Script
                               </button>
                           </div>
                       )}
                   </div>
               </div>
+          </>
           )
       )}
 
@@ -3383,32 +3639,24 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
 
       {isEditingText && (
-        <div className="fixed inset-0 z-[7000] bg-black/80 flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-gray-800 rounded-2xl w-full max-w-md p-4 shadow-2xl border border-gray-700 flex flex-col">
-            <div className="flex items-center justify-between mb-3 bg-gray-900/50 p-2 rounded-xl border border-gray-700">
-                <h3 className="text-white font-bold text-sm ml-1">{editingScriptIndex !== null ? 'Edit Script' : (pendingTextPosition ? 'Add Text' : 'Edit Text')}</h3>
-                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+        <div className="fixed inset-0 z-[7000] bg-black/75 flex items-center justify-center p-4 backdrop-blur-md animate-in fade-in">
+          <div className="bg-slate-900 rounded-[28px] w-full max-w-md p-6 shadow-2xl border border-slate-800 flex flex-col animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between gap-4 mb-4 bg-slate-950/40 p-3 rounded-2xl border border-slate-800/60">
+                <span className="text-slate-300 font-extrabold text-xs ml-0.5 select-none uppercase tracking-wider shrink-0">Text Tools</span>
+                <div className="flex items-center gap-2 flex-nowrap justify-end shrink-0">
                     <button 
                         onClick={handleSelectText} 
-                        className={`p-1.5 rounded-lg transition-colors border ${isPointerSelectionMode ? 'bg-blue-600 text-white border-blue-500 shadow-lg' : 'bg-gray-700 text-gray-300 hover:text-white hover:bg-gray-600 border-gray-600'}`} 
-                        title="Select Text (Show Pointers)"
+                        onMouseDown={(e) => e.preventDefault()}
+                        className={`p-2 rounded-xl transition-all border shrink-0 ${
+                            hasSelection 
+                                ? 'bg-indigo-600 text-white border-indigo-500 shadow-lg shadow-indigo-600/20 active:scale-95 animate-pulse' 
+                                : isPointerSelectionMode 
+                                    ? 'bg-indigo-600 text-white border-indigo-500 shadow-lg shadow-indigo-600/20 active:scale-95' 
+                                    : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750 border-white/5 active:scale-95'
+                        }`} 
+                        title={hasSelection ? "Cut Selection" : "Select Text (Show Pointers)"}
                     >
-                        <MousePointerClick className="w-4 h-4" />
-                    </button>
-                    <button 
-                        onClick={handleCutSelection} 
-                        className="p-1.5 bg-gray-700 text-gray-300 hover:text-white hover:bg-gray-600 rounded-lg transition-colors border border-gray-600" 
-                        title="Cut & Copy Selection"
-                    >
-                        <Scissors className="w-4 h-4" />
-                    </button>
-                    <button 
-                        onClick={handleTranslate} 
-                        disabled={isTranslating}
-                        className={`px-3 py-1.5 ${isTranslating ? 'bg-gray-600' : 'bg-green-600 hover:bg-green-500'} text-white text-[10px] font-bold rounded-lg flex items-center gap-1.5 transition-all shadow-lg`}
-                    >
-                        {isTranslating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
-                        {isTranslating ? 'Translating...' : 'Translate'}
+                        {hasSelection ? <Scissors className="w-4 h-4 animate-in zoom-in-75 duration-150" /> : <MousePointerClick className="w-4 h-4" />}
                     </button>
                     <button 
                         onClick={async () => {
@@ -3418,31 +3666,61 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                 // Ignore
                             }
                         }} 
-                        className="p-1.5 bg-gray-700 text-gray-300 hover:text-white hover:bg-gray-600 rounded-lg transition-colors border border-gray-600" 
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="p-2 bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750 rounded-xl border border-white/5 active:scale-95 transition-all shrink-0" 
                         title="Copy to Clipboard"
                     >
                         <Copy className="w-4 h-4" />
                     </button>
                     <button 
                         onClick={() => handleEditControl('clear')} 
-                        className="p-1.5 bg-gray-700 text-gray-300 hover:text-white hover:bg-gray-600 rounded-lg transition-colors border border-gray-600" 
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="p-2 bg-slate-800 text-red-400 hover:text-red-300 hover:bg-red-950/20 rounded-xl border border-red-950/30 active:scale-95 transition-all shrink-0" 
                         title="Clear All"
                     >
-                        <Eraser className="w-4 h-4" />
+                        <Trash2 className="w-4 h-4" />
+                    </button>
+                    <button 
+                        onClick={handleTranslate} 
+                        disabled={isTranslating}
+                        onMouseDown={(e) => e.preventDefault()}
+                        className={`p-2 rounded-xl transition-all border shrink-0 ${
+                            isTranslating 
+                                ? 'bg-slate-800 text-slate-400 border-white/5' 
+                                : 'bg-indigo-600 hover:bg-indigo-500 text-white border-indigo-500 shadow-lg shadow-indigo-600/20 active:scale-95'
+                        }`}
+                        title="Translate to Hinglish"
+                    >
+                        {isTranslating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
                     </button>
                 </div>
             </div>
-            <div className={`relative mb-4 ${isPointerSelectionMode ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-gray-800 rounded-lg' : ''}`}>
+            <div className={`relative mb-5 ${isPointerSelectionMode ? 'ring-2 ring-indigo-500 ring-offset-2 ring-offset-slate-900 rounded-2xl' : ''}`}>
               {isPointerSelectionMode && (
-                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-lg z-10 pointer-events-none">
+                  <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-indigo-600 text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-lg z-10 pointer-events-none">
                       {pointerSelectionStart === null ? "Click to set start point" : "Click to set end point"}
                   </div>
               )}
-              <textarea ref={editTextareaRef} onClick={handleTextareaClick} value={editingTextValue} onChange={(e) => setEditingTextValue(e.target.value)} className={`w-full bg-gray-900 text-white p-3 rounded-lg border border-gray-600 focus:border-blue-500 outline-none min-h-[120px] text-lg resize-none ${isPointerSelectionMode ? 'cursor-crosshair' : ''}`} placeholder={editingScriptIndex !== null ? "Edit dialogue line..." : (pendingTextPosition ? "Type new dialogue here..." : "")} />
+              <textarea 
+                  ref={editTextareaRef} 
+                  onClick={handleTextareaClick} 
+                  onSelect={(e) => {
+                      const ta = e.currentTarget;
+                      setHasSelection(ta.selectionStart !== ta.selectionEnd);
+                  }}
+                  onKeyUp={(e) => {
+                      const ta = e.currentTarget;
+                      setHasSelection(ta.selectionStart !== ta.selectionEnd);
+                  }}
+                  value={editingTextValue} 
+                  onChange={(e) => setEditingTextValue(e.target.value)} 
+                  className={`w-full bg-slate-950/50 text-white p-4 rounded-2xl border border-slate-800/80 focus:border-indigo-500 outline-none min-h-[140px] text-base resize-none transition-all placeholder:text-slate-500 ${isPointerSelectionMode ? 'cursor-crosshair' : ''}`} 
+                  placeholder={editingScriptIndex !== null ? "Edit dialogue line..." : (pendingTextPosition ? "Type new dialogue here..." : "")} 
+              />
             </div>
-            <div className="flex gap-2 justify-end">
-                <button onClick={() => { setIsEditingText(false); setPendingTextPosition(null); setEditingScriptIndex(null); }} className="px-4 py-2 text-gray-400 hover:text-white">Cancel</button>
-                <button onClick={saveEditedText} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 font-medium">Save</button>
+            <div className="flex gap-3 justify-end">
+                <button onClick={() => { setIsEditingText(false); setPendingTextPosition(null); setEditingScriptIndex(null); }} className="px-5 py-2.5 text-sm font-semibold text-slate-400 hover:text-white hover:bg-slate-800/50 rounded-xl transition-all active:scale-95">Cancel</button>
+                <button onClick={saveEditedText} className="px-7 py-2.5 bg-indigo-600 text-white text-sm font-bold rounded-xl hover:bg-indigo-500 transition-all shadow-lg shadow-indigo-600/20 active:scale-95">Save</button>
             </div>
           </div>
         </div>

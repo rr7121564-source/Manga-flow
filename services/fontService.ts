@@ -132,6 +132,23 @@ export const PREDEFINED_FONTS = [
   'Touch Over Next',
   'CCSpellcaster',
   'CCBattleCry Regular',
+  'DDT W00 Condensed',
+  'Jeles W01 Condensed Bold',
+  'Azbuka W01 Bold Condensed',
+  'JeffreyPrint JL Condensed V1',
+  'Lettersano',
+  'Jurnal Note',
+  'QTypeWeb-CondBook W03 Regular',
+  "Book Illustrator's Handwriting",
+  'Comic Sans Pro W99 Regular',
+  'CollectEmAllBB',
+  'MangaMaster BB',
+  'Always Angry BB',
+  'Paralucent Condensed W00 Medium',
+  'WebLetterer Pro BB Bold Italic',
+  'HomePlanetBB-Bold',
+  'Restless Soul BB',
+  'Ready for Anything BB Regular',
   // Original Google Fonts
   'Comic Neue',       
   'Bangers',          
@@ -188,7 +205,77 @@ export const loadAllFontsToDocument = async (onProgress?: (percent: number) => v
     return PREDEFINED_FONTS;
 };
 
-// Enable local custom font loading using FileReader and FontFace API
+// Enable local custom font loading using FileReader, FontFace API and IndexedDB for permanent storage
+const DB_NAME = 'FontDatabase';
+const STORE_NAME = 'CustomFonts';
+const DB_VERSION = 1;
+
+function getDB(): Promise<IDBDatabase> {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, DB_VERSION);
+        request.onupgradeneeded = (e) => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+                db.createObjectStore(STORE_NAME, { keyPath: 'name' });
+            }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+}
+
+export const saveFontToDB = async (name: string, data: ArrayBuffer): Promise<void> => {
+    const db = await getDB();
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.put({ name, data });
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+    });
+};
+
+export const deleteFontFromDB = async (name: string): Promise<void> => {
+    const db = await getDB();
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.delete(name);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+    });
+};
+
+export const loadCustomFontsFromDB = async (): Promise<string[]> => {
+    try {
+        const db = await getDB();
+        const records: { name: string, data: ArrayBuffer }[] = await new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, 'readonly');
+            const store = tx.objectStore(STORE_NAME);
+            const req = store.getAll();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = () => reject(req.error);
+        });
+
+        const loadedNames: string[] = [];
+        for (const record of records) {
+            try {
+                const fontFace = new FontFace(record.name, record.data);
+                const loadedFace = await fontFace.load();
+                document.fonts.add(loadedFace);
+                loadedNames.push(record.name);
+                console.log(`Loaded custom font from DB: ${record.name}`);
+            } catch (err) {
+                console.error(`Failed to load custom font from DB: ${record.name}`, err);
+            }
+        }
+        return loadedNames;
+    } catch (err) {
+        console.error("Failed to load custom fonts from IndexedDB", err);
+        return [];
+    }
+};
+
 export const saveFont = async (file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -203,6 +290,8 @@ export const saveFont = async (file: File): Promise<string> => {
                 document.fonts.add(loadedFace);
                 
                 console.log(`Custom font loaded: ${fontName}`);
+                // Save permanently to IndexedDB
+                await saveFontToDB(fontName, buffer);
                 resolve(fontName);
             } catch (err) {
                 console.error("Failed to load custom font", err);
