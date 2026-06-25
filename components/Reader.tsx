@@ -230,6 +230,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   // Tools
   const [isDrawingMode, setIsDrawingMode] = useState(false); 
   const [isMagicWandMode, setIsMagicWandMode] = useState(false);
+  const [activeStyleDropdown, setActiveStyleDropdown] = useState<'bgColor' | 'textColor' | 'shape' | null>(null);
 
   // Page Adjustments states
   const [showAdjustments, setShowAdjustments] = useState(false);
@@ -1755,7 +1756,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const currentSizePreset = currentTextData ? Math.round(currentTextData.fontSize) : Math.round(defaultFontSize); const currentStrokePreset = currentTextData ? (currentTextData.strokeWidth || 0) : defaultStrokeWidth; const currentLineHeightPreset = currentTextData ? (currentTextData.lineHeight || 0) : defaultLineHeight; const currentAlign = currentTextData ? (currentTextData.textAlign || 'center') : 'center'; const currentShape = currentTextData ? (currentTextData.shape || defaultShape) : defaultShape; const currentPadX = currentTextData ? (currentTextData.paddingX || 0) : defaultPaddingX; const currentPadY = currentTextData ? (currentTextData.paddingY || 0) : defaultPaddingY;
   const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultFontSize(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true); }; const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); }; const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); }; const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); }; const handleFontWeightToggle = () => { const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold'; setDefaultFontWeight(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true); }; const handleFontStyleToggle = () => { const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic'; setDefaultFontStyle(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true); }; const handleCaseToggle = () => { if (selectedTextId && selectedPageName && currentTextData) { const txt = currentTextData.text; let nextTxt = txt; if (txt === txt.toUpperCase()) nextTxt = txt.toLowerCase(); else if (txt === txt.toLowerCase()) nextTxt = txt.charAt(0).toUpperCase() + txt.slice(1); else nextTxt = txt.toUpperCase(); handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt }, true); } }; 
   const handleBgColorToggle = () => { const current = currentTextData?.backgroundColor || (!currentTextData && defaultBgColor) || 'white'; let next: BackgroundColor = 'white'; if (current === 'white') next = 'black'; else if (current === 'black') next = 'transparent'; else if (current === 'transparent') next = 'auto'; else next = 'white'; setDefaultBgColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: next }, true); if (next === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } }; 
+  const handleSetBgColor = (color: BackgroundColor) => { setDefaultBgColor(color); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: color }, true); if (color === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } setActiveStyleDropdown(null); };
   const handleTextColorToggle = () => { const current = currentTextData?.textColor || (!currentTextData && defaultTextColor) || 'auto'; let next = 'auto'; if (current === 'auto') next = 'black'; else if (current === 'black') next = 'white'; else if (current === 'white') next = 'red'; else next = 'auto'; setDefaultTextColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textColor: next }, true); }; 
+  const handleSetTextColor = (color: string) => { setDefaultTextColor(color); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textColor: color }, true); setActiveStyleDropdown(null); };
   const handleLineWrapPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { 
       const val = e.target.value; 
       const numVal = val === 'auto' ? 'auto' : parseInt(val); 
@@ -1773,6 +1776,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setDefaultShape(next);
       if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { shape: next }, true); 
   }; 
+  const handleSetShape = (shape: TextShape) => { setDefaultShape(shape); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { shape }, true); setActiveStyleDropdown(null); };
   const handleStyleInteractionStart = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(true); }; 
   const handleStyleInteractionEnd = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(false); addToHistory(placedTexts, drawings); }; const handlePaddingXChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingX(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingX: val }; if (paddingLocked) { setDefaultPaddingY(val); updates.paddingY = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } }; const handlePaddingYChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingY(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingY: val }; if (paddingLocked) { setDefaultPaddingX(val); updates.paddingX = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } };
 
@@ -2325,133 +2329,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {/* Top Toolbar */}
       <div className={`fixed top-4 left-4 right-4 z-[2000] flex justify-between items-start pointer-events-auto transition-opacity duration-200 ${isGlobalDragging ? 'opacity-0 pointer-events-none' : (isUiReduced ? 'opacity-25 hover:opacity-100 transition-opacity' : 'opacity-100')}`}>
           {/* Left: Undo/Redo */}
-          <div className="flex items-center gap-2 px-2 py-1 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-lg">
-              <button onClick={handleUndo} disabled={historyIndex === 0} className={`p-2 rounded-full transition-colors ${historyIndex === 0 ? 'text-gray-500' : 'text-white hover:bg-white/20'}`}>
-                  <Undo2 className="w-5 h-5" />
-              </button>
-              <button onClick={handleRedo} disabled={historyIndex === history.length - 1} className={`p-2 rounded-full transition-colors ${historyIndex === history.length - 1 ? 'text-gray-500' : 'text-white hover:bg-white/20'}`}>
-                  <Redo2 className="w-5 h-5" />
-              </button>
+          <div className="flex items-center gap-2 max-w-[calc(100vw-32px)]">
+              <div className="flex items-center gap-1.5 px-2 py-1 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-lg shrink-0">
+                  <button onClick={handleUndo} disabled={historyIndex === 0} className={`p-2 rounded-full transition-colors ${historyIndex === 0 ? 'text-gray-500' : 'text-white hover:bg-white/20'}`}>
+                      <Undo2 className="w-5 h-5" />
+                  </button>
+                  <button onClick={handleRedo} disabled={historyIndex === history.length - 1} className={`p-2 rounded-full transition-colors ${historyIndex === history.length - 1 ? 'text-gray-500' : 'text-white hover:bg-white/20'}`}>
+                      <Redo2 className="w-5 h-5" />
+                  </button>
+              </div>
           </div>
 
-          {/* Right: Tools Pill */}
-          <div className="flex flex-col items-end gap-2">
-              <div 
-                  className={`flex flex-col items-center border border-white/20 backdrop-blur-md transition-all duration-300 shadow-lg ${
-                      showToolsMenu || isDrawingMode || isMagicWandMode || showAdjustments 
-                          ? 'bg-black/60 rounded-[2rem]' 
-                          : 'bg-black/40 rounded-full hover:bg-black/60'
-                  }`}
-              >
-                  <button 
-                      onClick={() => setShowToolsMenu(!showToolsMenu)} 
-                      className="p-3 text-white transition-colors flex items-center justify-center shrink-0 w-[46px] h-[46px]"
-                      title="Tools Menu"
-                  >
-                      {showToolsMenu ? <X className="w-6 h-6" /> : (selectedTextId ? <Edit2 className="w-5 h-5" /> : <List className="w-6 h-6" />)}
-                  </button>
-                  {showToolsMenu && (
-                      <div className="flex flex-col items-center gap-2 pb-2 px-1 animate-in slide-in-from-top-2 fade-in">
-                          {selectedTextId ? (
-                              <>
-                                  <button onClick={() => { const t = (Object.values(placedTexts).flat() as PlacedDialogue[]).find(x => x.id === selectedTextId); if(t) { setEditingTextValue(normalizeText(t.text)); setIsEditingText(true); setShowToolsMenu(false); } }} className="p-2 text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors" title="Edit Text"><Type className="w-5 h-5"/></button>
-                                  <button onClick={handleDuplicateText} className="p-2 text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors" title="Duplicate Text"><Copy className="w-5 h-5"/></button>
-                                  
-                                  <button onClick={handleBgColorToggle} className="w-9 h-9 flex justify-center items-center text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors relative overflow-hidden group shrink-0" title="Change Background Color">
-                                      <span className="font-bold text-sm relative z-10 font-mono">
-                                          {bgColorDisplay === 'white' ? 'W' : bgColorDisplay === 'black' ? 'B' : bgColorDisplay === 'auto' ? 'A' : 'C'}
-                                      </span>
-                                      <div className="absolute inset-0 z-0 flex items-center justify-center opacity-40 group-hover:opacity-60 transition-opacity">
-                                          {bgColorDisplay === 'white' && <div className="w-full h-full bg-white opacity-20" />}
-                                          {bgColorDisplay === 'black' && <div className="w-full h-full bg-black opacity-40" />}
-                                          {bgColorDisplay === 'transparent' && <div className="w-full h-full bg-transparent" />}
-                                          {bgColorDisplay === 'auto' && <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-500 opacity-30" />}
-                                          {bgColorDisplay !== 'white' && bgColorDisplay !== 'black' && bgColorDisplay !== 'transparent' && bgColorDisplay !== 'auto' && <div className="w-full h-full opacity-50" style={{backgroundColor: bgColorDisplay as string}} />}
-                                      </div>
-                                  </button>
-                                  <button onClick={handleTextColorToggle} className="w-9 h-9 flex justify-center items-center text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors relative overflow-hidden group shrink-0" title="Change Text Color">
-                                      <span className="font-bold text-xs relative z-10 font-mono">
-                                          {textColorDisplay === 'auto' ? 'T-A' : textColorDisplay === 'black' ? 'T-B' : textColorDisplay === 'white' ? 'T-W' : 'T-R'}
-                                      </span>
-                                      <div className="absolute inset-0 z-0 flex items-center justify-center opacity-40 group-hover:opacity-60 transition-opacity">
-                                          {textColorDisplay === 'auto' && <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-500 opacity-30" />}
-                                          {textColorDisplay === 'black' && <div className="w-full h-full bg-black opacity-40" />}
-                                          {textColorDisplay === 'white' && <div className="w-full h-full bg-white opacity-20" />}
-                                          {textColorDisplay === 'red' && <div className="w-full h-full bg-red-600 opacity-40" />}
-                                      </div>
-                                  </button>
-                                  <button onClick={toggleShape} className="p-2 text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-colors flex items-center justify-center relative group shrink-0" title="Toggle Shape">
-                                      {currentShape === 'rectangle' ? <Square className="w-5 h-5 shrink-0" /> : 
-                                       currentShape === 'rounded' ? <div className="w-5 h-3.5 border-[2px] border-current rounded-full" /> : 
-                                       <Circle className="w-5 h-5 shrink-0" />}
-                                  </button>
-                              </>
-                          ) : (
-                              <>
-                                  <button onClick={onBack} title="Home" className="p-2 rounded-full text-white/80 hover:bg-white/20 hover:text-white transition-colors">
-                                      <Home className="w-5 h-5" />
-                                  </button>
-                                  
-                                  <div className="w-6 h-px bg-white/20 mx-auto" />
-
-                                  <button 
-                                      onClick={() => { setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(!isMagicWandMode); setShowAdjustments(false); }} 
-                                      className={`p-2 rounded-full transition-colors ${isMagicWandMode ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
-                                      title="Magic Wand"
-                                  >
-                                      <Sparkles className="w-5 h-5" />
-                                  </button>
-                                  <button 
-                                      onClick={() => { setIsMagicWandMode(false); setIsShapeMode(false); setIsDrawingMode(!isDrawingMode); setShowAdjustments(false); if(!isDrawingMode) setActiveTool('brush'); }} 
-                                      className={`p-2 rounded-full transition-colors ${isDrawingMode ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
-                                      title="Drawing Brush"
-                                  >
-                                      <PenTool className="w-5 h-5" />
-                                  </button>
-                                  <button 
-                                      onClick={() => setRemovePageGap(!removePageGap)} 
-                                      className={`p-2 rounded-full transition-colors ${removePageGap ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
-                                      title="Toggle Page Gap"
-                                  >
-                                      {removePageGap ? <UnfoldVertical className="w-5 h-5" /> : <FoldVertical className="w-5 h-5" />}
-                                  </button>
-                                  <button 
-                                      onPointerDown={(e) => {
-                                          adjustmentLongPressHandled.current = false;
-                                          adjustmentLongPressTimer.current = setTimeout(() => {
-                                              adjustmentLongPressHandled.current = true;
-                                              setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(false); setShowAdjustments(true);
-                                          }, 500);
-                                      }}
-                                      onPointerUp={() => {
-                                          if (adjustmentLongPressTimer.current) {
-                                              clearTimeout(adjustmentLongPressTimer.current);
-                                              adjustmentLongPressTimer.current = null;
-                                          }
-                                          if (!adjustmentLongPressHandled.current) {
-                                              setIsFiltersActive(prev => !prev);
-                                          }
-                                      }}
-                                      onPointerLeave={() => {
-                                          if (adjustmentLongPressTimer.current) {
-                                              clearTimeout(adjustmentLongPressTimer.current);
-                                              adjustmentLongPressTimer.current = null;
-                                          }
-                                      }}
-                                      onClick={(e) => {
-                                          e.preventDefault();
-                                      }}
-                                      className={`p-2 rounded-full transition-colors ${showAdjustments ? 'bg-white/30 text-white' : (isFiltersActive ? 'bg-blue-600 border border-blue-400 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white')}`}
-                                      title="Page Adjustments"
-                                  >
-                                      <SlidersHorizontal className="w-5 h-5" />
-                                  </button>
-                              </>
-                          )}
-                      </div>
-                  )}
-              </div>
-
+          {/* Right: Horizontal Tools & Home (All exposed directly in one line) */}
+          <div className="flex items-center gap-2">
               {overlappingTextData && currentTextData && (
                   <button 
                       onClick={() => handleMergeTexts(currentTextData, overlappingTextData)}
@@ -2462,55 +2352,179 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   </button>
               )}
 
-              {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
-                  <div 
-                      className={`flex flex-col items-center border border-white/20 backdrop-blur-md transition-all duration-300 shadow-lg w-[46px] ${
-                          showSizeMenu ? 'bg-black/60 rounded-[2rem]' : 'bg-black/40 rounded-full hover:bg-black/60'
-                      }`}
-                  >
+              {!selectedTextId && (
+                  <div className="flex items-center gap-1.5 px-2 py-1 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-lg">
                       <button 
-                          onClick={() => setShowSizeMenu(!showSizeMenu)} 
-                          className="p-3 text-white transition-colors flex items-center justify-center shrink-0 w-[46px] h-[46px]"
-                          title="Shape Size Options"
+                          onClick={() => { setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(!isMagicWandMode); setShowAdjustments(false); }} 
+                          className={`p-2 rounded-full transition-all active:scale-95 ${isMagicWandMode ? 'bg-white/30 text-white animate-pulse' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                          title="Magic Wand"
                       >
-                          {showSizeMenu ? <X className="w-6 h-6" /> : <span className="font-bold text-lg leading-none">S</span>}
+                          <Sparkles className="w-5 h-5" />
                       </button>
-                      {showSizeMenu && (
-                          <div className="flex flex-col items-center gap-3 pb-4 px-3 pt-2 animate-in slide-in-from-top-2 fade-in">
-                              <div className="flex flex-col items-center gap-2">
-                                  <span className="text-white font-bold text-[10px] text-center uppercase tracking-widest text-gray-300">H</span>
-                                  <div className="h-24 flex items-center justify-center">
-                                      <input type="range" min="0" max="200" step="1" value={currentPadY} onPointerDown={handleStyleInteractionStart} onPointerUp={handleStyleInteractionEnd} onTouchStart={handleStyleInteractionStart} onTouchEnd={handleStyleInteractionEnd} onChange={handlePaddingYChange} style={{ WebkitAppearance: 'slider-vertical', writingMode: 'bt-lr' as any }} className="w-1.5 h-24 bg-gray-600 rounded-lg cursor-pointer accent-blue-500 touch-none" />
-                                  </div>
-                              </div>
-                              <div className="flex items-center justify-center pt-2 pb-2">
-                                  <button onClick={() => setPaddingLocked(!paddingLocked)} className={`p-1.5 rounded-full transition-colors ${paddingLocked ? 'bg-white/20 text-white' : 'text-gray-400 hover:text-white'}`}>
-                                      {paddingLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-                                  </button>
-                              </div>
-                              <div className="flex flex-col items-center gap-2">
-                                  <span className="text-white font-bold text-[10px] text-center uppercase tracking-widest text-gray-300">W</span>
-                                  <div className="h-24 flex items-center justify-center">
-                                      <input type="range" min="0" max="200" step="1" value={currentPadX} onPointerDown={handleStyleInteractionStart} onPointerUp={handleStyleInteractionEnd} onTouchStart={handleStyleInteractionStart} onTouchEnd={handleStyleInteractionEnd} onChange={handlePaddingXChange} style={{ WebkitAppearance: 'slider-vertical', writingMode: 'bt-lr' as any }} className="w-1.5 h-24 bg-gray-600 rounded-lg cursor-pointer accent-blue-500 touch-none" />
-                                  </div>
-                              </div>
-                          </div>
-                      )}
+                      <button 
+                          onClick={() => { setIsMagicWandMode(false); setIsShapeMode(false); setIsDrawingMode(!isDrawingMode); setShowAdjustments(false); if(!isDrawingMode) setActiveTool('brush'); }} 
+                          className={`p-2 rounded-full transition-all active:scale-95 ${isDrawingMode ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                          title="Drawing Brush"
+                      >
+                          <PenTool className="w-5 h-5" />
+                      </button>
+                      <button 
+                          onClick={() => setRemovePageGap(!removePageGap)} 
+                          className={`p-2 rounded-full transition-all active:scale-95 ${removePageGap ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                          title="Toggle Page Gap"
+                      >
+                          {removePageGap ? <UnfoldVertical className="w-5 h-5" /> : <FoldVertical className="w-5 h-5" />}
+                      </button>
+                      <button 
+                          onPointerDown={(e) => {
+                              adjustmentLongPressHandled.current = false;
+                              adjustmentLongPressTimer.current = setTimeout(() => {
+                                  adjustmentLongPressHandled.current = true;
+                                  setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(false); setShowAdjustments(true);
+                              }, 500);
+                          }}
+                          onPointerUp={() => {
+                              if (adjustmentLongPressTimer.current) {
+                                  clearTimeout(adjustmentLongPressTimer.current);
+                                  adjustmentLongPressTimer.current = null;
+                              }
+                              if (!adjustmentLongPressHandled.current) {
+                                  setIsFiltersActive(prev => !prev);
+                              }
+                          }}
+                          onPointerLeave={() => {
+                              if (adjustmentLongPressTimer.current) {
+                                  clearTimeout(adjustmentLongPressTimer.current);
+                                  adjustmentLongPressTimer.current = null;
+                              }
+                          }}
+                          onClick={(e) => {
+                              e.preventDefault();
+                          }}
+                          className={`p-2 rounded-full transition-all active:scale-95 ${showAdjustments ? 'bg-white/30 text-white' : (isFiltersActive ? 'bg-blue-600 border border-blue-400 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white')}`}
+                          title="Page Adjustments"
+                      >
+                          <SlidersHorizontal className="w-5 h-5" />
+                      </button>
+
+                      <div className="w-px h-5 bg-white/20 mx-1" />
+
+                      <button 
+                          onClick={onBack} 
+                          title="Home" 
+                          className="p-2 rounded-full text-white/80 hover:bg-white/20 hover:text-white transition-all active:scale-95"
+                      >
+                          <Home className="w-5 h-5" />
+                      </button>
                   </div>
               )}
 
+              {/* Text Box Tools (Aligned to the right, matching Magic Wand pill style, with inline/popover choices) */}
               {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
-                  <button 
-                      onClick={(e) => { handleDeleteSelected(); }}
-                      title="Delete selected dialogue"
-                      className="p-3 text-white bg-red-600/80 hover:bg-red-600 border border-white/20 backdrop-blur-md shadow-lg rounded-full flex items-center justify-center w-[46px] h-[46px] transition-all hover:scale-105 active:scale-95 duration-200 animate-in zoom-in-50 duration-200"
-                  >
-                      <Trash2 className="w-5 h-5 text-white" />
-                  </button>
+                  <div className="flex items-center gap-1.5 px-2 py-1 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-lg animate-in fade-in slide-in-from-right-2 duration-200 max-w-full shrink-0">
+                      <button 
+                          onClick={handleDuplicateText} 
+                          className="p-2 text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-all active:scale-95" 
+                          title="Duplicate Text"
+                      >
+                          <Copy className="w-5 h-5"/>
+                      </button>
+                      
+                      <div className="relative">
+                          <button 
+                              onClick={() => setActiveStyleDropdown(activeStyleDropdown === 'bgColor' ? null : 'bgColor')} 
+                              className="w-9 h-9 flex justify-center items-center text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-all active:scale-95 relative overflow-hidden group shrink-0" 
+                              title="Change Background Color"
+                          >
+                              <span className="font-bold text-sm relative z-10 font-mono">
+                                  {bgColorDisplay === 'white' ? 'W' : bgColorDisplay === 'black' ? 'B' : bgColorDisplay === 'auto' ? 'A' : 'C'}
+                              </span>
+                              <div className="absolute inset-0 z-0 flex items-center justify-center opacity-40 group-hover:opacity-60 transition-opacity">
+                                  {bgColorDisplay === 'white' && <div className="w-full h-full bg-white opacity-20" />}
+                                  {bgColorDisplay === 'black' && <div className="w-full h-full bg-black opacity-40" />}
+                                  {bgColorDisplay === 'transparent' && <div className="w-full h-full bg-transparent" />}
+                                  {bgColorDisplay === 'auto' && <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-500 opacity-30" />}
+                                  {bgColorDisplay !== 'white' && bgColorDisplay !== 'black' && bgColorDisplay !== 'transparent' && bgColorDisplay !== 'auto' && <div className="w-full h-full opacity-50" style={{backgroundColor: bgColorDisplay as string}} />}
+                              </div>
+                          </button>
+
+                          {activeStyleDropdown === 'bgColor' && (
+                              <div className="absolute top-full mt-2 left-1/2 -translate-x-1/2 bg-slate-900/95 backdrop-blur-md border border-white/10 p-1.5 rounded-xl shadow-2xl flex items-center gap-1 z-[2600] animate-in fade-in slide-in-from-top-1 duration-150">
+                                  <button onClick={() => handleSetBgColor('white')} className="px-2.5 py-1 text-xs font-bold text-black bg-white rounded-lg hover:bg-neutral-200 active:scale-95 transition-all">W</button>
+                                  <button onClick={() => handleSetBgColor('black')} className="px-2.5 py-1 text-xs font-bold text-white bg-black border border-white/20 rounded-lg hover:bg-neutral-900 active:scale-95 transition-all">B</button>
+                                  <button onClick={() => handleSetBgColor('auto')} className="px-2.5 py-1 text-xs font-bold text-white bg-gradient-to-br from-blue-500 to-purple-500 rounded-lg hover:opacity-90 active:scale-95 transition-all">A</button>
+                                  <button onClick={() => handleSetBgColor('transparent')} className="px-2.5 py-1 text-xs font-bold text-white bg-transparent border border-white/10 rounded-lg hover:bg-white/10 active:scale-95 transition-all">C</button>
+                              </div>
+                          )}
+                      </div>
+
+                      <div className="relative">
+                          <button 
+                              onClick={() => setActiveStyleDropdown(activeStyleDropdown === 'textColor' ? null : 'textColor')} 
+                              className="w-9 h-9 flex justify-center items-center text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-all active:scale-95 relative overflow-hidden group shrink-0" 
+                              title="Change Text Color"
+                          >
+                              <span className="font-bold text-xs relative z-10 font-mono">
+                                  {textColorDisplay === 'auto' ? 'T-A' : textColorDisplay === 'black' ? 'T-B' : textColorDisplay === 'white' ? 'T-W' : 'T-R'}
+                              </span>
+                              <div className="absolute inset-0 z-0 flex items-center justify-center opacity-40 group-hover:opacity-60 transition-opacity">
+                                  {textColorDisplay === 'auto' && <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-500 opacity-30" />}
+                                  {textColorDisplay === 'black' && <div className="w-full h-full bg-black opacity-40" />}
+                                  {textColorDisplay === 'white' && <div className="w-full h-full bg-white opacity-20" />}
+                                  {textColorDisplay === 'red' && <div className="w-full h-full bg-red-600 opacity-40" />}
+                              </div>
+                          </button>
+
+                          {activeStyleDropdown === 'textColor' && (
+                              <div className="absolute top-full mt-2 left-1/2 -translate-x-1/2 bg-slate-900/95 backdrop-blur-md border border-white/10 p-1.5 rounded-xl shadow-2xl flex items-center gap-1 z-[2600] animate-in fade-in slide-in-from-top-1 duration-150">
+                                  <button onClick={() => handleSetTextColor('auto')} className="px-2 py-1 text-[10px] font-bold text-white bg-gradient-to-br from-blue-500 to-purple-500 rounded-lg hover:opacity-90 active:scale-95 transition-all">T-A</button>
+                                  <button onClick={() => handleSetTextColor('black')} className="px-2 py-1 text-[10px] font-bold text-black bg-white rounded-lg hover:bg-neutral-200 active:scale-95 transition-all">T-B</button>
+                                  <button onClick={() => handleSetTextColor('white')} className="px-2 py-1 text-[10px] font-bold text-white bg-black border border-white/20 rounded-lg hover:bg-neutral-900 active:scale-95 transition-all">T-W</button>
+                                  <button onClick={() => handleSetTextColor('red')} className="px-2 py-1 text-[10px] font-bold text-red-500 bg-red-950/40 border border-red-500/30 rounded-lg hover:bg-red-950/60 active:scale-95 transition-all">T-R</button>
+                              </div>
+                          )}
+                      </div>
+
+                      <div className="relative">
+                          <button 
+                              onClick={() => setActiveStyleDropdown(activeStyleDropdown === 'shape' ? null : 'shape')} 
+                              className="p-2 text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-all active:scale-95 flex items-center justify-center relative group shrink-0" 
+                              title="Toggle Shape"
+                          >
+                              {currentShape === 'rectangle' ? <Square className="w-5 h-5 shrink-0" /> : 
+                               currentShape === 'rounded' ? <div className="w-5 h-3.5 border-[2px] border-current rounded-full" /> : 
+                               <Circle className="w-5 h-5 shrink-0" />}
+                          </button>
+
+                          {activeStyleDropdown === 'shape' && (
+                              <div className="absolute top-full mt-2 left-1/2 -translate-x-1/2 bg-slate-900/95 backdrop-blur-md border border-white/10 p-1.5 rounded-xl shadow-2xl flex items-center gap-1.5 z-[2600] animate-in fade-in slide-in-from-top-1 duration-150">
+                                  <button onClick={() => handleSetShape('rectangle')} className="p-1.5 text-white bg-slate-800 rounded-lg hover:bg-slate-700 active:scale-95 transition-all" title="Rectangle">
+                                      <Square className="w-4 h-4" />
+                                  </button>
+                                  <button onClick={() => handleSetShape('ellipse')} className="p-1.5 text-white bg-slate-800 rounded-lg hover:bg-slate-700 active:scale-95 transition-all" title="Ellipse">
+                                      <Circle className="w-4 h-4" />
+                                  </button>
+                                  <button onClick={() => handleSetShape('rounded')} className="p-1.5 text-white bg-slate-800 rounded-lg hover:bg-slate-700 active:scale-95 transition-all" title="Rounded">
+                                      <div className="w-4 h-2.5 border-[1.5px] border-current rounded-full" />
+                                  </button>
+                              </div>
+                          )}
+                      </div>
+
+                      <div className="w-px h-5 bg-white/20 mx-0.5 shrink-0" />
+
+                      <button 
+                          onClick={(e) => { handleDeleteSelected(); }}
+                          className="p-2 text-red-400 hover:text-red-300 hover:bg-red-950/40 rounded-full transition-all active:scale-95 flex items-center justify-center shrink-0" 
+                          title="Delete Selected Dialogue"
+                      >
+                          <Trash2 className="w-5 h-5" />
+                      </button>
+                  </div>
               )}
           </div>
-          <input type="file" ref={fileInputRef} onChange={handleScriptUpload} accept=".txt,.vtt,.srt,.ass" className="hidden" />
       </div>
+      <input type="file" ref={fileInputRef} onChange={handleScriptUpload} accept=".txt,.vtt,.srt,.ass" className="hidden" />
 
       {/* Page Adjustments & Clean-up Panel */}
       {showAdjustments && (
@@ -3521,6 +3535,62 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           </div>
       )}
 
+      {/* Bottom Shape Change/Size Sliders (Always visible when a text box is selected) */}
+      {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[2500] w-[92%] max-w-md bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-2xl shadow-2xl animate-in slide-in-from-bottom-5 duration-300">
+              <div className="flex items-center justify-between gap-4">
+                  {/* Height/Padding Y */}
+                  <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
+                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
+                          H
+                      </span>
+                      <input 
+                          type="range" 
+                          min="0" 
+                          max="200" 
+                          step="1" 
+                          value={currentPadY} 
+                          onPointerDown={handleStyleInteractionStart} 
+                          onPointerUp={handleStyleInteractionEnd} 
+                          onTouchStart={handleStyleInteractionStart} 
+                          onTouchEnd={handleStyleInteractionEnd} 
+                          onChange={handlePaddingYChange} 
+                          className="w-full accent-blue-500 bg-slate-750 rounded-lg cursor-pointer h-1.5 touch-none" 
+                      />
+                  </div>
+
+                  {/* Padding Lock Button */}
+                  <button 
+                      onClick={() => setPaddingLocked(!paddingLocked)} 
+                      className={`p-2.5 rounded-xl transition-colors border shrink-0 ${paddingLocked ? 'bg-indigo-600/25 text-indigo-400 border-indigo-500/30' : 'bg-slate-800 text-gray-400 hover:text-white border-white/5'}`}
+                      title={paddingLocked ? "Unlock Padding Ratio" : "Lock Padding Ratio"}
+                  >
+                      {paddingLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+                  </button>
+
+                  {/* Width/Padding X */}
+                  <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
+                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
+                          W
+                      </span>
+                      <input 
+                          type="range" 
+                          min="0" 
+                          max="200" 
+                          step="1" 
+                          value={currentPadX} 
+                          onPointerDown={handleStyleInteractionStart} 
+                          onPointerUp={handleStyleInteractionEnd} 
+                          onTouchStart={handleStyleInteractionStart} 
+                          onTouchEnd={handleStyleInteractionEnd} 
+                          onChange={handlePaddingXChange} 
+                          className="w-full accent-blue-500 bg-slate-750 rounded-lg cursor-pointer h-1.5 touch-none" 
+                      />
+                  </div>
+              </div>
+          </div>
+      )}
+
       {/* Bottom Script Navigation */}
       {!selectedTextId && !isDrawingMode && (
           isScriptMinimized ? (
@@ -3558,9 +3628,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   <div className={`fixed bottom-0 left-0 right-0 z-[1900] h-[40vh] bg-slate-900/95 backdrop-blur-md border-t border-slate-800 shadow-[0_-12px_40px_rgba(0,0,0,0.5)] rounded-t-[32px] animate-in slide-in-from-bottom-10 overflow-hidden flex flex-col transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
                       <div className="flex justify-center items-center py-4 px-6 bg-slate-950/40 relative shrink-0 border-b border-slate-800/60">
                           <button 
-                              onClick={() => fileInputRef.current?.click()} 
-                              className="text-indigo-400 hover:text-indigo-300 font-bold text-xs uppercase tracking-widest cursor-pointer transition-all active:scale-95 select-none hover:underline"
-                              title="Click to Import/Change Script"
+                              onClick={() => setShowScriptSelector(!showScriptSelector)} 
+                              className="text-indigo-400 hover:text-indigo-300 font-bold text-xs uppercase tracking-widest cursor-pointer transition-all active:scale-95 select-none hover:underline flex items-center gap-1"
+                              title="Click to Choose or Import Script"
                           >
                               {(() => {
                                   if (currentScriptChapterId === chapter.id) {
@@ -3573,7 +3643,35 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   }
                                   return name;
                               })()}
+                              <span className="text-[10px] opacity-70">▼</span>
                           </button>
+
+                          {showScriptSelector && (
+                              <div className="absolute top-full left-0 right-0 bg-slate-950 border-b border-slate-800 shadow-2xl max-h-[25vh] overflow-y-auto z-[2100] flex flex-col p-2 gap-1 divide-y divide-slate-800/40 animate-in fade-in duration-150">
+                                  {chapter.availableScripts && chapter.availableScripts.length > 0 ? (
+                                      <div className="py-1 px-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Available Scripts ({chapter.availableScripts.length})</div>
+                                  ) : null}
+                                  {chapter.availableScripts && chapter.availableScripts.map((s, idx) => {
+                                      const isCurrent = s.name === currentScriptChapterId;
+                                      return (
+                                          <button 
+                                              key={idx}
+                                              onClick={() => handleSelectScript(s.content, s.name)}
+                                              className={`w-full text-left px-4 py-2.5 rounded-xl text-xs flex justify-between items-center transition-all ${isCurrent ? 'bg-indigo-600/20 text-indigo-400 font-semibold' : 'text-slate-300 hover:bg-slate-900'}`}
+                                          >
+                                              <span className="truncate max-w-[80%]">📄 {s.name.endsWith('.txt') ? s.name.substring(0, s.name.lastIndexOf('.')) : s.name}</span>
+                                              <span className="text-[10px] opacity-60 font-mono">{s.content.length} lines</span>
+                                          </button>
+                                      );
+                                  })}
+                                  <button 
+                                      onClick={() => { fileInputRef.current?.click(); setShowScriptSelector(false); }}
+                                      className="w-full text-center py-3 text-indigo-400 hover:text-indigo-300 text-xs font-bold uppercase tracking-widest hover:bg-slate-900 rounded-xl transition-all active:scale-95 flex items-center justify-center gap-1"
+                                  >
+                                      ➕ Upload New Script
+                                  </button>
+                              </div>
+                          )}
                       </div>
 
                   <div className="overflow-y-auto flex-1 p-4 no-scrollbar flex flex-col gap-1.5">

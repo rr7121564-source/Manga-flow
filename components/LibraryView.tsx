@@ -192,10 +192,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                 }
 
                 if (existingIndex !== -1) {
+                    const existingChapter = updatedChapters[existingIndex];
+                    const chosenScript = existingChapter.script || defaultScript;
+                    const chosenScriptName = existingChapter.scriptFileName || (existingChapter.script ? undefined : (matchingScript ? matchingScript.name : undefined));
                     updatedChapters[existingIndex] = {
-                        ...updatedChapters[existingIndex],
+                        ...existingChapter,
                         file: file,
-                        script: updatedChapters[existingIndex].script || defaultScript, // Keep existing script if present
+                        script: chosenScript,
+                        scriptFileName: chosenScriptName,
                         availableScripts: globalScripts
                     };
                 } else {
@@ -206,6 +210,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                         displayName: displayName,
                         chapterNumber: number,
                         script: defaultScript, // Automatically assign matching script
+                        scriptFileName: matchingScript ? matchingScript.name : undefined,
                         availableScripts: globalScripts
                     });
                 }
