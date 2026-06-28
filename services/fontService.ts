@@ -1,6 +1,8 @@
 
 // List of fonts exactly matching the 'family' parameter in the CSS links
 export const PREDEFINED_FONTS = [
+  'ComicHelvetic-Light',
+  'CCMeanwhile Regular',
   'Komika Boo V2',
   'Komika',
   'Blambot Classic BB',

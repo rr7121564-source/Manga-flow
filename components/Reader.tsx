@@ -283,6 +283,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [availableFonts, setAvailableFonts] = useState<string[]>(PREDEFINED_FONTS);
   const [favoriteFonts, setFavoriteFonts] = useState<string[]>([]);
   const [showFontList, setShowFontList] = useState(false);
+  const [fontSearchQuery, setFontSearchQuery] = useState("");
   const [fontToDelete, setFontToDelete] = useState<string | null>(null);
   const [showSaveToast, setShowSaveToast] = useState(false);
   const fontListRef = useRef<HTMLDivElement>(null);
@@ -1043,6 +1044,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const handleToggleFavorite = (e: React.MouseEvent, font: string) => { e.stopPropagation(); const newFavs = toggleFavoriteFont(font); setFavoriteFonts(newFavs); };
+  
+  useEffect(() => {
+    if (!showFontList) {
+      setFontSearchQuery("");
+    }
+  }, [showFontList]);
+
   const getSortedFonts = () => {
     const imported = availableFonts.filter(f => !PREDEFINED_FONTS.includes(f));
     const system = availableFonts.filter(f => PREDEFINED_FONTS.includes(f));
@@ -1062,6 +1070,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     };
     
     return [...sortFontsWithRules(imported), ...sortFontsWithRules(system)];
+  };
+
+  const getFilteredSortedFonts = () => {
+    const sorted = getSortedFonts();
+    if (!fontSearchQuery.trim()) return sorted;
+    const query = fontSearchQuery.toLowerCase().trim();
+    return sorted.filter(f => f.toLowerCase().includes(query));
   };
   const calculateWidthForLines = (text: string, lines: number, fSize: number) => { const factor = 0.65; const estWidth = (text.length * fSize * factor) / lines; return Math.max(10, Math.min(90, estWidth)); };
 
@@ -3384,15 +3399,37 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           </button>
                       </div>
                   </div>
+
+                  {/* Search Bar */}
+                  <div className="px-5 py-3 border-b border-slate-850 bg-slate-950/20">
+                      <div className="relative">
+                          <input
+                              id="font-search-input"
+                              type="text"
+                              value={fontSearchQuery}
+                              onChange={(e) => setFontSearchQuery(e.target.value)}
+                              placeholder="🔍 Search fonts..."
+                              className="w-full bg-slate-950 text-white text-sm px-4 py-2.5 rounded-2xl border border-slate-800/80 focus:outline-none focus:border-indigo-500/50 transition-colors placeholder-gray-500"
+                              autoFocus
+                          />
+                      </div>
+                  </div>
                   
                   <div ref={fontListRef} className="overflow-y-auto p-3 no-scrollbar flex flex-col gap-4">
+                      {/* Search Results feedback */}
+                      {getFilteredSortedFonts().length === 0 && (
+                          <div className="text-center py-8 text-slate-500 text-sm">
+                              No fonts found matching "{fontSearchQuery}"
+                          </div>
+                      )}
+
                       {/* Imported Fonts Section */}
-                      {getSortedFonts().filter(f => !PREDEFINED_FONTS.includes(f)).length > 0 && (
+                      {getFilteredSortedFonts().filter(f => !PREDEFINED_FONTS.includes(f)).length > 0 && (
                           <div className="flex flex-col gap-1.5">
                               <h4 className="text-[11px] text-indigo-400 font-bold uppercase tracking-wider px-3 mb-1">
                                   📥 Imported Fonts
                               </h4>
-                              {getSortedFonts().filter(f => !PREDEFINED_FONTS.includes(f)).map((font, idx) => {
+                              {getFilteredSortedFonts().filter(f => !PREDEFINED_FONTS.includes(f)).map((font, idx) => {
                                   const isSelected = currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font);
                                   return (
                                       <div
@@ -3435,47 +3472,49 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               })}
                           </div>
                       )}
-
+ 
                       {/* System Fonts Section */}
-                      <div className="flex flex-col gap-1.5">
-                          <h4 className="text-[11px] text-emerald-400 font-bold uppercase tracking-wider px-3 mb-1 mt-1">
-                              ⚙️ System Fonts
-                          </h4>
-                          {getSortedFonts().filter(f => PREDEFINED_FONTS.includes(f)).map((font, idx) => {
-                              const isSelected = currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font);
-                              return (
-                                  <div
-                                      key={font}
-                                      data-selected={isSelected ? "true" : "false"}
-                                      className={`w-full flex items-center justify-between p-3 rounded-2xl mb-1 transition-all ${
-                                          isSelected
-                                          ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' 
-                                          : 'text-gray-300 hover:bg-slate-800 bg-slate-850/40 border border-white/5'
-                                      }`}
-                                  >
-                                      {/* Selection Area */}
-                                      <div 
-                                          onClick={() => handleFontSelect(font)}
-                                          className="flex items-center min-w-0 flex-1 py-1 mr-2 cursor-pointer select-none"
+                      {getFilteredSortedFonts().filter(f => PREDEFINED_FONTS.includes(f)).length > 0 && (
+                          <div className="flex flex-col gap-1.5">
+                              <h4 className="text-[11px] text-emerald-400 font-bold uppercase tracking-wider px-3 mb-1 mt-1">
+                                  ⚙️ System Fonts
+                              </h4>
+                              {getFilteredSortedFonts().filter(f => PREDEFINED_FONTS.includes(f)).map((font, idx) => {
+                                  const isSelected = currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font);
+                                  return (
+                                      <div
+                                          key={font}
+                                          data-selected={isSelected ? "true" : "false"}
+                                          className={`w-full flex items-center justify-between p-3 rounded-2xl mb-1 transition-all ${
+                                              isSelected
+                                              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' 
+                                              : 'text-gray-300 hover:bg-slate-800 bg-slate-850/40 border border-white/5'
+                                          }`}
                                       >
-                                          <span className={`text-xs font-mono mr-3 w-6 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-gray-500'}`}>{idx + 1}.</span>
-                                          <span style={{ fontFamily: `'${font}', sans-serif` }} className="text-base truncate leading-tight">{font}</span>
-                                      </div>
-                                      
-                                      {/* Separate Non-overlapping button area */}
-                                      <div className="flex items-center gap-1 flex-shrink-0" onClick={e => e.stopPropagation()}>
-                                          <button 
-                                              onClick={(e) => handleToggleFavorite(e, font)}
-                                              className={`p-2 rounded-xl transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400 hover:bg-yellow-400/10' : 'text-gray-500 hover:text-gray-300 hover:bg-slate-700/50'}`}
+                                          {/* Selection Area */}
+                                          <div 
+                                              onClick={() => handleFontSelect(font)}
+                                              className="flex items-center min-w-0 flex-1 py-1 mr-2 cursor-pointer select-none"
                                           >
-                                              <Star className={`w-4 h-4 ${favoriteFonts.includes(font) ? 'fill-current' : ''}`} />
-                                          </button>
-                                          {isSelected && <Check className="w-4 h-4 ml-1 flex-shrink-0 text-white" />}
+                                              <span className={`text-xs font-mono mr-3 w-6 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-gray-500'}`}>{idx + 1}.</span>
+                                              <span style={{ fontFamily: `'${font}', sans-serif` }} className="text-base truncate leading-tight">{font}</span>
+                                          </div>
+                                          
+                                          {/* Separate Non-overlapping button area */}
+                                          <div className="flex items-center gap-1 flex-shrink-0" onClick={e => e.stopPropagation()}>
+                                              <button 
+                                                  onClick={(e) => handleToggleFavorite(e, font)}
+                                                  className={`p-2 rounded-xl transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400 hover:bg-yellow-400/10' : 'text-gray-500 hover:text-gray-300 hover:bg-slate-700/50'}`}
+                                              >
+                                                  <Star className={`w-4 h-4 ${favoriteFonts.includes(font) ? 'fill-current' : ''}`} />
+                                              </button>
+                                              {isSelected && <Check className="w-4 h-4 ml-1 flex-shrink-0 text-white" />}
+                                          </div>
                                       </div>
-                                  </div>
-                              );
-                          })}
-                      </div>
+                                  );
+                              })}
+                          </div>
+                      )}
                   </div>
               </div>
           </div>
