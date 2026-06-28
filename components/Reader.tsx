@@ -325,6 +325,29 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [isAdjustingStyle, setIsAdjustingStyle] = useState(false);
   const [isCreatingPreset, setIsCreatingPreset] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
+  const [isBottomPresetDropdownOpen, setIsBottomPresetDropdownOpen] = useState(false);
+
+  const presetLongPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const [longPressTriggered, setLongPressTriggered] = useState(false);
+
+  const handlePresetDown = (presetId: string) => {
+      setLongPressTriggered(false);
+      if (presetLongPressTimerRef.current) clearTimeout(presetLongPressTimerRef.current);
+      presetLongPressTimerRef.current = setTimeout(() => {
+          setLongPressTriggered(true);
+          setActivePresetId(presetId);
+          setIsPresetSettingsExpanded(true);
+          setIsPreviewingPresetSettings(false);
+          setIsBottomPresetDropdownOpen(false);
+      }, 600);
+  };
+
+  const handlePresetUp = () => {
+      if (presetLongPressTimerRef.current) {
+          clearTimeout(presetLongPressTimerRef.current);
+          presetLongPressTimerRef.current = null;
+      }
+  };
 
   const closePresetCreation = () => {
       if (document.activeElement instanceof HTMLElement) {
@@ -3634,7 +3657,118 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       {/* Bottom Shape Change/Size Sliders (Always visible when a text box is selected) */}
       {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[2500] w-[92%] max-w-md bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-2xl shadow-2xl animate-in slide-in-from-bottom-5 duration-300">
+          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[2500] w-[92%] max-w-md bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-[24px] shadow-2xl animate-in slide-in-from-bottom-5 duration-300 flex flex-col gap-3">
+              {/* Preset Selector Pill - Placed just above the sliders */}
+              <div className="flex justify-center items-center relative">
+                  <button
+                      onPointerDown={() => {
+                          if (activePresetId) handlePresetDown(activePresetId);
+                      }}
+                      onPointerUp={(e) => {
+                          handlePresetUp();
+                          if (longPressTriggered) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setLongPressTriggered(false);
+                          }
+                      }}
+                      onPointerLeave={handlePresetUp}
+                      onClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          if (longPressTriggered) {
+                              setLongPressTriggered(false);
+                              return;
+                          }
+                          if (presets.length === 0) {
+                              setIsCreatingPreset(true);
+                          } else {
+                              setIsBottomPresetDropdownOpen(!isBottomPresetDropdownOpen);
+                          }
+                      }}
+                      className="bg-indigo-600 hover:bg-indigo-500 border border-indigo-400/30 text-white font-bold text-[11px] px-3.5 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 whitespace-nowrap transition-all active:scale-95"
+                      title="Long press to edit active preset settings"
+                  >
+                      <span>{presets.length === 0 ? 'Create New' : (activePresetId ? presets.find(p => p.id === activePresetId)?.name || 'None' : 'None')}</span>
+                      {presets.length > 0 && (isBottomPresetDropdownOpen ? <ChevronUp className="w-3.5 h-3.5 text-indigo-200" /> : <ChevronDown className="w-3.5 h-3.5 text-indigo-200" />)}
+                  </button>
+
+                  {isBottomPresetDropdownOpen && presets.length > 0 && (
+                      <div 
+                          className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-slate-950/95 backdrop-blur-md border border-slate-800 rounded-2xl shadow-2xl p-2 flex flex-col gap-1 w-60 max-h-56 overflow-y-auto z-[2600] animate-in fade-in slide-in-from-bottom-2 duration-150 no-scrollbar"
+                          onClick={(e) => e.stopPropagation()}
+                      >
+                          <div className="text-[10px] text-slate-500 font-bold px-2.5 py-1.5 uppercase tracking-wider border-b border-slate-900 mb-1 flex items-center justify-between">
+                              <span>Select Preset</span>
+                              <span className="text-[9px] text-slate-600 normal-case font-normal">(Long press to edit)</span>
+                          </div>
+                          {presets.map(preset => {
+                              const isSelected = activePresetId === preset.id;
+                              return (
+                                  <div
+                                      key={preset.id}
+                                      onPointerDown={() => handlePresetDown(preset.id)}
+                                      onPointerUp={(e) => {
+                                          handlePresetUp();
+                                          if (longPressTriggered) {
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                              setLongPressTriggered(false);
+                                          }
+                                      }}
+                                      onPointerLeave={handlePresetUp}
+                                      className="flex items-center gap-1 w-full"
+                                  >
+                                      <button
+                                          onClick={(e) => {
+                                              e.stopPropagation();
+                                              e.preventDefault();
+                                              if (longPressTriggered) {
+                                                   setLongPressTriggered(false);
+                                                   return;
+                                              }
+                                              handleApplyPreset(preset.id);
+                                              setIsBottomPresetDropdownOpen(false);
+                                          }}
+                                          className={`text-left flex-1 px-3 py-2 rounded-xl text-xs font-bold truncate transition-colors flex items-center justify-between ${isSelected ? 'bg-indigo-600 text-white' : 'hover:bg-slate-900 text-slate-300'}`}
+                                      >
+                                          <span className="truncate">{preset.name}</span>
+                                          {isSelected && <span className="text-[10px] ml-1.5 flex-shrink-0">●</span>}
+                                      </button>
+                                      
+                                      {/* Direct Settings gear button */}
+                                      <button
+                                          onClick={(e) => {
+                                              e.stopPropagation();
+                                              e.preventDefault();
+                                              setActivePresetId(preset.id);
+                                              setIsPresetSettingsExpanded(true);
+                                              setIsPreviewingPresetSettings(false);
+                                              setIsBottomPresetDropdownOpen(false);
+                                          }}
+                                          className="p-2 text-xs hover:bg-slate-850 rounded-xl transition-colors flex-shrink-0 active:scale-90"
+                                          title="Edit Preset"
+                                      >
+                                          ⚙️
+                                      </button>
+                                  </div>
+                              );
+                          })}
+                          <button
+                              onClick={(e) => {
+                                  e.stopPropagation();
+                                  e.preventDefault();
+                                  setIsBottomPresetDropdownOpen(false);
+                                  setIsCreatingPreset(true);
+                              }}
+                              className="text-left w-full px-3 py-2 rounded-xl hover:bg-indigo-950/40 text-indigo-400 font-bold text-xs truncate transition-colors mt-1 border border-indigo-500/20 bg-indigo-500/5 flex items-center gap-1"
+                          >
+                              <span>+ New Preset</span>
+                          </button>
+                      </div>
+                  )}
+              </div>
+
               <div className="flex items-center justify-between gap-4">
                   {/* Height/Padding Y */}
                   <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
