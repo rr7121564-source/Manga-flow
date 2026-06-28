@@ -272,7 +272,10 @@ const renderTextOnCanvas = (
     const lhMap = text.lineHeight || 0;
     const lineHeight = finalFontSize * (1.2 + (lhMap * 0.1)); 
 
-    const totalTextHeight = lines.length * lineHeight;
+    // To prevent custom fonts with tall descenders or unique ascender offsets from overflowing
+    // and to match browser's auto height centering, we add a safe vertical buffer.
+    const safetyBuffer = finalFontSize * 0.15;
+    const totalTextHeight = lines.length * lineHeight + safetyBuffer;
     const rectH = totalTextHeight + (totalPadY * 2);
     
     const x = (text.x / 100) * canvasWidth;
@@ -410,9 +413,12 @@ const renderTextOnCanvas = (
     }
 
     // Adjust starting Y for text to be inside padding
-    // rectY is top of box. Add top padding.
-    // If textBaseline is 'top', we draw from the top of the line box.
-    const textStartY = rectY + totalPadY;
+    // We compute the physical vertical span of the text line em-boxes:
+    const totalTextSpan = (lines.length - 1) * lineHeight + finalFontSize;
+    
+    // Distribute any extra space (lineHeight padding / safetyBuffer) symmetrically at top and bottom
+    const offsetToCenter = (totalTextHeight - totalTextSpan) / 2;
+    const textStartY = rectY + totalPadY + offsetToCenter;
 
     lines.forEach((line, i) => {
         // Add vertical centering adjustment for 'middle' logic or just stack them for 'top' logic
