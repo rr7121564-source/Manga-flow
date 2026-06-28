@@ -202,6 +202,19 @@ interface ReaderProps {
 
 const DEFAULT_PRESETS: import('../types').TextPreset[] = [];
 
+const formatTextCase = (text: string, casing: 'uppercase' | 'lowercase' | 'sentence' = 'uppercase'): string => {
+  if (!text) return '';
+  const normalized = normalizeText(text);
+  if (casing === 'uppercase') {
+    return normalized.toUpperCase();
+  } else if (casing === 'lowercase') {
+    return normalized.toLowerCase();
+  } else if (casing === 'sentence') {
+    return normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase();
+  }
+  return normalized;
+};
+
 export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack, onUpdateChapter }) => {
   // Page State
   const [allPages, setAllPages] = useState<string[]>([]);
@@ -302,6 +315,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [defaultShape, setDefaultShape] = useState<TextShape>(initialSettings.shape);
   const [defaultLineWrap, setDefaultLineWrap] = useState<number | 'auto'>(initialSettings.lineWrap); 
   const [defaultTextAlign, setDefaultTextAlign] = useState<TextAlign>(initialSettings.textAlign || 'center');
+  const [defaultTextCase, setDefaultTextCase] = useState<'uppercase' | 'lowercase' | 'sentence'>(initialSettings.textCase || 'uppercase');
   const [presets, setPresets] = useState<import('../types').TextPreset[]>(initialSettings.presets || DEFAULT_PRESETS);
   const [activePresetId, setActivePresetId] = useState<string | null>(
     initialSettings.activePresetId || (initialSettings.presets && initialSettings.presets.length > 0 ? initialSettings.presets[0].id : null)
@@ -328,7 +342,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           lineHeight: defaultLineHeight,
           shape: defaultShape,
           lineWrap: defaultLineWrap,
-          textAlign: defaultTextAlign
+          textAlign: defaultTextAlign,
+          textCase: defaultTextCase
       };
       const updatedPresets = [...presets, newPreset];
       setPresets(updatedPresets);
@@ -363,7 +378,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           lineHeight: currentData ? (currentData.lineHeight || 1.2) : defaultLineHeight,
           shape: currentData ? (currentData.shape || 'rectangle') : defaultShape,
           lineWrap: currentData ? (currentData.lineWrap || 'auto') : defaultLineWrap,
-          textAlign: currentData ? (currentData.textAlign || 'center') : defaultTextAlign
+          textAlign: currentData ? (currentData.textAlign || 'center') : defaultTextAlign,
+          textCase: defaultTextCase
         };
       }
       return p;
@@ -426,10 +442,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setDefaultShape(preset.shape);
       setDefaultLineWrap(preset.lineWrap);
       setDefaultTextAlign(preset.textAlign);
+      
+      const nextCase = preset.textCase || 'uppercase';
+      setDefaultTextCase(nextCase);
 
       // Only update text immediately if NOT in the edit modal
       if (selectedTextId && selectedPageName && !isEditingText) {
-          handleUpdateText(selectedPageName, selectedTextId, {
+          const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+          const updatedFields: any = {
               fontSize: preset.fontSize,
               strokeWidth: preset.strokeWidth,
               backgroundColor: preset.backgroundColor,
@@ -442,7 +462,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               shape: preset.shape,
               lineWrap: preset.lineWrap,
               textAlign: preset.textAlign
-          }, true);
+          };
+          if (currentText) {
+              updatedFields.text = formatTextCase(currentText.text, nextCase);
+          }
+          handleUpdateText(selectedPageName, selectedTextId, updatedFields, true);
       }
   };
 
@@ -631,9 +655,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         paddingX: defaultPaddingX, paddingY: defaultPaddingY, fontStyle: defaultFontStyle,
         fontWeight: defaultFontWeight, fontFamily: defaultFontFamily, lineHeight: defaultLineHeight, 
         shape: defaultShape, lineWrap: defaultLineWrap, textAlign: defaultTextAlign,
-        presets, activePresetId
+        presets, activePresetId, textCase: defaultTextCase
     });
-  }, [defaultFontSize, defaultStrokeWidth, defaultBgColor, defaultPaddingX, defaultPaddingY, defaultFontStyle, defaultFontWeight, defaultFontFamily, defaultLineHeight, defaultShape, defaultLineWrap, defaultTextAlign, presets, activePresetId]);
+  }, [defaultFontSize, defaultStrokeWidth, defaultBgColor, defaultPaddingX, defaultPaddingY, defaultFontStyle, defaultFontWeight, defaultFontFamily, defaultLineHeight, defaultShape, defaultLineWrap, defaultTextAlign, presets, activePresetId, defaultTextCase]);
 
   // Persist History on Unmount
   useEffect(() => {
@@ -1051,7 +1075,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
   }, [showFontList]);
 
-  const getSortedFonts = () => {
+  const sortedFontsList = useMemo(() => {
     const imported = availableFonts.filter(f => !PREDEFINED_FONTS.includes(f));
     const system = availableFonts.filter(f => PREDEFINED_FONTS.includes(f));
     
@@ -1070,14 +1094,24 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     };
     
     return [...sortFontsWithRules(imported), ...sortFontsWithRules(system)];
-  };
+  }, [availableFonts]);
 
-  const getFilteredSortedFonts = () => {
-    const sorted = getSortedFonts();
-    if (!fontSearchQuery.trim()) return sorted;
+  const filteredSortedFontsList = useMemo(() => {
+    if (!fontSearchQuery.trim()) return sortedFontsList;
     const query = fontSearchQuery.toLowerCase().trim();
-    return sorted.filter(f => f.toLowerCase().includes(query));
-  };
+    return sortedFontsList.filter(f => f.toLowerCase().includes(query));
+  }, [sortedFontsList, fontSearchQuery]);
+
+  const filteredImportedFonts = useMemo(() => {
+    return filteredSortedFontsList.filter(f => !PREDEFINED_FONTS.includes(f));
+  }, [filteredSortedFontsList]);
+
+  const filteredSystemFonts = useMemo(() => {
+    return filteredSortedFontsList.filter(f => PREDEFINED_FONTS.includes(f));
+  }, [filteredSortedFontsList]);
+
+  const getSortedFonts = () => sortedFontsList;
+  const getFilteredSortedFonts = () => filteredSortedFontsList;
   const calculateWidthForLines = (text: string, lines: number, fSize: number) => { const factor = 0.65; const estWidth = (text.length * fSize * factor) / lines; return Math.max(10, Math.min(90, estWidth)); };
 
   const handleDeleteText = (id: string, pageName: string) => {
@@ -1143,7 +1177,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   const newId = Math.random().toString(36).substr(2, 9);
                   const newText: PlacedDialogue = {
                       id: newId,
-                      text: normalizeText(textToPaste).toUpperCase(),
+                      text: formatTextCase(textToPaste, defaultTextCase),
                       x: selectedText.x,
                       y: selectedText.y,
                       fontSize: calculatedFontSize,
@@ -1259,7 +1293,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             
             const newText: PlacedDialogue = { 
                 id: Math.random().toString(36).substr(2, 9), 
-                text: normalizeText(textToPaste).toUpperCase(), 
+                text: formatTextCase(textToPaste, defaultTextCase), 
                 x: finalX, 
                 y: finalY, 
                 fontSize: finalFontSize, 
@@ -1292,7 +1326,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       clickTimeoutRef.current = setTimeout(() => {
           const newText: PlacedDialogue = { 
               id: Math.random().toString(36).substr(2, 9), 
-              text: normalizeText(textToPaste).toUpperCase(), 
+              text: formatTextCase(textToPaste, defaultTextCase), 
               x: xPercent, 
               y: yPercent, 
               fontSize: baseSettings.fontSize, 
@@ -1427,7 +1461,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const newState = { 
               ...placedTexts, 
               [selectedPageName]: placedTexts[selectedPageName].map(t => 
-                  t.id === selectedTextId ? { ...t, text: normalizeText(editingTextValue).toUpperCase(), ...currentStyle } : t
+                  t.id === selectedTextId ? { ...t, text: formatTextCase(editingTextValue, defaultTextCase), ...currentStyle } : t
               ) 
           }; 
           setPlacedTexts(newState); 
@@ -1462,7 +1496,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
           const newText: PlacedDialogue = { 
               id: Math.random().toString(36).substr(2, 9), 
-              text: normalizeText(editingTextValue).toUpperCase(), 
+              text: formatTextCase(editingTextValue, defaultTextCase), 
               x: pendingTextPosition.x, 
               y: pendingTextPosition.y, 
               fontSize: baseSettings.fontSize, 
@@ -1569,14 +1603,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       const newDialogue: PlacedDialogue = {
                           ...originalText,
                           id: Math.random().toString(36).substr(2, 9),
-                          text: normalizeText(selectedText).toUpperCase(),
+                          text: formatTextCase(selectedText, defaultTextCase),
                           y: newY,
                           x: originalText.x,
                       };
 
                       const updatedPageTexts = (placedTexts[selectedPageName] || []).map(t => {
                           if (t.id === selectedTextId) {
-                              return { ...t, text: cleanedNewTextVal.toUpperCase() };
+                              return { ...t, text: formatTextCase(cleanedNewTextVal, defaultTextCase) };
                           }
                           return t;
                       });
@@ -1608,7 +1642,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
                   const newDialogue: PlacedDialogue = {
                       id: Math.random().toString(36).substr(2, 9),
-                      text: normalizeText(selectedText).toUpperCase(),
+                      text: formatTextCase(selectedText, defaultTextCase),
                       x: pendingTextPosition.x,
                       y: Math.min(95, pendingTextPosition.y + 12),
                       scale: 1.0,
@@ -1769,7 +1803,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const currentSizePreset = currentTextData ? Math.round(currentTextData.fontSize) : Math.round(defaultFontSize); const currentStrokePreset = currentTextData ? (currentTextData.strokeWidth || 0) : defaultStrokeWidth; const currentLineHeightPreset = currentTextData ? (currentTextData.lineHeight || 0) : defaultLineHeight; const currentAlign = currentTextData ? (currentTextData.textAlign || 'center') : 'center'; const currentShape = currentTextData ? (currentTextData.shape || defaultShape) : defaultShape; const currentPadX = currentTextData ? (currentTextData.paddingX || 0) : defaultPaddingX; const currentPadY = currentTextData ? (currentTextData.paddingY || 0) : defaultPaddingY;
-  const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultFontSize(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true); }; const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); }; const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); }; const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); }; const handleFontWeightToggle = () => { const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold'; setDefaultFontWeight(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true); }; const handleFontStyleToggle = () => { const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic'; setDefaultFontStyle(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true); }; const handleCaseToggle = () => { if (selectedTextId && selectedPageName && currentTextData) { const txt = currentTextData.text; let nextTxt = txt; if (txt === txt.toUpperCase()) nextTxt = txt.toLowerCase(); else if (txt === txt.toLowerCase()) nextTxt = txt.charAt(0).toUpperCase() + txt.slice(1); else nextTxt = txt.toUpperCase(); handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt }, true); } }; 
+  const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultFontSize(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true); }; const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); }; const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); }; const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); }; const handleFontWeightToggle = () => { const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold'; setDefaultFontWeight(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true); }; const handleFontStyleToggle = () => { const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic'; setDefaultFontStyle(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true); }; const handleCaseToggle = () => { let next: 'uppercase' | 'lowercase' | 'sentence' = 'uppercase'; if (defaultTextCase === 'uppercase') next = 'lowercase'; else if (defaultTextCase === 'lowercase') next = 'sentence'; else next = 'uppercase'; setDefaultTextCase(next); if (selectedTextId && selectedPageName && currentTextData) { const nextTxt = formatTextCase(currentTextData.text, next); handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt }, true); } }; 
   const handleBgColorToggle = () => { const current = currentTextData?.backgroundColor || (!currentTextData && defaultBgColor) || 'white'; let next: BackgroundColor = 'white'; if (current === 'white') next = 'black'; else if (current === 'black') next = 'transparent'; else if (current === 'transparent') next = 'auto'; else next = 'white'; setDefaultBgColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: next }, true); if (next === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } }; 
   const handleSetBgColor = (color: BackgroundColor) => { setDefaultBgColor(color); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: color }, true); if (color === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } setActiveStyleDropdown(null); };
   const handleTextColorToggle = () => { const current = currentTextData?.textColor || (!currentTextData && defaultTextColor) || 'auto'; let next = 'auto'; if (current === 'auto') next = 'black'; else if (current === 'black') next = 'white'; else if (current === 'white') next = 'red'; else next = 'auto'; setDefaultTextColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textColor: next }, true); }; 
@@ -2844,7 +2878,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               const newId = Math.random().toString(36).substr(2, 9);
                                               const newText: PlacedDialogue = {
                                                   id: newId,
-                                                  text: normalizeText(textToPaste).toUpperCase(),
+                                                  text: formatTextCase(textToPaste, defaultTextCase),
                                                   x: shape.x,
                                                   y: shape.y,
                                                   fontSize: calculatedFontSize,
@@ -3271,8 +3305,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   <Italic className="w-4 h-4" />
                               </button>
                               <div className="w-px h-4 bg-gray-600"></div>
-                              <button onClick={handleCaseToggle} className="p-2 px-3 bg-transparent text-white hover:bg-gray-700 font-serif font-bold text-sm leading-none">
-                                  Aa
+                              <button onClick={handleCaseToggle} className="p-2 px-3 bg-transparent text-white hover:bg-gray-700 font-serif font-bold text-sm leading-none w-10 text-center">
+                                  {defaultTextCase === 'uppercase' ? 'AA' : defaultTextCase === 'lowercase' ? 'aa' : 'Aa'}
                               </button>
                           </div>
                       </div>
@@ -3381,133 +3415,148 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
 
       {showFontList && (
-          <div className="fixed inset-0 z-[3000] flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in" onClick={() => setShowFontList(false)}>
+          <div className="fixed inset-0 z-[3000] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in" onClick={() => setShowFontList(false)}>
               <div 
-                  className="bg-slate-900 w-full max-w-md rounded-[28px] shadow-2xl border border-slate-700/40 overflow-hidden flex flex-col max-h-[70vh] animate-in zoom-in-95 duration-200"
+                  className="bg-slate-950 w-full max-w-md rounded-[32px] shadow-2xl border border-slate-800/80 overflow-hidden flex flex-col max-h-[75vh] animate-in zoom-in-95 duration-200"
                   onClick={e => e.stopPropagation()}
               >
-                  <div className="p-5 border-b border-slate-800 flex justify-between items-center bg-slate-950/40">
-                      <h3 className="text-white font-bold text-base">Select Font</h3>
-                      <div className="flex items-center gap-3">
-                          <label className="cursor-pointer px-4 py-2 bg-indigo-600 hover:bg-indigo-500 active:scale-95 rounded-full text-white transition-all flex items-center gap-1.5 text-xs font-bold shadow-lg shadow-indigo-600/25">
+                  {/* Header */}
+                  <div className="px-6 py-5 border-b border-slate-900 flex justify-between items-center bg-slate-950">
+                      <div>
+                          <h3 className="text-white font-bold text-lg leading-tight">Select Font</h3>
+                          <p className="text-xs text-slate-500 mt-0.5">Choose typography for dialogue</p>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                          <label className="cursor-pointer px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 rounded-full text-white transition-all flex items-center gap-1.5 text-xs font-bold shadow-lg shadow-indigo-600/15">
                               <Upload className="w-3.5 h-3.5" />
                               Upload
                               <input type="file" accept=".ttf,.otf,.woff,.woff2" className="hidden" onChange={handleCustomFontUpload} />
                           </label>
-                          <button onClick={() => setShowFontList(false)} className="p-2 text-gray-400 hover:text-white hover:bg-slate-800 rounded-full transition-all">
+                          <button onClick={() => setShowFontList(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-900 rounded-full transition-all">
                               <X className="w-5 h-5" />
                           </button>
                       </div>
                   </div>
-
+ 
                   {/* Search Bar */}
-                  <div className="px-5 py-3 border-b border-slate-850 bg-slate-950/20">
-                      <div className="relative">
+                  <div className="px-6 py-3.5 border-b border-slate-900 bg-slate-950">
+                      <div className="relative flex items-center">
+                          <span className="absolute left-4 text-slate-500 text-sm select-none">🔍</span>
                           <input
                               id="font-search-input"
                               type="text"
                               value={fontSearchQuery}
                               onChange={(e) => setFontSearchQuery(e.target.value)}
-                              placeholder="🔍 Search fonts..."
-                              className="w-full bg-slate-950 text-white text-sm px-4 py-2.5 rounded-2xl border border-slate-800/80 focus:outline-none focus:border-indigo-500/50 transition-colors placeholder-gray-500"
+                              placeholder="Search fonts..."
+                              className="w-full bg-slate-900/60 text-white text-sm pl-10 pr-10 py-3 rounded-2xl border border-slate-800 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all placeholder-slate-500"
                           />
+                          {fontSearchQuery && (
+                              <button 
+                                  onClick={() => setFontSearchQuery("")} 
+                                  className="absolute right-3.5 p-1 text-slate-400 hover:text-white bg-slate-800/40 hover:bg-slate-800 rounded-full transition-colors text-[10px]"
+                              >
+                                  ✕
+                              </button>
+                          )}
                       </div>
                   </div>
                   
-                  <div ref={fontListRef} className="overflow-y-auto p-3 no-scrollbar flex flex-col gap-4">
+                  {/* Font List Scrollable Body */}
+                  <div ref={fontListRef} className="overflow-y-auto p-4 flex flex-col gap-5 bg-slate-950/40 scrollbar-thin scrollbar-thumb-slate-800 scrollbar-track-transparent">
                       {/* Search Results feedback */}
-                      {getFilteredSortedFonts().length === 0 && (
-                          <div className="text-center py-8 text-slate-500 text-sm">
-                              No fonts found matching "{fontSearchQuery}"
+                      {filteredSortedFontsList.length === 0 && (
+                          <div className="text-center py-12 text-slate-500 text-sm flex flex-col items-center gap-2">
+                              <span className="text-2xl">⚠️</span>
+                              <span>No fonts found matching "{fontSearchQuery}"</span>
                           </div>
                       )}
-
+ 
                       {/* Imported Fonts Section */}
-                      {getFilteredSortedFonts().filter(f => !PREDEFINED_FONTS.includes(f)).length > 0 && (
-                          <div className="flex flex-col gap-1.5">
-                              <h4 className="text-[11px] text-indigo-400 font-bold uppercase tracking-wider px-3 mb-1">
-                                  📥 Imported Fonts
+                      {filteredImportedFonts.length > 0 && (
+                          <div className="flex flex-col gap-2">
+                              <h4 className="text-[10px] text-indigo-400 font-bold uppercase tracking-widest px-2 mb-1 flex items-center gap-1.5">
+                                  <span>📥</span> Imported Fonts
                               </h4>
-                              {getFilteredSortedFonts().filter(f => !PREDEFINED_FONTS.includes(f)).map((font, idx) => {
+                              {filteredImportedFonts.map((font, idx) => {
                                   const isSelected = currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font);
                                   return (
                                       <div
                                           key={font}
                                           data-selected={isSelected ? "true" : "false"}
-                                          className={`w-full flex items-center justify-between p-3 rounded-2xl mb-1 transition-all ${
+                                          className={`w-full flex items-center justify-between p-3.5 min-h-[48px] rounded-2xl transition-all border ${
                                               isSelected
-                                              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' 
-                                              : 'text-gray-300 hover:bg-slate-800 bg-slate-850/40 border border-white/5'
+                                              ? 'bg-indigo-600 text-white border-indigo-500 shadow-xl shadow-indigo-600/10' 
+                                              : 'text-slate-300 hover:bg-slate-900/80 bg-slate-900/20 border-slate-900/60 hover:border-slate-800'
                                           }`}
                                       >
                                           {/* Selection Area */}
                                           <div 
                                               onClick={() => handleFontSelect(font)}
-                                              className="flex items-center min-w-0 flex-1 py-1 mr-2 cursor-pointer select-none"
+                                              className="flex items-center min-w-0 flex-1 cursor-pointer select-none py-1 mr-2"
                                           >
-                                              <span className={`text-xs font-mono mr-3 w-6 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-gray-500'}`}>{idx + 1}.</span>
-                                              <span style={{ fontFamily: `'${font}', sans-serif` }} className="text-base truncate leading-tight">{font}</span>
+                                              <span className={`text-[10px] font-mono mr-3 w-5 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-slate-600'}`}>{idx + 1}.</span>
+                                              <span style={{ fontFamily: `'${font}', sans-serif` }} className="text-base truncate leading-none">{font}</span>
                                           </div>
                                           
-                                          {/* Separate Non-overlapping button area */}
+                                          {/* Action Buttons */}
                                           <div className="flex items-center gap-1 flex-shrink-0" onClick={e => e.stopPropagation()}>
                                               <button 
                                                   onClick={() => setFontToDelete(font)}
-                                                  className="p-2 rounded-xl text-red-400 hover:text-red-350 hover:bg-red-500/10 transition-colors"
+                                                  className={`p-2 rounded-xl transition-colors ${isSelected ? 'text-red-200 hover:bg-white/10' : 'text-red-400/80 hover:text-red-400 hover:bg-red-500/10'}`}
                                                   title="Delete Font"
                                               >
                                                   🗑️
                                               </button>
                                               <button 
                                                   onClick={(e) => handleToggleFavorite(e, font)}
-                                                  className={`p-2 rounded-xl transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400 hover:bg-yellow-400/10' : 'text-gray-500 hover:text-gray-300 hover:bg-slate-700/50'}`}
+                                                  className={`p-2 rounded-xl transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400 hover:bg-yellow-400/10' : (isSelected ? 'text-white/40 hover:text-white hover:bg-white/10' : 'text-slate-500 hover:text-slate-300 hover:bg-slate-800')}`}
                                               >
                                                   <Star className={`w-4 h-4 ${favoriteFonts.includes(font) ? 'fill-current' : ''}`} />
                                               </button>
-                                              {isSelected && <Check className="w-4 h-4 ml-1 flex-shrink-0 text-white" />}
+                                              {isSelected && <Check className="w-4.5 h-4.5 ml-1.5 flex-shrink-0 text-white animate-in zoom-in" />}
                                           </div>
                                       </div>
                                   );
                               })}
                           </div>
                       )}
- 
+  
                       {/* System Fonts Section */}
-                      {getFilteredSortedFonts().filter(f => PREDEFINED_FONTS.includes(f)).length > 0 && (
-                          <div className="flex flex-col gap-1.5">
-                              <h4 className="text-[11px] text-emerald-400 font-bold uppercase tracking-wider px-3 mb-1 mt-1">
-                                  ⚙️ System Fonts
+                      {filteredSystemFonts.length > 0 && (
+                          <div className="flex flex-col gap-2">
+                              <h4 className="text-[10px] text-emerald-400 font-bold uppercase tracking-widest px-2 mb-1 flex items-center gap-1.5">
+                                  <span>⚙️</span> System Fonts
                               </h4>
-                              {getFilteredSortedFonts().filter(f => PREDEFINED_FONTS.includes(f)).map((font, idx) => {
+                              {filteredSystemFonts.map((font, idx) => {
                                   const isSelected = currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font);
                                   return (
                                       <div
                                           key={font}
                                           data-selected={isSelected ? "true" : "false"}
-                                          className={`w-full flex items-center justify-between p-3 rounded-2xl mb-1 transition-all ${
+                                          className={`w-full flex items-center justify-between p-3.5 min-h-[48px] rounded-2xl transition-all border ${
                                               isSelected
-                                              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' 
-                                              : 'text-gray-300 hover:bg-slate-800 bg-slate-850/40 border border-white/5'
+                                              ? 'bg-indigo-600 text-white border-indigo-500 shadow-xl shadow-indigo-600/10' 
+                                              : 'text-slate-300 hover:bg-slate-900/80 bg-slate-900/20 border-slate-900/60 hover:border-slate-800'
                                           }`}
                                       >
                                           {/* Selection Area */}
                                           <div 
                                               onClick={() => handleFontSelect(font)}
-                                              className="flex items-center min-w-0 flex-1 py-1 mr-2 cursor-pointer select-none"
+                                              className="flex items-center min-w-0 flex-1 cursor-pointer select-none py-1 mr-2"
                                           >
-                                              <span className={`text-xs font-mono mr-3 w-6 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-gray-500'}`}>{idx + 1}.</span>
-                                              <span style={{ fontFamily: `'${font}', sans-serif` }} className="text-base truncate leading-tight">{font}</span>
+                                              <span className={`text-[10px] font-mono mr-3 w-5 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-slate-600'}`}>{idx + 1}.</span>
+                                              <span style={{ fontFamily: `'${font}', sans-serif` }} className="text-base truncate leading-none">{font}</span>
                                           </div>
                                           
-                                          {/* Separate Non-overlapping button area */}
+                                          {/* Action Buttons */}
                                           <div className="flex items-center gap-1 flex-shrink-0" onClick={e => e.stopPropagation()}>
                                               <button 
                                                   onClick={(e) => handleToggleFavorite(e, font)}
-                                                  className={`p-2 rounded-xl transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400 hover:bg-yellow-400/10' : 'text-gray-500 hover:text-gray-300 hover:bg-slate-700/50'}`}
+                                                  className={`p-2 rounded-xl transition-colors ${favoriteFonts.includes(font) ? 'text-yellow-400 hover:bg-yellow-400/10' : (isSelected ? 'text-white/40 hover:text-white hover:bg-white/10' : 'text-slate-500 hover:text-slate-300 hover:bg-slate-800')}`}
                                               >
                                                   <Star className={`w-4 h-4 ${favoriteFonts.includes(font) ? 'fill-current' : ''}`} />
                                               </button>
-                                              {isSelected && <Check className="w-4 h-4 ml-1 flex-shrink-0 text-white" />}
+                                              {isSelected && <Check className="w-4.5 h-4.5 ml-1.5 flex-shrink-0 text-white animate-in zoom-in" />}
                                           </div>
                                       </div>
                                   );

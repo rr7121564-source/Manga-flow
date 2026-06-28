@@ -42,6 +42,7 @@ export interface GlobalSettings {
   textAlign: TextAlign;
   presets: import('../types').TextPreset[];
   activePresetId: string | null;
+  textCase?: 'uppercase' | 'lowercase' | 'sentence';
 }
 
 export interface ChapterProgress {
@@ -64,7 +65,8 @@ export const defaultSettings: GlobalSettings = {
   lineWrap: 'auto',
   textAlign: 'center',
   presets: [],
-  activePresetId: null
+  activePresetId: null,
+  textCase: 'uppercase'
 };
 
 const safeGetItem = (key: string): string | null => {

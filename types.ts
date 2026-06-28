@@ -64,6 +64,7 @@ export interface TextPreset {
   shape: TextShape;
   lineWrap: number | 'auto';
   textAlign: TextAlign;
+  textCase?: 'uppercase' | 'lowercase' | 'sentence';
 }
 
 export interface PlacedDialogue {
