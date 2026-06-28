@@ -326,6 +326,17 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [isCreatingPreset, setIsCreatingPreset] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
 
+  const closePresetCreation = () => {
+      if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+      }
+      setTimeout(() => {
+          window.scrollTo(window.scrollX, window.scrollY);
+      }, 80);
+      setIsCreatingPreset(false);
+      setNewPresetName('');
+  };
+
   const handleCreatePreset = () => {
       if (!newPresetName.trim()) return;
       const newPreset: import('../types').TextPreset = {
@@ -349,6 +360,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setPresets(updatedPresets);
       setActivePresetId(newPreset.id);
       saveGlobalSettings({ presets: updatedPresets, activePresetId: newPreset.id });
+      if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+      }
+      setTimeout(() => {
+          window.scrollTo(window.scrollX, window.scrollY);
+      }, 80);
       setNewPresetName('');
       setIsCreatingPreset(false);
       setIsPresetSettingsExpanded(true);
@@ -3382,7 +3399,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {/* Create New Preset Modal */}
       {isCreatingPreset && (
           <div className="fixed inset-0 z-[3000] flex items-center justify-center p-4">
-              <div className="fixed inset-0 bg-black/50 backdrop-blur-sm" onClick={() => setIsCreatingPreset(false)}></div>
+              <div className="fixed inset-0 bg-black/50 backdrop-blur-sm" onClick={closePresetCreation}></div>
               <div className="bg-black/90 backdrop-blur-md border border-gray-600 rounded-3xl p-6 shadow-2xl relative w-[90%] max-w-sm animate-in zoom-in">
                   <h3 className="text-white font-bold mb-4 text-center">New Preset</h3>
                   <div className="flex flex-col gap-4 w-full text-center">
@@ -3396,13 +3413,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           onKeyDown={(e) => {
                               if (e.key === 'Enter') handleCreatePreset();
                               else if (e.key === 'Escape') {
-                                  setIsCreatingPreset(false);
-                                  setNewPresetName('');
+                                  closePresetCreation();
                               }
                           }}
                       />
                       <div className="flex gap-2 justify-center">
-                          <button onClick={() => {setIsCreatingPreset(false); setNewPresetName('');}} className="w-24 bg-gray-700 hover:bg-gray-600 text-white rounded-full py-2 font-bold transition-colors">
+                          <button onClick={closePresetCreation} className="w-24 bg-gray-700 hover:bg-gray-600 text-white rounded-full py-2 font-bold transition-colors">
                               Cancel
                           </button>
                           <button onClick={handleCreatePreset} className="w-24 bg-blue-600 hover:bg-blue-500 text-white rounded-full py-2 font-bold transition-colors">

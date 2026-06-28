@@ -589,6 +589,9 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                     <button 
                         onPointerDown={(e) => {
                             e.stopPropagation();
+                        }}
+                        onClick={(e) => {
+                            e.stopPropagation();
                             e.preventDefault();
                             if (presets.length === 0 && onNewPreset) {
                                 onNewPreset();
@@ -596,7 +599,6 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                                 setIsPresetMenuOpen(!isPresetMenuOpen);
                             }
                         }}
-                        onClick={(e) => e.stopPropagation()}
                         className="bg-black/80 backdrop-blur-md border border-gray-600 text-white font-bold text-[10px] px-3 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 whitespace-nowrap hover:bg-gray-800 transition-colors"
                     >
                         <span>{presets.length === 0 ? 'Create Preset' : (activePresetId ? presets.find(p => p.id === activePresetId)?.name || 'Preset' : 'Preset')}</span>
@@ -621,8 +623,8 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                             ))}
                             {onNewPreset && (
                                 <button
-                                    onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); setTimeout(() => setIsPresetMenuOpen(false), 50); onNewPreset(); }}
-                                    onClick={(e) => e.stopPropagation()}
+                                    onPointerDown={(e) => { e.stopPropagation(); }}
+                                    onClick={(e) => { e.stopPropagation(); e.preventDefault(); setIsPresetMenuOpen(false); onNewPreset(); }}
                                     className="text-left w-full px-3 py-2 rounded-lg hover:bg-white/10 text-blue-400 font-bold text-xs truncate transition-colors touch-none mt-1 border border-blue-500/30 bg-blue-500/10"
                                 >
                                     + New Preset
