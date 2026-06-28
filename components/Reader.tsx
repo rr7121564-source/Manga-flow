@@ -3410,7 +3410,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               onChange={(e) => setFontSearchQuery(e.target.value)}
                               placeholder="🔍 Search fonts..."
                               className="w-full bg-slate-950 text-white text-sm px-4 py-2.5 rounded-2xl border border-slate-800/80 focus:outline-none focus:border-indigo-500/50 transition-colors placeholder-gray-500"
-                              autoFocus
                           />
                       </div>
                   </div>
