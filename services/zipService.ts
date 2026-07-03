@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import { PlacedDialogue, PenStroke, ScriptLine, ScriptFile } from '../types';
-import { parseScript } from '../utils';
+import { parseScript, convertHomoglyphs } from '../utils';
 
 export const getZipFileNames = async (file: File): Promise<string[]> => {
   try {
@@ -581,7 +581,8 @@ export const extractMainZip = async (mainZipFile: File): Promise<{
       } else if (filename.toLowerCase().endsWith('.json')) {
         const text = await fileEntry.async('text');
         try {
-          const content = JSON.parse(text);
+          const cleanText = convertHomoglyphs(text);
+          const content = JSON.parse(cleanText);
           // Use full filename to avoid collisions if multiple JSONs have same basename in different folders
           dialogueFiles.push({ content, name: filename, type: 'json' });
         } catch (e) {
@@ -592,6 +593,78 @@ export const extractMainZip = async (mainZipFile: File): Promise<{
         const content = parseScript(text);
         // Use full filename to avoid collisions if multiple scripts have same basename in different folders
         dialogueFiles.push({ content, name: filename, type: 'txt' });
+      }
+    }
+
+    if (chapterZips.length === 0) {
+      const validExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.tiff'];
+      const nonSystemFiles = Object.keys(zip.files).filter(filename => {
+        const fileEntry = zip.files[filename];
+        if (fileEntry.dir) return false;
+        if (filename.includes('__MACOSX')) return false;
+        const parts = filename.split('/');
+        return !parts.some(part => part.startsWith('.'));
+      });
+
+      let commonPrefix = '';
+      const segmentsList = nonSystemFiles.map(f => f.split('/'));
+      if (segmentsList.length > 0) {
+        let commonSegments: string[] = [];
+        let firstFileSegments = segmentsList[0];
+        for (let i = 0; i < firstFileSegments.length - 1; i++) {
+          const seg = firstFileSegments[i];
+          const allMatch = segmentsList.every(segs => segs[i] === seg);
+          if (allMatch) {
+            commonSegments.push(seg);
+          } else {
+            break;
+          }
+        }
+        if (commonSegments.length > 0) {
+          commonPrefix = commonSegments.join('/') + '/';
+        }
+      }
+
+      const groups: Record<string, string[]> = {};
+      nonSystemFiles.forEach(filename => {
+        const stripped = commonPrefix ? filename.slice(commonPrefix.length) : filename;
+        const parts = stripped.split('/');
+        if (parts.length > 1) {
+          const folderName = parts[0];
+          if (!groups[folderName]) {
+            groups[folderName] = [];
+          }
+          groups[folderName].push(filename);
+        }
+      });
+
+      const folderNamesWithImages = Object.keys(groups).filter(folderName => {
+        const filenames = groups[folderName];
+        return filenames.some(filename => {
+          const lowerName = filename.toLowerCase();
+          return validExtensions.some(ext => lowerName.endsWith(ext));
+        });
+      });
+
+      if (folderNamesWithImages.length > 0) {
+        for (const folderName of folderNamesWithImages) {
+          const filenames = groups[folderName];
+          const subZip = new JSZip();
+          
+          for (const filename of filenames) {
+            const fileEntry = zip.file(filename);
+            if (fileEntry) {
+              const content = await fileEntry.async('arraybuffer');
+              const stripped = commonPrefix ? filename.slice(commonPrefix.length) : filename;
+              const relativePath = stripped.slice(folderName.length + 1);
+              subZip.file(relativePath, content);
+            }
+          }
+          
+          const blob = await subZip.generateAsync({ type: 'blob' });
+          const file = new File([blob], `${folderName}.zip`, { type: 'application/zip' });
+          chapterZips.push({ file, name: `${folderName}.zip` });
+        }
       }
     }
 

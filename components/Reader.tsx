@@ -3,7 +3,7 @@ import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
-import { parseScript, sortPageNames, parseChapterName, normalizeText, convertToHinglish } from '../utils';
+import { parseScript, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs } from '../utils';
 import { DraggableText } from './DraggableText';
 import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
@@ -4042,7 +4042,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       setHasSelection(ta.selectionStart !== ta.selectionEnd);
                   }}
                   value={editingTextValue} 
-                  onChange={(e) => setEditingTextValue(e.target.value)} 
+                  onChange={(e) => setEditingTextValue(convertHomoglyphs(e.target.value))} 
                   className={`w-full bg-slate-950/50 text-white p-4 rounded-2xl border border-slate-800/80 focus:border-indigo-500 outline-none min-h-[140px] text-base resize-none transition-all placeholder:text-slate-500 ${isPointerSelectionMode ? 'cursor-crosshair' : ''}`} 
                   placeholder={editingScriptIndex !== null ? "Edit dialogue line..." : (pendingTextPosition ? "Type new dialogue here..." : "")} 
               />

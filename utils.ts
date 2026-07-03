@@ -46,7 +46,8 @@ export const sortPageNames = (filenames: string[]): string[] => {
 
 export const normalizeText = (text: string): string => {
   if (!text) return '';
-  let normalized = text
+  const cleanText = convertHomoglyphs(text);
+  let normalized = cleanText
     .normalize('NFC')
     .replace(/[\u200B-\u200D\uFEFF\u200E\u200F\u00AD]/g, '')
     .replace(/\./g, ' ')
@@ -202,14 +203,291 @@ function translateWord(word: string): string {
 
 export const convertToHinglish = (text: string): string => {
   if (!text) return '';
+  const cleanText = convertHomoglyphs(text);
   // Use replace to preserve original spacing (spaces, tabs, newlines)
-  return text.replace(/\S+/g, (word) => translateWord(word));
+  return cleanText.replace(/\S+/g, (word) => translateWord(word));
+};
+
+export const convertHomoglyphs = (text: string): string => {
+  if (!text) return '';
+
+  // Standard Cyrillic & Greek homoglyphs map to Latin
+  const HOMOGLYPH_MAP: Record<string, string> = {
+    // Cyrillic Capital Letters
+    '\u0410': 'A', // А
+    '\u0412': 'B', // В
+    '\u0415': 'E', // Е
+    '\u041c': 'M', // М
+    '\u041d': 'H', // Н
+    '\u041e': 'O', // О
+    '\u0420': 'P', // Р
+    '\u0421': 'C', // С
+    '\u0422': 'T', // Т
+    '\u0423': 'Y', // У
+    '\u0425': 'X', // Х
+    '\u0401': 'E', // Ё
+    '\u0404': 'E', // Є
+    '\u0405': 'S', // Ѕ
+    '\u0406': 'I', // І
+    '\u0407': 'I', // Ї
+    '\u0408': 'J', // Ј
+    '\u041a': 'K', // К
+    '\u04ae': 'Y', // Ү
+    '\u04e8': 'O', // Ө
+    '\u0417': '3', // З
+
+    // Cyrillic Small Letters
+    '\u0430': 'a', // а
+    '\u0435': 'e', // е
+    '\u043e': 'o', // о
+    '\u0440': 'p', // р
+    '\u0441': 'c', // с
+    '\u0443': 'y', // у
+    '\u0445': 'x', // х
+    '\u0451': 'e', // ё
+    '\u0454': 'e', // є
+    '\u0455': 's', // ѕ
+    '\u0456': 'i', // і
+    '\u0457': 'i', // ї
+    '\u0458': 'j', // ј
+    '\u043a': 'k', // к
+    '\u043c': 'm', // м
+    '\u043d': 'n', // н (in lower case, represents sound /n/, looks like small n or small h, standard is n)
+    '\u0442': 't', // т
+    '\u0432': 'b', // в
+    '\u04bb': 'h', // һ
+    '\u04af': 'y', // ү
+    '\u04e9': 'o', // ө
+
+    // Greek Capital Letters
+    '\u0391': 'A', // Α
+    '\u0392': 'B', // Β
+    '\u0395': 'E', // Ε
+    '\u0397': 'H', // Η
+    '\u0399': 'I', // Ι
+    '\u039a': 'K', // Κ
+    '\u039c': 'M', // Μ
+    '\u039d': 'N', // Ν
+    '\u039f': 'O', // Ο
+    '\u03a1': 'P', // Ρ
+    '\u03a4': 'T', // Τ
+    '\u03a5': 'Y', // Υ
+    '\u03a7': 'X', // Χ
+
+    // Greek Small Letters
+    '\u03b1': 'a', // α
+    '\u03b2': 'b', // β
+    '\u03b5': 'e', // ε
+    '\u03b7': 'n', // η
+    '\u03b9': 'i', // ι
+    '\u03ba': 'k', // κ
+    '\u03bf': 'o', // ο
+    '\u03c1': 'p', // ρ
+    '\u03c4': 't', // τ
+    '\u03c5': 'y', // υ
+    '\u03c7': 'x', // χ
+  };
+
+  // Use standard compatibility decomposition (NFKC) which handles thousands of homoglyphs automatically
+  const normalized = text.normalize('NFKC');
+
+  let result = '';
+  for (const char of normalized) {
+    if (HOMOGLYPH_MAP[char]) {
+      result += HOMOGLYPH_MAP[char];
+      continue;
+    }
+
+    const cp = char.codePointAt(0);
+    if (cp === undefined) {
+      result += char;
+      continue;
+    }
+
+    // 1. Fullwidth Latin characters (U+FF01 to U+FF5E) -> ASCII (U+0021 to U+007E)
+    if (cp >= 0xFF01 && cp <= 0xFF5E) {
+      result += String.fromCharCode(cp - 0xFEE0);
+      continue;
+    }
+
+    // 2. Mathematical Alphanumeric Symbols range (U+1D400 to U+1D7FF)
+    if (cp >= 0x1D400 && cp <= 0x1D7FF) {
+      // Bold A-Z
+      if (cp >= 0x1D400 && cp <= 0x1D419) {
+        result += String.fromCharCode(65 + (cp - 0x1D400));
+        continue;
+      }
+      // Bold a-z
+      if (cp >= 0x1D41A && cp <= 0x1D433) {
+        result += String.fromCharCode(97 + (cp - 0x1D41A));
+        continue;
+      }
+      // Italic A-Z
+      if (cp >= 0x1D434 && cp <= 0x1D44D) {
+        result += String.fromCharCode(65 + (cp - 0x1D434));
+        continue;
+      }
+      // Italic a-z
+      if (cp >= 0x1D44E && cp <= 0x1D607 && cp <= 0x1D467) {
+        result += String.fromCharCode(97 + (cp - 0x1D44E));
+        continue;
+      }
+      // Bold Italic A-Z
+      if (cp >= 0x1D468 && cp <= 0x1D481) {
+        result += String.fromCharCode(65 + (cp - 0x1D468));
+        continue;
+      }
+      // Bold Italic a-z
+      if (cp >= 0x1D482 && cp <= 0x1D49B) {
+        result += String.fromCharCode(97 + (cp - 0x1D482));
+        continue;
+      }
+      // Script A-Z
+      if (cp >= 0x1D49C && cp <= 0x1D4B5) {
+        result += String.fromCharCode(65 + (cp - 0x1D49C));
+        continue;
+      }
+      // Script a-z
+      if (cp >= 0x1D4B6 && cp <= 0x1D4CF) {
+        result += String.fromCharCode(97 + (cp - 0x1D4B6));
+        continue;
+      }
+      // Bold Script A-Z
+      if (cp >= 0x1D4D0 && cp <= 0x1D4E9) {
+        result += String.fromCharCode(65 + (cp - 0x1D4D0));
+        continue;
+      }
+      // Bold Script a-z
+      if (cp >= 0x1D4EA && cp <= 0x1D503) {
+        result += String.fromCharCode(97 + (cp - 0x1D4EA));
+        continue;
+      }
+      // Fraktur/Gothic A-Z
+      if (cp >= 0x1D504 && cp <= 0x1D51D) {
+        result += String.fromCharCode(65 + (cp - 0x1D504));
+        continue;
+      }
+      // Fraktur/Gothic a-z
+      if (cp >= 0x1D51E && cp <= 0x1D537) {
+        result += String.fromCharCode(97 + (cp - 0x1D51E));
+        continue;
+      }
+      // Double-struck A-Z
+      if (cp >= 0x1D538 && cp <= 0x1D551) {
+        result += String.fromCharCode(65 + (cp - 0x1D538));
+        continue;
+      }
+      // Double-struck a-z
+      if (cp >= 0x1D552 && cp <= 0x1D56B) {
+        result += String.fromCharCode(97 + (cp - 0x1D552));
+        continue;
+      }
+      // Sans-serif A-Z
+      if (cp >= 0x1D56C && cp <= 0x1D585) {
+        result += String.fromCharCode(65 + (cp - 0x1D56C));
+        continue;
+      }
+      // Sans-serif a-z
+      if (cp >= 0x1D586 && cp <= 0x1D59F) {
+        result += String.fromCharCode(97 + (cp - 0x1D586));
+        continue;
+      }
+      // Sans-serif Bold A-Z
+      if (cp >= 0x1D5A0 && cp <= 0x1D5B9) {
+        result += String.fromCharCode(65 + (cp - 0x1D5A0));
+        continue;
+      }
+      // Sans-serif Bold a-z
+      if (cp >= 0x1D5BA && cp <= 0x1D5D3) {
+        result += String.fromCharCode(97 + (cp - 0x1D5BA));
+        continue;
+      }
+      // Sans-serif Italic A-Z
+      if (cp >= 0x1D5D4 && cp <= 0x1D5ED) {
+        result += String.fromCharCode(65 + (cp - 0x1D5D4));
+        continue;
+      }
+      // Sans-serif Italic a-z
+      if (cp >= 0x1D5EE && cp <= 0x1D607) {
+        result += String.fromCharCode(97 + (cp - 0x1D5EE));
+        continue;
+      }
+      // Sans-serif Bold Italic A-Z
+      if (cp >= 0x1D608 && cp <= 0x1D621) {
+        result += String.fromCharCode(65 + (cp - 0x1D608));
+        continue;
+      }
+      // Sans-serif Bold Italic a-z
+      if (cp >= 0x1D622 && cp <= 0x1D63B) {
+        result += String.fromCharCode(97 + (cp - 0x1D622));
+        continue;
+      }
+      // Monospace A-Z
+      if (cp >= 0x1D63C && cp <= 0x1D655) {
+        result += String.fromCharCode(65 + (cp - 0x1D63C));
+        continue;
+      }
+      // Monospace a-z
+      if (cp >= 0x1D656 && cp <= 0x1D66F) {
+        result += String.fromCharCode(97 + (cp - 0x1D656));
+        continue;
+      }
+      
+      // Mathematical Bold Digits 0-9
+      if (cp >= 0x1D7CE && cp <= 0x1D7D7) {
+        result += String.fromCharCode(48 + (cp - 0x1D7CE));
+        continue;
+      }
+      // Mathematical Double-struck Digits 0-9
+      if (cp >= 0x1D7D8 && cp <= 0x1D7E1) {
+        result += String.fromCharCode(48 + (cp - 0x1D7D8));
+        continue;
+      }
+      // Mathematical Sans-serif Digits 0-9
+      if (cp >= 0x1D7E2 && cp <= 0x1D7EB) {
+        result += String.fromCharCode(48 + (cp - 0x1D7E2));
+        continue;
+      }
+      // Mathematical Sans-serif Bold Digits 0-9
+      if (cp >= 0x1D7EC && cp <= 0x1D7F5) {
+        result += String.fromCharCode(48 + (cp - 0x1D7EC));
+        continue;
+      }
+      // Mathematical Monospace Digits 0-9
+      if (cp >= 0x1D7F6 && cp <= 0x1D7FF) {
+        result += String.fromCharCode(48 + (cp - 0x1D7F6));
+        continue;
+      }
+    }
+
+    // 3. Circled Characters (U+24B6 to U+24CF and U+24D0 to U+24E9)
+    if (cp >= 0x24B6 && cp <= 0x24CF) {
+      result += String.fromCharCode(65 + (cp - 0x24B6));
+      continue;
+    }
+    if (cp >= 0x24D0 && cp <= 0x24E9) {
+      result += String.fromCharCode(97 + (cp - 0x24D0));
+      continue;
+    }
+
+    // 4. Parenthesized Letters (U+249C to U+24B5)
+    if (cp >= 0x249C && cp <= 0x24B5) {
+      result += String.fromCharCode(97 + (cp - 0x249C));
+      continue;
+    }
+
+    // Default
+    result += char;
+  }
+
+  return result;
 };
 
 // --- Script Parsing Logic (Cleaner) ---
 
 export const parseScript = (text: string): ScriptLine[] => {
-  const lines = text.split(/\r?\n/);
+  const cleanText = convertHomoglyphs(text);
+  const lines = cleanText.split(/\r?\n/);
   const dialogues: ScriptLine[] = [];
 
   // 1. Metadata Filter: Remove lines that look like "CH-01", "[Page: 1]", "Page 1", etc.

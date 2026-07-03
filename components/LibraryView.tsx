@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Upload, FileArchive, Trash2, BookOpen, Download, Loader2, AlertTriangle, X, Smartphone, Book, Settings, RotateCcw, Trash, Check } from 'lucide-react';
 import { MangaChapter, ReadingMode, ScriptFile, ScriptLine } from '../types';
-import { parseChapterName, sortChapters, parseScript } from '../utils';
+import { parseChapterName, sortChapters, parseScript, convertHomoglyphs } from '../utils';
 import { generateEditedZip, extractMainZip, extractScriptsFromZip } from '../services/zipService';
 import { loadAllFontsToDocument } from '../services/fontService';
 import { getChapterProgress, clearAllData } from '../services/storageService';
@@ -103,6 +103,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
         
         // 1. Initial categorization
         const txtFiles = files.filter(f => f.name.toLowerCase().endsWith('.txt'));
+        const jsonFiles = files.filter(f => f.name.toLowerCase().endsWith('.json'));
         const zipFiles = files.filter(f => f.name.toLowerCase().endsWith('.zip'));
 
         // 2. Check for Main Zip scenario
@@ -114,9 +115,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                     isMainZip = true;
                     chapterZipsToProcess.push(...chapterZips);
                     dialogueFiles.forEach(d => {
-                        if (d.type === 'txt') {
-                            loadedScripts.push({ name: d.name, content: d.content as ScriptLine[] });
-                        }
+                        loadedScripts.push({ name: d.name, content: d.content as ScriptLine[] });
                     });
                 }
             } catch (e) {
@@ -134,6 +133,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                     loadedScripts.push({ name: txtFile.name, content });
                 } catch (e) {
                     console.warn(`Failed to read script ${txtFile.name}`, e);
+                }
+            }
+            for (const jsonFile of jsonFiles) {
+                try {
+                    const text = await jsonFile.text();
+                    const cleanText = convertHomoglyphs(text);
+                    const content = JSON.parse(cleanText);
+                    loadedScripts.push({ name: jsonFile.name, content });
+                } catch (e) {
+                    console.warn(`Failed to read script ${jsonFile.name}`, e);
                 }
             }
         }
@@ -176,7 +185,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
 
             // Update ALL existing chapters
             updatedChapters.forEach((c, i) => {
-                updatedChapters[i] = { ...c, availableScripts: globalScripts };
+                const { number } = parseChapterName(c.originalName);
+                const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
+                updatedChapters[i] = { 
+                    ...c, 
+                    availableScripts: globalScripts,
+                    script: matchingScript ? matchingScript.content : c.script,
+                    scriptFileName: matchingScript ? matchingScript.name : c.scriptFileName
+                };
             });
 
             // Process Zip Files
@@ -385,13 +401,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
           className="border-2 border-dashed border-white/20 rounded-xl p-8 flex flex-col items-center justify-center cursor-pointer hover:border-blue-500/50 hover:bg-white/5 active:scale-95 transition-all duration-300 group"
         >
           <Upload className="w-12 h-12 text-gray-400 group-hover:text-blue-400 mb-3 transition-colors" />
-          <p className="text-lg font-medium text-gray-300">Tap to import multiple ZIPs</p>
+          <p className="text-lg font-medium text-gray-300">Tap to import</p>
           <input 
             type="file" 
             ref={fileInputRef} 
             className="hidden" 
             multiple 
-            accept=".zip" 
+            accept=".zip,.txt,.json" 
             onChange={handleFileUpload} 
           />
         </div>
