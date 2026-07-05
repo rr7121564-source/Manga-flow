@@ -3,8 +3,8 @@ import { Upload, FileArchive, Trash2, BookOpen, Download, Loader2, AlertTriangle
 import { MangaChapter, ReadingMode, ScriptFile, ScriptLine } from '../types';
 import { parseChapterName, sortChapters, parseScript, convertHomoglyphs } from '../utils';
 import { generateEditedZip, extractMainZip, extractScriptsFromZip } from '../services/zipService';
-import { loadAllFontsToDocument } from '../services/fontService';
-import { getChapterProgress, clearAllData } from '../services/storageService';
+import { loadAllFontsToDocument, loadCustomFontsFromDB } from '../services/fontService';
+import { getChapterProgress, clearAllData, deleteChapterProgress } from '../services/storageService';
 
 import { ChapterThumbnail } from './ChapterThumbnail';
 
@@ -91,6 +91,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
   // Pre-load fonts for export functionality
   useEffect(() => {
     loadAllFontsToDocument();
+    loadCustomFontsFromDB().catch(err => console.error("Failed to pre-load custom fonts in LibraryView:", err));
   }, []);
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -248,6 +249,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
   const confirmDelete = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (deleteConfirmId) {
+        deleteChapterProgress(deleteConfirmId);
         setChapters(prev => {
             const updated = prev.filter(c => c.id !== deleteConfirmId);
             return updated;

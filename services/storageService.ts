@@ -180,6 +180,22 @@ export const getChapterProgress = (chapterId: string): ChapterProgress | null =>
   }
 };
 
+// Delete chapter progress
+export const deleteChapterProgress = (chapterId: string) => {
+  try {
+      const data = safeGetItem(STORAGE_KEYS.PROGRESS);
+      if (data) {
+          const allProgress = JSON.parse(data);
+          if (allProgress[chapterId]) {
+              delete allProgress[chapterId];
+              safeSetItem(STORAGE_KEYS.PROGRESS, JSON.stringify(allProgress));
+          }
+      }
+  } catch (e) {
+      console.error("Failed to delete chapter progress", e);
+  }
+};
+
 // Emergency Reset / Rollback
 export const clearAllData = () => {
     // Clear standard keys

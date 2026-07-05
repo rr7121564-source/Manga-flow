@@ -215,6 +215,439 @@ const formatTextCase = (text: string, casing: 'uppercase' | 'lowercase' | 'sente
   return normalized;
 };
 
+interface SliderControlsPanelProps {
+  selectedTextId: string;
+  selectedPageName: string;
+  currentTextData: any;
+  defaultFontSize: number;
+  defaultPaddingX: number;
+  defaultPaddingY: number;
+  paddingLocked: boolean;
+  setPaddingLocked: (locked: boolean) => void;
+  isWsMode: boolean;
+  setIsWsMode: (mode: boolean) => void;
+  handleStyleInteractionStart: (e: any) => void;
+  handleStyleInteractionEnd: (e: any) => void;
+  handleUpdateText: (pageName: string, id: string, updates: any, saveToHistory: boolean) => void;
+  presets: any[];
+  activePresetId: string | null;
+  isBottomPresetDropdownOpen: boolean;
+  setIsBottomPresetDropdownOpen: (open: boolean) => void;
+  handlePresetDown: (id: string) => void;
+  handlePresetUp: () => void;
+  longPressTriggered: boolean;
+  setLongPressTriggered: (triggered: boolean) => void;
+  setIsCreatingPreset: (creating: boolean) => void;
+  handleApplyPreset: (id: string) => void;
+  setIsPresetSettingsExpanded: (expanded: boolean) => void;
+  setIsPreviewingPresetSettings: (preview: boolean) => void;
+}
+
+const SliderControlsPanel: React.FC<SliderControlsPanelProps> = ({
+  selectedTextId,
+  selectedPageName,
+  currentTextData,
+  defaultFontSize,
+  defaultPaddingX,
+  defaultPaddingY,
+  paddingLocked,
+  setPaddingLocked,
+  isWsMode,
+  setIsWsMode,
+  handleStyleInteractionStart,
+  handleStyleInteractionEnd,
+  handleUpdateText,
+  presets,
+  activePresetId,
+  isBottomPresetDropdownOpen,
+  setIsBottomPresetDropdownOpen,
+  handlePresetDown,
+  handlePresetUp,
+  longPressTriggered,
+  setLongPressTriggered,
+  setIsCreatingPreset,
+  handleApplyPreset,
+  setIsPresetSettingsExpanded,
+  setIsPreviewingPresetSettings,
+}) => {
+  const [localPadY, setLocalPadY] = useState(0);
+  const [localPadX, setLocalPadX] = useState(0);
+  const [localWidth, setLocalWidth] = useState(20);
+  const [localScale, setLocalScale] = useState(1.0);
+
+  useEffect(() => {
+    if (currentTextData) {
+      setLocalPadY(currentTextData.paddingY !== undefined ? currentTextData.paddingY : defaultPaddingY);
+      setLocalPadX(currentTextData.paddingX !== undefined ? currentTextData.paddingX : defaultPaddingX);
+      setLocalWidth(currentTextData.width !== undefined ? currentTextData.width : 20);
+      setLocalScale(currentTextData.scale !== undefined ? currentTextData.scale : 1.0);
+    } else {
+      setLocalPadY(defaultPaddingY);
+      setLocalPadX(defaultPaddingX);
+      setLocalWidth(20);
+      setLocalScale(1.0);
+    }
+  }, [selectedTextId, currentTextData, defaultPaddingX, defaultPaddingY]);
+
+  const onLocalPadYChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = parseInt(e.target.value);
+    setLocalPadY(val);
+    
+    const elements = document.querySelectorAll(`[data-text-id="${selectedTextId}"]`);
+    elements.forEach((el) => {
+      const htmlEl = el as HTMLElement;
+      const bgShape = htmlEl.querySelector('.background-shape') as HTMLElement;
+      if (bgShape) {
+        const parentWidth = htmlEl.parentElement?.getBoundingClientRect().width || 400;
+        const basePadding = parentWidth * 0.005;
+        const paddingUnit = parentWidth * 0.001;
+        
+        const totalPadY = basePadding + (val * paddingUnit);
+        bgShape.style.top = `-${totalPadY}px`;
+        bgShape.style.bottom = `-${totalPadY}px`;
+        
+        if (paddingLocked) {
+          setLocalPadX(val);
+          const totalPadX = basePadding + (val * paddingUnit);
+          bgShape.style.left = `-${totalPadX}px`;
+          bgShape.style.right = `-${totalPadX}px`;
+        }
+      }
+    });
+  };
+
+  const onLocalPadYRelease = (e: any) => {
+    handleStyleInteractionEnd(e);
+    const updates: any = { paddingY: localPadY };
+    if (paddingLocked) {
+      updates.paddingX = localPadY;
+    }
+    handleUpdateText(selectedPageName, selectedTextId, updates, false);
+  };
+
+  const onLocalPadXChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = parseInt(e.target.value);
+    setLocalPadX(val);
+    
+    const elements = document.querySelectorAll(`[data-text-id="${selectedTextId}"]`);
+    elements.forEach((el) => {
+      const htmlEl = el as HTMLElement;
+      const bgShape = htmlEl.querySelector('.background-shape') as HTMLElement;
+      if (bgShape) {
+        const parentWidth = htmlEl.parentElement?.getBoundingClientRect().width || 400;
+        const basePadding = parentWidth * 0.005;
+        const paddingUnit = parentWidth * 0.001;
+        
+        const totalPadX = basePadding + (val * paddingUnit);
+        bgShape.style.left = `-${totalPadX}px`;
+        bgShape.style.right = `-${totalPadX}px`;
+        
+        if (paddingLocked) {
+          setLocalPadY(val);
+          const totalPadY = basePadding + (val * paddingUnit);
+          bgShape.style.top = `-${totalPadY}px`;
+          bgShape.style.bottom = `-${totalPadY}px`;
+        }
+      }
+    });
+  };
+
+  const onLocalPadXRelease = (e: any) => {
+    handleStyleInteractionEnd(e);
+    const updates: any = { paddingX: localPadX };
+    if (paddingLocked) {
+      updates.paddingY = localPadX;
+    }
+    handleUpdateText(selectedPageName, selectedTextId, updates, false);
+  };
+
+  const onLocalWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = parseInt(e.target.value);
+    setLocalWidth(val);
+    
+    const elements = document.querySelectorAll(`[data-text-id="${selectedTextId}"]`);
+    elements.forEach((el) => {
+      const htmlEl = el as HTMLElement;
+      htmlEl.style.width = `${val}%`;
+    });
+  };
+
+  const onLocalWidthRelease = (e: any) => {
+    handleStyleInteractionEnd(e);
+    handleUpdateText(selectedPageName, selectedTextId, { width: localWidth }, false);
+  };
+
+  const onLocalScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = parseFloat(e.target.value);
+    setLocalScale(val);
+    
+    const elements = document.querySelectorAll(`[data-text-id="${selectedTextId}"]`);
+    elements.forEach((el) => {
+      const htmlEl = el as HTMLElement;
+      const rotation = parseFloat(htmlEl.getAttribute('data-rotation') || '0');
+      htmlEl.style.transform = `translate(-50%, -50%) scale(${val}) rotate(${rotation}deg)`;
+      htmlEl.setAttribute('data-scale', val.toString());
+      
+      const handles = htmlEl.querySelectorAll('.control-handle');
+      handles.forEach((h) => {
+          (h as HTMLElement).style.transform = `scale(${1/val})`;
+      });
+      
+      const bgShape = htmlEl.querySelector('.background-shape') as HTMLElement;
+      if (bgShape && bgShape.classList.contains('has-outline')) {
+          bgShape.style.boxShadow = `0 0 0 ${2/val}px #2563eb`;
+      }
+    });
+  };
+
+  const onLocalScaleRelease = (e: any) => {
+    handleStyleInteractionEnd(e);
+    handleUpdateText(selectedPageName, selectedTextId, { scale: localScale }, false);
+  };
+
+  return (
+    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[2500] w-[92%] max-w-md bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-[24px] shadow-2xl animate-in slide-in-from-bottom-5 duration-300 flex flex-col gap-3">
+        {/* Preset Selector & W-S Mode Toggle Row */}
+        <div className="grid grid-cols-3 items-center gap-2 px-1 w-full">
+            {/* Left Column: Mode Toggle Button */}
+            <div className="flex justify-start">
+                <button 
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        setIsWsMode(!isWsMode);
+                    }} 
+                    className={`px-3 py-1.5 rounded-full text-[10px] font-bold border transition-all active:scale-95 flex items-center gap-1 shrink-0 ${isWsMode ? 'bg-emerald-600/25 text-emerald-400 border-emerald-500/30 shadow-lg shadow-emerald-500/5' : 'bg-slate-800 text-slate-400 border-white/5'}`}
+                    title="Toggle slider function: Padding (H-W) or Wrap & Size (W-S)"
+                >
+                    <span>🔄 Mode: {isWsMode ? 'W - S' : 'H - W'}</span>
+                </button>
+            </div>
+
+            {/* Center Column: Preset Selector Pill - Placed just above the sliders */}
+            <div className="flex justify-center">
+                <div className="relative">
+                    <button
+                        onPointerDown={() => {
+                            if (activePresetId) handlePresetDown(activePresetId);
+                        }}
+                        onPointerUp={(e) => {
+                            handlePresetUp();
+                            if (longPressTriggered) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setLongPressTriggered(false);
+                            }
+                        }}
+                        onPointerLeave={handlePresetUp}
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            if (longPressTriggered) {
+                                setLongPressTriggered(false);
+                                return;
+                            }
+                            if (presets.length === 0) {
+                                setIsCreatingPreset(true);
+                            } else {
+                                setIsBottomPresetDropdownOpen(!isBottomPresetDropdownOpen);
+                            }
+                        }}
+                        className="bg-indigo-600 hover:bg-indigo-500 border border-indigo-400/30 text-white font-bold text-[11px] px-3.5 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 whitespace-nowrap transition-all active:scale-95"
+                        title="Long press to edit active preset settings"
+                    >
+                        <span>{presets.length === 0 ? 'Create New' : (activePresetId ? presets.find(p => p.id === activePresetId)?.name || 'None' : 'None')}</span>
+                        {presets.length > 0 && (isBottomPresetDropdownOpen ? <ChevronUp className="w-3.5 h-3.5 text-indigo-200" /> : <ChevronDown className="w-3.5 h-3.5 text-indigo-200" />)}
+                    </button>
+
+                    {isBottomPresetDropdownOpen && presets.length > 0 && (
+                        <div 
+                            className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-slate-950/95 backdrop-blur-md border border-slate-800 rounded-2xl shadow-2xl p-2 flex flex-col gap-1 w-60 max-h-56 overflow-y-auto z-[2600] animate-in fade-in slide-in-from-bottom-2 duration-150 no-scrollbar"
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div className="text-[10px] text-slate-500 font-bold px-2.5 py-1.5 uppercase tracking-wider border-b border-slate-900 mb-1 flex items-center justify-between">
+                                <span>Select Preset</span>
+                                <span className="text-[9px] text-slate-600 normal-case font-normal">(Long press to edit)</span>
+                            </div>
+                            {presets.map(preset => {
+                                const isSelected = activePresetId === preset.id;
+                                return (
+                                    <div
+                                        key={preset.id}
+                                        onPointerDown={() => handlePresetDown(preset.id)}
+                                        onPointerUp={(e) => {
+                                            handlePresetUp();
+                                            if (longPressTriggered) {
+                                                e.preventDefault();
+                                                e.stopPropagation();
+                                                setLongPressTriggered(false);
+                                            }
+                                        }}
+                                        onPointerLeave={handlePresetUp}
+                                        className="flex items-center gap-1 w-full"
+                                    >
+                                        <button
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                e.preventDefault();
+                                                if (longPressTriggered) {
+                                                     setLongPressTriggered(false);
+                                                     return;
+                                                }
+                                                handleApplyPreset(preset.id);
+                                                setIsBottomPresetDropdownOpen(false);
+                                            }}
+                                            className={`text-left flex-1 px-3 py-2 rounded-xl text-xs font-bold truncate transition-colors flex items-center justify-between ${isSelected ? 'bg-indigo-600 text-white' : 'hover:bg-slate-900 text-slate-300'}`}
+                                        >
+                                            <span className="truncate">{preset.name}</span>
+                                            {isSelected && <span className="text-[10px] ml-1.5 flex-shrink-0">●</span>}
+                                        </button>
+                                        
+                                        {/* Direct Settings gear button */}
+                                        <button
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                e.preventDefault();
+                                                handleApplyPreset(preset.id);
+                                                setIsPresetSettingsExpanded(true);
+                                                setIsPreviewingPresetSettings(false);
+                                                setIsBottomPresetDropdownOpen(false);
+                                            }}
+                                            className="p-2 text-xs hover:bg-slate-850 rounded-xl transition-colors flex-shrink-0 active:scale-90"
+                                            title="Edit Preset"
+                                        >
+                                            ⚙️
+                                        </button>
+                                    </div>
+                                );
+                            })}
+                            <button
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    setIsBottomPresetDropdownOpen(false);
+                                    setIsCreatingPreset(true);
+                                }}
+                                className="text-left w-full px-3 py-2 rounded-xl hover:bg-indigo-950/40 text-indigo-400 font-bold text-xs truncate transition-colors mt-1 border border-indigo-500/20 bg-indigo-500/5 flex items-center gap-1"
+                            >
+                                <span>+ New Preset</span>
+                            </button>
+                        </div>
+                    )}
+                </div>
+            </div>
+
+            {/* Right Column: Empty column to balance the 3-column grid centering */}
+            <div className="flex justify-end opacity-0 pointer-events-none select-none">
+                <div className="w-[85px]"></div>
+            </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4">
+            {isWsMode ? (
+                <>
+                    {/* Text Wrap Width */}
+                    <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0" title="Text Box Wrap Width (W)">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
+                            W
+                        </span>
+                        <input 
+                            type="range" 
+                            min="5" 
+                            max="100" 
+                            step="1" 
+                            value={localWidth} 
+                            onPointerDown={handleStyleInteractionStart} 
+                            onPointerUp={onLocalWidthRelease} 
+                            onTouchStart={handleStyleInteractionStart} 
+                            onTouchEnd={onLocalWidthRelease} 
+                            onChange={onLocalWidthChange} 
+                            className="w-full accent-emerald-500 bg-slate-750 rounded-lg cursor-pointer h-1.5 touch-none" 
+                        />
+                    </div>
+
+                    {/* Mode Visual Cue */}
+                    <div className="p-2.5 bg-slate-800 text-emerald-400 border border-white/5 rounded-xl shrink-0 flex items-center justify-center select-none" title="Wrap & Size Mode Active">
+                        <span className="text-xs font-bold font-mono">📝</span>
+                    </div>
+
+                    {/* Text Scale */}
+                    <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0" title="Text Box Scale (S)">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
+                            S
+                        </span>
+                        <input 
+                            type="range" 
+                            min="0.2" 
+                            max="5.0" 
+                            step="0.05" 
+                            value={localScale} 
+                            onPointerDown={handleStyleInteractionStart} 
+                            onPointerUp={onLocalScaleRelease} 
+                            onTouchStart={handleStyleInteractionStart} 
+                            onTouchEnd={onLocalScaleRelease} 
+                            onChange={onLocalScaleChange} 
+                            className="w-full accent-emerald-500 bg-slate-750 rounded-lg cursor-pointer h-1.5 touch-none" 
+                        />
+                    </div>
+                </>
+            ) : (
+                <>
+                    {/* Height/Padding Y */}
+                    <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
+                            H
+                        </span>
+                        <input 
+                            type="range" 
+                            min="0" 
+                            max="200" 
+                            step="1" 
+                            value={localPadY} 
+                            onPointerDown={handleStyleInteractionStart} 
+                            onPointerUp={onLocalPadYRelease} 
+                            onTouchStart={handleStyleInteractionStart} 
+                            onTouchEnd={onLocalPadYRelease} 
+                            onChange={onLocalPadYChange} 
+                            className="w-full accent-blue-500 bg-slate-750 rounded-lg cursor-pointer h-1.5 touch-none" 
+                        />
+                    </div>
+
+                    {/* Padding Lock Button */}
+                    <button 
+                        onClick={() => setPaddingLocked(!paddingLocked)} 
+                        className={`p-2.5 rounded-xl transition-colors border shrink-0 ${paddingLocked ? 'bg-indigo-600/25 text-indigo-400 border-indigo-500/30' : 'bg-slate-800 text-gray-400 hover:text-white border-white/5'}`}
+                        title={paddingLocked ? "Unlock Padding Ratio" : "Lock Padding Ratio"}
+                    >
+                        {paddingLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+                    </button>
+
+                    {/* Width/Padding X */}
+                    <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
+                        <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
+                            W
+                        </span>
+                        <input 
+                            type="range" 
+                            min="0" 
+                            max="200" 
+                            step="1" 
+                            value={localPadX} 
+                            onPointerDown={handleStyleInteractionStart} 
+                            onPointerUp={onLocalPadXRelease} 
+                            onTouchStart={handleStyleInteractionStart} 
+                            onTouchEnd={onLocalPadXRelease} 
+                            onChange={onLocalPadXChange} 
+                            className="w-full accent-blue-500 bg-slate-750 rounded-lg cursor-pointer h-1.5 touch-none" 
+                        />
+                    </div>
+                </>
+            )}
+        </div>
+    </div>
+  );
+};
+
 export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack, onUpdateChapter }) => {
   // Page State
   const [allPages, setAllPages] = useState<string[]>([]);
@@ -322,6 +755,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   );
 
   const [paddingLocked, setPaddingLocked] = useState(false);
+  const [isWsMode, setIsWsMode] = useState(false);
   const [isAdjustingStyle, setIsAdjustingStyle] = useState(false);
   const [isCreatingPreset, setIsCreatingPreset] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
@@ -1843,6 +2277,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const currentSizePreset = currentTextData ? Math.round(currentTextData.fontSize) : Math.round(defaultFontSize); const currentStrokePreset = currentTextData ? (currentTextData.strokeWidth || 0) : defaultStrokeWidth; const currentLineHeightPreset = currentTextData ? (currentTextData.lineHeight || 0) : defaultLineHeight; const currentAlign = currentTextData ? (currentTextData.textAlign || 'center') : 'center'; const currentShape = currentTextData ? (currentTextData.shape || defaultShape) : defaultShape; const currentPadX = currentTextData ? (currentTextData.paddingX || 0) : defaultPaddingX; const currentPadY = currentTextData ? (currentTextData.paddingY || 0) : defaultPaddingY;
+  const currentWidth = currentTextData ? currentTextData.width : 20; const currentScaleVal = currentTextData ? (currentTextData.scale || 1.0) : 1.0; const currentFontSizeVal = currentTextData ? currentTextData.fontSize : defaultFontSize;
   const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultFontSize(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true); }; const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); }; const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); }; const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); }; const handleFontWeightToggle = () => { const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold'; setDefaultFontWeight(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true); }; const handleFontStyleToggle = () => { const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic'; setDefaultFontStyle(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true); }; const handleCaseToggle = () => { let next: 'uppercase' | 'lowercase' | 'sentence' = 'uppercase'; if (defaultTextCase === 'uppercase') next = 'lowercase'; else if (defaultTextCase === 'lowercase') next = 'sentence'; else next = 'uppercase'; setDefaultTextCase(next); if (selectedTextId && selectedPageName && currentTextData) { const nextTxt = formatTextCase(currentTextData.text, next); handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt }, true); } }; 
   const handleBgColorToggle = () => { const current = currentTextData?.backgroundColor || (!currentTextData && defaultBgColor) || 'white'; let next: BackgroundColor = 'white'; if (current === 'white') next = 'black'; else if (current === 'black') next = 'transparent'; else if (current === 'transparent') next = 'auto'; else next = 'white'; setDefaultBgColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: next }, true); if (next === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } }; 
   const handleSetBgColor = (color: BackgroundColor) => { setDefaultBgColor(color); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: color }, true); if (color === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } setActiveStyleDropdown(null); };
@@ -1868,6 +2303,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const handleSetShape = (shape: TextShape) => { setDefaultShape(shape); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { shape }, true); setActiveStyleDropdown(null); };
   const handleStyleInteractionStart = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(true); }; 
   const handleStyleInteractionEnd = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(false); addToHistory(placedTexts, drawings); }; const handlePaddingXChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingX(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingX: val }; if (paddingLocked) { setDefaultPaddingY(val); updates.paddingY = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } }; const handlePaddingYChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingY(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingY: val }; if (paddingLocked) { setDefaultPaddingX(val); updates.paddingX = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } };
+  const handleWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { width: val }, false); } }; const handleScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { scale: val }, false); } }; const handleFontSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, false); } };
 
   // Gesture Logic...
   const gestureState = useRef({ isDragging: false, isPinching: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false });
@@ -3657,169 +4093,33 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       {/* Bottom Shape Change/Size Sliders (Always visible when a text box is selected) */}
       {selectedTextId && !isEditingText && !isGlobalDragging && !isResizingHandle && !isDrawingMode && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[2500] w-[92%] max-w-md bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-[24px] shadow-2xl animate-in slide-in-from-bottom-5 duration-300 flex flex-col gap-3">
-              {/* Preset Selector Pill - Placed just above the sliders */}
-              <div className="flex justify-center items-center relative">
-                  <button
-                      onPointerDown={() => {
-                          if (activePresetId) handlePresetDown(activePresetId);
-                      }}
-                      onPointerUp={(e) => {
-                          handlePresetUp();
-                          if (longPressTriggered) {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setLongPressTriggered(false);
-                          }
-                      }}
-                      onPointerLeave={handlePresetUp}
-                      onClick={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          if (longPressTriggered) {
-                              setLongPressTriggered(false);
-                              return;
-                          }
-                          if (presets.length === 0) {
-                              setIsCreatingPreset(true);
-                          } else {
-                              setIsBottomPresetDropdownOpen(!isBottomPresetDropdownOpen);
-                          }
-                      }}
-                      className="bg-indigo-600 hover:bg-indigo-500 border border-indigo-400/30 text-white font-bold text-[11px] px-3.5 py-1.5 rounded-full shadow-lg flex items-center gap-1.5 whitespace-nowrap transition-all active:scale-95"
-                      title="Long press to edit active preset settings"
-                  >
-                      <span>{presets.length === 0 ? 'Create New' : (activePresetId ? presets.find(p => p.id === activePresetId)?.name || 'None' : 'None')}</span>
-                      {presets.length > 0 && (isBottomPresetDropdownOpen ? <ChevronUp className="w-3.5 h-3.5 text-indigo-200" /> : <ChevronDown className="w-3.5 h-3.5 text-indigo-200" />)}
-                  </button>
-
-                  {isBottomPresetDropdownOpen && presets.length > 0 && (
-                      <div 
-                          className="absolute bottom-full mb-2 left-1/2 -translate-x-1/2 bg-slate-950/95 backdrop-blur-md border border-slate-800 rounded-2xl shadow-2xl p-2 flex flex-col gap-1 w-60 max-h-56 overflow-y-auto z-[2600] animate-in fade-in slide-in-from-bottom-2 duration-150 no-scrollbar"
-                          onClick={(e) => e.stopPropagation()}
-                      >
-                          <div className="text-[10px] text-slate-500 font-bold px-2.5 py-1.5 uppercase tracking-wider border-b border-slate-900 mb-1 flex items-center justify-between">
-                              <span>Select Preset</span>
-                              <span className="text-[9px] text-slate-600 normal-case font-normal">(Long press to edit)</span>
-                          </div>
-                          {presets.map(preset => {
-                              const isSelected = activePresetId === preset.id;
-                              return (
-                                  <div
-                                      key={preset.id}
-                                      onPointerDown={() => handlePresetDown(preset.id)}
-                                      onPointerUp={(e) => {
-                                          handlePresetUp();
-                                          if (longPressTriggered) {
-                                              e.preventDefault();
-                                              e.stopPropagation();
-                                              setLongPressTriggered(false);
-                                          }
-                                      }}
-                                      onPointerLeave={handlePresetUp}
-                                      className="flex items-center gap-1 w-full"
-                                  >
-                                      <button
-                                          onClick={(e) => {
-                                              e.stopPropagation();
-                                              e.preventDefault();
-                                              if (longPressTriggered) {
-                                                   setLongPressTriggered(false);
-                                                   return;
-                                              }
-                                              handleApplyPreset(preset.id);
-                                              setIsBottomPresetDropdownOpen(false);
-                                          }}
-                                          className={`text-left flex-1 px-3 py-2 rounded-xl text-xs font-bold truncate transition-colors flex items-center justify-between ${isSelected ? 'bg-indigo-600 text-white' : 'hover:bg-slate-900 text-slate-300'}`}
-                                      >
-                                          <span className="truncate">{preset.name}</span>
-                                          {isSelected && <span className="text-[10px] ml-1.5 flex-shrink-0">●</span>}
-                                      </button>
-                                      
-                                      {/* Direct Settings gear button */}
-                                      <button
-                                          onClick={(e) => {
-                                              e.stopPropagation();
-                                              e.preventDefault();
-                                              setActivePresetId(preset.id);
-                                              setIsPresetSettingsExpanded(true);
-                                              setIsPreviewingPresetSettings(false);
-                                              setIsBottomPresetDropdownOpen(false);
-                                          }}
-                                          className="p-2 text-xs hover:bg-slate-850 rounded-xl transition-colors flex-shrink-0 active:scale-90"
-                                          title="Edit Preset"
-                                      >
-                                          ⚙️
-                                      </button>
-                                  </div>
-                              );
-                          })}
-                          <button
-                              onClick={(e) => {
-                                  e.stopPropagation();
-                                  e.preventDefault();
-                                  setIsBottomPresetDropdownOpen(false);
-                                  setIsCreatingPreset(true);
-                              }}
-                              className="text-left w-full px-3 py-2 rounded-xl hover:bg-indigo-950/40 text-indigo-400 font-bold text-xs truncate transition-colors mt-1 border border-indigo-500/20 bg-indigo-500/5 flex items-center gap-1"
-                          >
-                              <span>+ New Preset</span>
-                          </button>
-                      </div>
-                  )}
-              </div>
-
-              <div className="flex items-center justify-between gap-4">
-                  {/* Height/Padding Y */}
-                  <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
-                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
-                          H
-                      </span>
-                      <input 
-                          type="range" 
-                          min="0" 
-                          max="200" 
-                          step="1" 
-                          value={currentPadY} 
-                          onPointerDown={handleStyleInteractionStart} 
-                          onPointerUp={handleStyleInteractionEnd} 
-                          onTouchStart={handleStyleInteractionStart} 
-                          onTouchEnd={handleStyleInteractionEnd} 
-                          onChange={handlePaddingYChange} 
-                          className="w-full accent-blue-500 bg-slate-750 rounded-lg cursor-pointer h-1.5 touch-none" 
-                      />
-                  </div>
-
-                  {/* Padding Lock Button */}
-                  <button 
-                      onClick={() => setPaddingLocked(!paddingLocked)} 
-                      className={`p-2.5 rounded-xl transition-colors border shrink-0 ${paddingLocked ? 'bg-indigo-600/25 text-indigo-400 border-indigo-500/30' : 'bg-slate-800 text-gray-400 hover:text-white border-white/5'}`}
-                      title={paddingLocked ? "Unlock Padding Ratio" : "Lock Padding Ratio"}
-                  >
-                      {paddingLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
-                  </button>
-
-                  {/* Width/Padding X */}
-                  <div className="flex-1 flex items-center gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
-                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap">
-                          W
-                      </span>
-                      <input 
-                          type="range" 
-                          min="0" 
-                          max="200" 
-                          step="1" 
-                          value={currentPadX} 
-                          onPointerDown={handleStyleInteractionStart} 
-                          onPointerUp={handleStyleInteractionEnd} 
-                          onTouchStart={handleStyleInteractionStart} 
-                          onTouchEnd={handleStyleInteractionEnd} 
-                          onChange={handlePaddingXChange} 
-                          className="w-full accent-blue-500 bg-slate-750 rounded-lg cursor-pointer h-1.5 touch-none" 
-                      />
-                  </div>
-              </div>
-          </div>
+          <SliderControlsPanel
+              selectedTextId={selectedTextId}
+              selectedPageName={selectedPageName!}
+              currentTextData={currentTextData}
+              defaultFontSize={defaultFontSize}
+              defaultPaddingX={defaultPaddingX}
+              defaultPaddingY={defaultPaddingY}
+              paddingLocked={paddingLocked}
+              setPaddingLocked={setPaddingLocked}
+              isWsMode={isWsMode}
+              setIsWsMode={setIsWsMode}
+              handleStyleInteractionStart={handleStyleInteractionStart}
+              handleStyleInteractionEnd={handleStyleInteractionEnd}
+              handleUpdateText={handleUpdateText}
+              presets={presets}
+              activePresetId={activePresetId}
+              isBottomPresetDropdownOpen={isBottomPresetDropdownOpen}
+              setIsBottomPresetDropdownOpen={setIsBottomPresetDropdownOpen}
+              handlePresetDown={handlePresetDown}
+              handlePresetUp={handlePresetUp}
+              longPressTriggered={longPressTriggered}
+              setLongPressTriggered={setLongPressTriggered}
+              setIsCreatingPreset={setIsCreatingPreset}
+              handleApplyPreset={handleApplyPreset}
+              setIsPresetSettingsExpanded={setIsPresetSettingsExpanded}
+              setIsPreviewingPresetSettings={setIsPreviewingPresetSettings}
+          />
       )}
 
       {/* Bottom Script Navigation */}

@@ -240,14 +240,14 @@ const renderTextOnCanvas = (
 ) => {
     const scale = text.scale || 1.0;
     const baseFontSize = (text.fontSize / 100) * canvasWidth;
-    const finalFontSize = baseFontSize * scale;
 
     const fontStyle = text.fontStyle === 'italic' ? 'italic' : 'normal';
     const fontWeight = text.fontWeight || 'normal';
     // Ensure exact same font stack as CSS
     const fontFamily = text.fontFamily ? `"${text.fontFamily}"` : '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
     
-    ctx.font = `${fontStyle} ${fontWeight} ${Math.max(1, finalFontSize)}px ${fontFamily}`;
+    // Set the unscaled font size for wrapping and text rendering (it will be scaled visually via context scale!)
+    ctx.font = `${fontStyle} ${fontWeight} ${Math.max(1, baseFontSize)}px ${fontFamily}`;
     
     // Switch to 'top' baseline to better match HTML div block flow
     ctx.textBaseline = 'top'; 
@@ -255,33 +255,36 @@ const renderTextOnCanvas = (
     const basePadding = canvasWidth * 0.005;
     const paddingUnit = canvasWidth * 0.001;
 
+    // Unscaled padding
     const rawExtraPadX = (text.paddingX || 0) * paddingUnit;
     const rawExtraPadY = (text.paddingY || 0) * paddingUnit;
 
-    const totalPadX = (basePadding + rawExtraPadX) * scale;
-    const totalPadY = (basePadding + rawExtraPadY) * scale;
+    const totalPadX = basePadding + rawExtraPadX;
+    const totalPadY = basePadding + rawExtraPadY;
     
-    const containerWidth = ((text.width / 100) * canvasWidth) * scale;
-    const wrapLimit = Math.max(containerWidth, finalFontSize) + 1; 
+    // Unscaled width for wrapping
+    const textWidthVal = text.width !== undefined ? text.width : 25;
+    const unscaledContainerWidth = (textWidthVal / 100) * canvasWidth;
+    const wrapLimit = Math.max(unscaledContainerWidth, baseFontSize) + 1; 
     
     const { lines } = wrapTextAndMeasure(ctx, text.text, wrapLimit);
     
-    const finalRectW = containerWidth + (totalPadX * 2); 
+    const unscaledRectW = unscaledContainerWidth + (totalPadX * 2); 
     
-    // Line Height logic: match CSS exactly
+    // Line Height logic: match CSS exactly (unscaled!)
     const lhMap = text.lineHeight || 0;
-    const lineHeight = finalFontSize * (1.2 + (lhMap * 0.1)); 
+    const lineHeight = baseFontSize * (1.2 + (lhMap * 0.1)); 
 
     // To prevent custom fonts with tall descenders or unique ascender offsets from overflowing
     // and to match browser's auto height centering, we add a safe vertical buffer.
-    const safetyBuffer = finalFontSize * 0.15;
+    const safetyBuffer = baseFontSize * 0.15;
     const totalTextHeight = lines.length * lineHeight + safetyBuffer;
-    const rectH = totalTextHeight + (totalPadY * 2);
+    const unscaledRectH = totalTextHeight + (totalPadY * 2);
     
     const x = (text.x / 100) * canvasWidth;
     const y = ((text.y / 100) * canvasHeight) + offsetY; 
     
-    // START ROTATION CONTEXT
+    // START ROTATION & SCALING CONTEXT
     ctx.save();
     
     // Move to center of where the text box should be
@@ -292,10 +295,15 @@ const renderTextOnCanvas = (
         ctx.rotate((text.rotation * Math.PI) / 180);
     }
     
+    // Apply Scale (like CSS transform: scale(scale))
+    if (scale !== 1.0) {
+        ctx.scale(scale, scale);
+    }
+    
     // Draw relative to new center (0,0 is now the center of the text box)
-    // Coords for top-left of the box relative to center
-    const rectX = -(finalRectW / 2);
-    const rectY = -(rectH / 2);
+    // Coords for top-left of the box relative to center (unscaled!)
+    const rectX = -(unscaledRectW / 2);
+    const rectY = -(unscaledRectH / 2);
 
     // Determine background color and its brightness
     const isAuto = text.backgroundColor === 'auto';
@@ -365,37 +373,38 @@ const renderTextOnCanvas = (
     const shouldStroke = strokeWidthInput > 0;
     
     if (shouldStroke) {
-        ctx.lineWidth = (canvasWidth * 0.0015 * strokeWidthInput) * scale;
+        // Line width is unscaled since context scale handles the scaling!
+        ctx.lineWidth = canvasWidth * 0.0015 * strokeWidthInput;
         ctx.strokeStyle = strokeColor; 
     }
 
     const customShapes = ['cloud', 'spiky', 'burst', 'speech-left', 'speech-right', 'electric'];
 
-    if (finalRectW > 0 && rectH > 0) {
+    if (unscaledRectW > 0 && unscaledRectH > 0) {
         if (text.backgroundColor !== 'transparent') {
             if (text.shape && customShapes.includes(text.shape)) {
-                drawCustomSvgShape(ctx, rectX, rectY, finalRectW, rectH, text.shape, shouldStroke);
+                drawCustomSvgShape(ctx, rectX, rectY, unscaledRectW, unscaledRectH, text.shape, shouldStroke);
             } else if (text.shape === 'ellipse') {
-                drawEllipse(ctx, rectX, rectY, finalRectW, rectH, shouldStroke);
+                drawEllipse(ctx, rectX, rectY, unscaledRectW, unscaledRectH, shouldStroke);
             } else if (text.shape === 'rounded') {
-                const radius = (canvasWidth * 0.02) * scale;
-                roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
+                const radius = canvasWidth * 0.02; // unscaled!
+                roundRect(ctx, rectX, rectY, unscaledRectW, unscaledRectH, radius, shouldStroke);
             } else {
-                const radius = (canvasWidth * 0.005) * scale; 
-                roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
+                const radius = canvasWidth * 0.005; // unscaled!
+                roundRect(ctx, rectX, rectY, unscaledRectW, unscaledRectH, radius, shouldStroke);
             }
         } else if (shouldStroke) {
              // If transparent but has stroke, we still draw the shape stroke
              if (text.shape && customShapes.includes(text.shape)) {
-                drawCustomSvgShape(ctx, rectX, rectY, finalRectW, rectH, text.shape, shouldStroke);
+                drawCustomSvgShape(ctx, rectX, rectY, unscaledRectW, unscaledRectH, text.shape, shouldStroke);
             } else if (text.shape === 'ellipse') {
-                drawEllipse(ctx, rectX, rectY, finalRectW, rectH, shouldStroke);
+                drawEllipse(ctx, rectX, rectY, unscaledRectW, unscaledRectH, shouldStroke);
             } else if (text.shape === 'rounded') {
-                const radius = (canvasWidth * 0.02) * scale;
-                roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
+                const radius = canvasWidth * 0.02; // unscaled!
+                roundRect(ctx, rectX, rectY, unscaledRectW, unscaledRectH, radius, shouldStroke);
             } else {
-                const radius = (canvasWidth * 0.005) * scale; 
-                roundRect(ctx, rectX, rectY, finalRectW, rectH, radius, shouldStroke);
+                const radius = canvasWidth * 0.005; // unscaled!
+                roundRect(ctx, rectX, rectY, unscaledRectW, unscaledRectH, radius, shouldStroke);
             }
         }
     }
@@ -409,12 +418,12 @@ const renderTextOnCanvas = (
     if (textAlign === 'left') {
         textDrawX = rectX + totalPadX;
     } else if (textAlign === 'right') {
-        textDrawX = (finalRectW / 2) - totalPadX;
+        textDrawX = (unscaledRectW / 2) - totalPadX;
     }
 
     // Adjust starting Y for text to be inside padding
     // We compute the physical vertical span of the text line em-boxes:
-    const totalTextSpan = (lines.length - 1) * lineHeight + finalFontSize;
+    const totalTextSpan = (lines.length - 1) * lineHeight + baseFontSize;
     
     // Distribute any extra space (lineHeight padding / safetyBuffer) symmetrically at top and bottom
     const offsetToCenter = (totalTextHeight - totalTextSpan) / 2;
@@ -427,7 +436,7 @@ const renderTextOnCanvas = (
         ctx.fillText(line, textDrawX, lineY);
     });
     
-    // RESTORE CONTEXT (Undo rotation/translation)
+    // RESTORE CONTEXT (Undo rotation/translation/scaling)
     ctx.restore();
 };
 
