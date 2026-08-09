@@ -14,6 +14,7 @@ export interface ScriptLine {
 export interface ScriptFile {
   name: string;
   content: ScriptLine[];
+  rawText?: string;
 }
 
 export interface MangaChapter {
@@ -24,8 +25,10 @@ export interface MangaChapter {
   chapterNumber: number; // For sorting
   script?: ScriptLine[]; // Flat list of all dialogues
   scriptFileName?: string; // Persist the imported script file name
+  rawText?: string; // Persist the raw script text for positioning
   availableScripts?: ScriptFile[]; // All scripts found in the import
   lastScriptIndex?: number; // Persist where we left off in the script
+  lastOpenedPageIndex?: number; // Persist last opened page index
   placedTexts?: Record<string, PlacedDialogue[]>; // pageName -> dialogues
   drawings?: Record<string, PenStroke[]>; // pageName -> strokes
   history?: HistoryState[]; // Persist Undo Stack
@@ -38,6 +41,8 @@ export interface PenStroke {
   color: BackgroundColor; // 'white' | 'black'
   size: number; // Relative size
   isEraser: boolean;
+  isRect?: boolean;
+  rect?: { x: number; y: number; w: number; h: number };
 }
 
 export interface MangaPage {
@@ -95,5 +100,6 @@ export interface PlacedDialogue {
 
 export enum ViewState {
   LIBRARY = 'LIBRARY',
+  PAGE_LIST = 'PAGE_LIST',
   READER = 'READER',
 }

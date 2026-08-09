@@ -33,7 +33,7 @@ interface DraggableTextProps {
   scale?: number;
 }
 
-const getSvgPathForShape = (shape: string): string => {
+export const getSvgPathForShape = (shape: string): string => {
   switch (shape) {
     case 'cloud':
       return "M 25 15 A 12 12 0 0 1 45 12 A 15 15 0 0 1 70 12 A 12 12 0 0 1 85 20 A 12 12 0 0 1 92 40 A 12 12 0 0 1 90 65 A 12 12 0 0 1 75 85 A 18 18 0 0 1 45 88 A 15 15 0 0 1 20 82 A 12 12 0 0 1 8 60 A 12 12 0 0 1 10 35 A 12 12 0 0 1 25 15 Z";

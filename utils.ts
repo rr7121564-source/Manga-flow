@@ -1,4 +1,4 @@
-import { MangaChapter, ScriptLine } from './types';
+import { MangaChapter, ScriptLine, PlacedDialogue, PenStroke, BackgroundColor, TextAlign, TextShape } from './types';
 
 // Regex to extract chapter number
 export const parseChapterName = (filename: string): { displayName: string; number: number } => {
@@ -536,4 +536,538 @@ export const parseScript = (text: string): ScriptLine[] => {
   });
 
   return dialogues;
+};
+
+// --- JSON Dialogue Script Parser & Auto-Placement ---
+
+export interface ParsedJsonScriptResult {
+  scriptLines: ScriptLine[];
+  placedTextsMap: Record<number, PlacedDialogue[]>; // page_number (1-indexed) -> PlacedDialogue[]
+  drawingsMap: Record<number, PenStroke[]>; // page_number (1-indexed) -> PenStroke[]
+}
+
+export const parseJsonDialogueScript = (
+  json: any, 
+  options?: ScriptParseOptions
+): ParsedJsonScriptResult => {
+  const scriptLines: ScriptLine[] = [];
+  const placedTextsMap: Record<number, PlacedDialogue[]> = {};
+  const drawingsMap: Record<number, PenStroke[]> = {};
+  let lineCounter = 1;
+
+  if (!json || typeof json !== 'object') {
+    return { scriptLines, placedTextsMap, drawingsMap };
+  }
+
+  let pagesArray: any[] = [];
+
+  if (Array.isArray(json)) {
+    if (json.length > 0 && (json[0].tr || json[0].src || json[0].box || json[0].text)) {
+      pagesArray = [{ page: 1, dialogues: json }];
+    } else {
+      pagesArray = json;
+    }
+  } else if (json.document && Array.isArray(json.document.chapters)) {
+    json.document.chapters.forEach((ch: any) => {
+      if (ch && Array.isArray(ch.pages)) {
+        pagesArray.push(...ch.pages);
+      }
+    });
+  } else if (Array.isArray(json.chapters)) {
+    json.chapters.forEach((ch: any) => {
+      if (ch && Array.isArray(ch.pages)) {
+        pagesArray.push(...ch.pages);
+      }
+    });
+  } else if (Array.isArray(json.pages)) {
+    pagesArray = json.pages;
+  } else if (Array.isArray(json.texts)) {
+    pagesArray = [{ page_number: 1, texts: json.texts }];
+  } else if (Array.isArray(json.dialogues)) {
+    pagesArray = [{ page_number: 1, dialogues: json.dialogues }];
+  }
+
+  pagesArray.forEach((pageObj, pageIndex) => {
+    if (!pageObj || typeof pageObj !== 'object') return;
+
+    let pageNum = pageIndex + 1;
+    if (pageObj.page !== undefined && pageObj.page !== null) {
+      const parsed = typeof pageObj.page === 'number' 
+        ? pageObj.page 
+        : parseInt(String(pageObj.page).replace(/\D+/g, ''), 10);
+      if (!isNaN(parsed) && parsed > 0) {
+        pageNum = parsed;
+      }
+    } else if (pageObj.page_number !== undefined && pageObj.page_number !== null) {
+      const parsed = typeof pageObj.page_number === 'number' 
+        ? pageObj.page_number 
+        : parseInt(String(pageObj.page_number).replace(/\D+/g, ''), 10);
+      if (!isNaN(parsed) && parsed > 0) {
+        pageNum = parsed;
+      }
+    } else if (pageObj.pageNumber !== undefined && pageObj.pageNumber !== null) {
+      const parsed = typeof pageObj.pageNumber === 'number'
+        ? pageObj.pageNumber
+        : parseInt(String(pageObj.pageNumber).replace(/\D+/g, ''), 10);
+      if (!isNaN(parsed) && parsed > 0) {
+        pageNum = parsed;
+      }
+    }
+
+    let pageW = 800;
+    let pageH = 2200;
+    if (Array.isArray(pageObj.size) && pageObj.size.length >= 2) {
+      pageW = Number(pageObj.size[0]) || 800;
+      pageH = Number(pageObj.size[1]) || 2200;
+    } else {
+      pageW = Number(pageObj.page_width || pageObj.pageWidth || pageObj.width || 800);
+      pageH = Number(pageObj.page_height || pageObj.pageHeight || pageObj.height || 2200);
+    }
+
+    const textsList = pageObj.dialogues || pageObj.texts || pageObj.lines || [];
+
+    if (!Array.isArray(textsList)) return;
+
+    const placedForThisPage: PlacedDialogue[] = [];
+
+    textsList.forEach((t: any) => {
+      if (!t || typeof t !== 'object') return;
+
+      // Prioritize 'tr' (translated text) over 'translation', 'src', 'source_text', 'text'
+      const rawText = (t.tr !== undefined && t.tr !== null && String(t.tr).trim() !== '')
+        ? String(t.tr).trim()
+        : ((t.translation !== undefined && t.translation !== null && String(t.translation).trim() !== '')
+            ? String(t.translation).trim()
+            : ((t.src !== undefined && t.src !== null && String(t.src).trim() !== '')
+                ? String(t.src).trim()
+                : ((t.source_text !== undefined && t.source_text !== null && String(t.source_text).trim() !== '')
+                    ? String(t.source_text).trim()
+                    : (t.text !== undefined && t.text !== null ? String(t.text).trim() : ''))));
+
+      if (!rawText) return;
+
+      const cleanedText = normalizeText(rawText);
+
+      scriptLines.push({
+        index: (lineCounter++).toString(),
+        text: cleanedText
+      });
+
+      // Center point "c" [cx, cy]
+      let cx: number | undefined;
+      let cy: number | undefined;
+
+      if (Array.isArray(t.c) && t.c.length >= 2) {
+        cx = Number(t.c[0]);
+        cy = Number(t.c[1]);
+      } else if (t.c && typeof t.c === 'object') {
+        cx = Number(t.c.cx ?? t.c.x);
+        cy = Number(t.c.cy ?? t.c.y);
+      }
+
+      // Bounding box [x, y, w, h] (Tight original text rectangle)
+      let boxX: number | undefined;
+      let boxY: number | undefined;
+      let boxW: number | undefined;
+      let boxH: number | undefined;
+
+      if (Array.isArray(t.box) && t.box.length >= 4) {
+        boxX = Number(t.box[0]);
+        boxY = Number(t.box[1]);
+        boxW = Number(t.box[2]);
+        boxH = Number(t.box[3]);
+      } else if (t.box && typeof t.box === 'object' && typeof t.box.x === 'number') {
+        boxX = Number(t.box.x);
+        boxY = Number(t.box.y);
+        boxW = Number(t.box.width ?? t.box.w);
+        boxH = Number(t.box.height ?? t.box.h);
+      } else if (Array.isArray(t.bbox) && t.bbox.length >= 4) {
+        boxX = Number(t.bbox[0]);
+        boxY = Number(t.bbox[1]);
+        boxW = Number(t.bbox[2]);
+        boxH = Number(t.bbox[3]);
+      } else if (t.bbox && typeof t.bbox === 'object' && typeof t.bbox.x === 'number') {
+        boxX = Number(t.bbox.x);
+        boxY = Number(t.bbox.y);
+        boxW = Number(t.bbox.width ?? t.bbox.w);
+        boxH = Number(t.bbox.height ?? t.bbox.h);
+      } else if (t.normalized_bbox && typeof t.normalized_bbox.x === 'number') {
+        boxX = Number(t.normalized_bbox.x) * pageW;
+        boxY = Number(t.normalized_bbox.y) * pageH;
+        boxW = Number(t.normalized_bbox.width) * pageW;
+        boxH = Number(t.normalized_bbox.height) * pageH;
+      } else if (t.container?.bbox && typeof t.container.bbox.x === 'number') {
+        boxX = Number(t.container.bbox.x);
+        boxY = Number(t.container.bbox.y);
+        boxW = Number(t.container.bbox.width);
+        boxH = Number(t.container.bbox.height);
+      } else if (Array.isArray(t.polygon) && t.polygon.length > 0) {
+        const xs = t.polygon.map((p: any) => p.x).filter((x: any) => typeof x === 'number');
+        const ys = t.polygon.map((p: any) => p.y).filter((y: any) => typeof y === 'number');
+        if (xs.length > 0 && ys.length > 0) {
+          const minX = Math.min(...xs);
+          const maxX = Math.max(...xs);
+          const minY = Math.min(...ys);
+          const maxY = Math.max(...ys);
+          boxX = minX;
+          boxY = minY;
+          boxW = maxX - minX;
+          boxH = maxY - minY;
+        }
+      }
+
+      // Calculate center from box if c is not provided
+      if (cx === undefined && boxX !== undefined && boxW !== undefined) {
+        cx = boxX + boxW / 2;
+      }
+      if (cy === undefined && boxY !== undefined && boxH !== undefined) {
+        cy = boxY + boxH / 2;
+      }
+
+      // Bounding mask [x, y, w, h] (Recommended erase area)
+      let maskX: number | undefined;
+      let maskY: number | undefined;
+      let maskW: number | undefined;
+      let maskH: number | undefined;
+
+      if (Array.isArray(t.mask) && t.mask.length >= 4) {
+        maskX = Number(t.mask[0]);
+        maskY = Number(t.mask[1]);
+        maskW = Number(t.mask[2]);
+        maskH = Number(t.mask[3]);
+      } else if (t.mask && typeof t.mask === 'object' && typeof t.mask.x === 'number') {
+        maskX = Number(t.mask.x);
+        maskY = Number(t.mask.y);
+        maskW = Number(t.mask.width ?? t.mask.w);
+        maskH = Number(t.mask.height ?? t.mask.h);
+      } else if (boxX !== undefined && boxY !== undefined && boxW !== undefined && boxH !== undefined) {
+        // Fallback mask: expand tight box by 8px on all sides while keeping center
+        maskW = boxW + 16;
+        maskH = boxH + 16;
+        maskX = (cx !== undefined) ? cx - maskW / 2 : boxX - 8;
+        maskY = (cy !== undefined) ? cy - maskH / 2 : boxY - 8;
+      }
+
+      let xPercent = 50;
+      let yPercent = 50;
+      let widthPercent = 30;
+      let heightPercent: number | undefined = undefined;
+
+      if (cx !== undefined && pageW > 0) {
+        xPercent = Number(((cx / pageW) * 100).toFixed(3));
+      }
+      if (cy !== undefined && pageH > 0) {
+        yPercent = Number(((cy / pageH) * 100).toFixed(3));
+      }
+
+      if (boxW !== undefined && pageW > 0) {
+        widthPercent = Number(((boxW / pageW) * 100).toFixed(3));
+      } else if (maskW !== undefined && pageW > 0) {
+        widthPercent = Number(((maskW / pageW) * 100).toFixed(3));
+      }
+
+      if (boxH !== undefined && pageH > 0) {
+        heightPercent = Number(((boxH / pageH) * 100).toFixed(3));
+      } else if (maskH !== undefined && pageH > 0) {
+        heightPercent = Number(((maskH / pageH) * 100).toFixed(3));
+      }
+
+      // Font size (fs) specified as pixel value relative to page width
+      let customFontSize = 2.2;
+      if (t.fs && !isNaN(Number(t.fs)) && pageW > 0) {
+        customFontSize = Number(((Number(t.fs) / pageW) * 100).toFixed(3));
+      }
+
+
+
+      const dialogueType = String(t.type || '').toLowerCase();
+      const isItalic = dialogueType === 'thought' || dialogueType === 'whisper';
+      const isBold = dialogueType === 'shout';
+
+      const dialogueItem: PlacedDialogue = {
+        id: t.id || `p${pageNum}_t${lineCounter}_${Math.random().toString(36).substring(2, 7)}`,
+        text: cleanedText,
+        x: Number(xPercent.toFixed(3)),
+        y: Number(yPercent.toFixed(3)),
+        fontSize: customFontSize,
+        scale: 1.0,
+        width: Number(widthPercent.toFixed(3)),
+        height: heightPercent !== undefined ? Number(heightPercent.toFixed(3)) : undefined,
+        rotation: 0,
+        shape: 'rectangle',
+        textAlign: 'center',
+        strokeWidth: 0, // No stroke outline on textbox
+        backgroundColor: 'transparent', // Transparent textbox as white mask is drawn on drawing layer underneath
+        textColor: '#000000', // Black text color
+        paddingX: 4,
+        paddingY: 4,
+        fontStyle: isItalic ? 'italic' : 'normal',
+        fontWeight: isBold ? 'bold' : 'normal',
+        fontFamily: options?.defaultFontFamily || 'CCWildWords',
+        lineHeight: 1
+      };
+
+      placedForThisPage.push(dialogueItem);
+    });
+
+    if (placedForThisPage.length > 0) {
+      if (!placedTextsMap[pageNum]) {
+        placedTextsMap[pageNum] = [];
+      }
+      placedTextsMap[pageNum].push(...placedForThisPage);
+    }
+  });
+
+  return { scriptLines, placedTextsMap, drawingsMap };
+};
+
+export interface ScriptParseOptions {
+  defaultFontFamily?: string;
+  defaultFontSize?: number;
+  defaultTextColor?: string;
+  defaultBgColor?: BackgroundColor | 'transparent' | 'auto';
+  defaultFontWeight?: 'normal' | 'bold';
+  defaultFontStyle?: 'normal' | 'italic';
+  defaultTextAlign?: TextAlign;
+  defaultShape?: TextShape;
+  defaultStrokeWidth?: number;
+  defaultPaddingX?: number;
+  defaultPaddingY?: number;
+  defaultLineHeight?: number;
+}
+
+export const parsePositionalTextScript = (
+  text: string,
+  options?: ScriptParseOptions
+): ParsedJsonScriptResult => {
+  const scriptLines: ScriptLine[] = [];
+  const placedTextsMap: Record<number, PlacedDialogue[]> = {};
+  const drawingsMap: Record<number, PenStroke[]> = {};
+
+  if (!text) return { scriptLines, placedTextsMap, drawingsMap };
+
+  const cleanText = convertHomoglyphs(text);
+  const lines = cleanText.split(/\r?\n/);
+
+  let currentPage = 1;
+  let currentPageW = 800;
+  let currentPageH = 2200;
+  let globalPageW = 800;
+  let globalPageH = 2200;
+  let hasSetGlobalSize = false;
+  let lineCounter = 1;
+
+  const pageHeaderRegex = /^(?:\[?\s*Page\s*[:\-\s]\s*(\d+)\s*\]?)/i;
+  const pageSizeRegex = /(?:Page\s*Size|Dimensions|Size)?\s*[:\=]?\s*\[?\s*(\d{3,5})\s*[\x20\t]*[×xX*\,]\s*[\x20\t]*(\d{3,5})\s*\]?/i;
+  const dialoguePosRegex = /^(?:Dialogue\s*\d+\s*)?(?:Pos|Position|Loc|Center)?\s*[\[\(]\s*(\d+(?:\.\d+)?)\s*[\,;\s]\s*(\d+(?:\.\d+)?)\s*[\]\)]\s*[:\=\-]\s*(.+)$/i;
+
+  lines.forEach(rawLine => {
+    const line = rawLine.trim();
+    if (!line) return;
+
+    if (/^\[?\s*CHAPTER\b/i.test(line)) {
+      return;
+    }
+
+    if (/^no\s*dialogue/i.test(line)) {
+      return;
+    }
+
+    const pageMatch = line.match(pageHeaderRegex);
+    if (pageMatch) {
+      const pNum = parseInt(pageMatch[1], 10);
+      if (!isNaN(pNum) && pNum > 0) {
+        currentPage = pNum;
+        currentPageW = hasSetGlobalSize ? globalPageW : 800;
+        currentPageH = hasSetGlobalSize ? globalPageH : 2200;
+      }
+    }
+
+    const sizeMatch = line.match(pageSizeRegex);
+    if (sizeMatch && !line.includes('Pos [') && !line.includes('Pos(')) {
+      const w = parseInt(sizeMatch[1], 10);
+      const h = parseInt(sizeMatch[2], 10);
+      if (!isNaN(w) && w > 0 && !isNaN(h) && h > 0) {
+        currentPageW = w;
+        currentPageH = h;
+        if (!hasSetGlobalSize) {
+          globalPageW = w;
+          globalPageH = h;
+          hasSetGlobalSize = true;
+        }
+      }
+      if (!line.includes(':') || line.toLowerCase().startsWith('page') || line.toLowerCase().startsWith('size')) {
+        return;
+      }
+    }
+
+    const dialogueMatch = line.match(dialoguePosRegex);
+    if (dialogueMatch) {
+      const cx = parseFloat(dialogueMatch[1]);
+      const cy = parseFloat(dialogueMatch[2]);
+      const dialogueText = dialogueMatch[3].trim();
+
+      if (dialogueText) {
+        if (cx > currentPageW) {
+          currentPageW = Math.ceil(cx * 1.3);
+        }
+        if (cy > currentPageH) {
+          currentPageH = Math.ceil(cy * 1.2);
+        }
+
+        const xPercent = (cx / currentPageW) * 100;
+        const yPercent = (cy / currentPageH) * 100;
+
+        const textLen = dialogueText.length;
+        const estWidthPx = Math.max(100, Math.min(currentPageW * 0.45, textLen * 13));
+        const estHeightPx = Math.max(40, Math.ceil(textLen / 20) * 32);
+
+        const maskW = estWidthPx + 20;
+        const maskH = estHeightPx + 20;
+        const maskX = cx - maskW / 2;
+        const maskY = cy - maskH / 2;
+
+
+
+        const dialogueItem: PlacedDialogue = {
+          id: `p${currentPage}_d${lineCounter}_${Math.random().toString(36).substring(2, 7)}`,
+          text: dialogueText,
+          x: Number(xPercent.toFixed(3)),
+          y: Number(yPercent.toFixed(3)),
+          fontSize: options?.defaultFontSize ?? 2.2,
+          scale: 1.0,
+          width: Number(((estWidthPx / currentPageW) * 100).toFixed(3)),
+          height: Number(((estHeightPx / currentPageH) * 100).toFixed(3)),
+          rotation: 0,
+          shape: options?.defaultShape || 'rectangle',
+          textAlign: options?.defaultTextAlign || 'center',
+          strokeWidth: options?.defaultStrokeWidth ?? 0,
+          backgroundColor: options?.defaultBgColor || 'transparent',
+          textColor: options?.defaultTextColor || '#000000',
+          paddingX: options?.defaultPaddingX ?? 4,
+          paddingY: options?.defaultPaddingY ?? 4,
+          fontStyle: (options?.defaultFontStyle as 'normal' | 'italic') || 'normal',
+          fontWeight: (options?.defaultFontWeight as 'normal' | 'bold') || 'normal',
+          fontFamily: options?.defaultFontFamily || 'CCWildWords',
+          lineHeight: options?.defaultLineHeight ?? 1
+        };
+
+        if (!placedTextsMap[currentPage]) {
+          placedTextsMap[currentPage] = [];
+        }
+        placedTextsMap[currentPage].push(dialogueItem);
+
+        scriptLines.push({
+          index: lineCounter.toString(),
+          text: normalizeText(dialogueText)
+        });
+
+        lineCounter++;
+      }
+    }
+  });
+
+  return { scriptLines, placedTextsMap, drawingsMap };
+};
+
+export const parseScriptContent = (
+  text: string, 
+  options?: ScriptParseOptions
+): ParsedJsonScriptResult => {
+  if (!text) return { scriptLines: [], placedTextsMap: {}, drawingsMap: {} };
+  
+  const cleanText = convertHomoglyphs(text).trim();
+  
+  if ((cleanText.startsWith('{') || cleanText.startsWith('[')) &&
+      (cleanText.includes('"document"') || cleanText.includes('"pages"') || cleanText.includes('"texts"') || cleanText.includes('"chapters"') || cleanText.includes('"translation"') || cleanText.includes('"dialogues"') || cleanText.includes('"tr"') || cleanText.includes('"box"'))) {
+    try {
+      const parsedJson = JSON.parse(cleanText);
+      const jsonResult = parseJsonDialogueScript(parsedJson, options);
+      if (jsonResult.scriptLines.length > 0 || Object.keys(jsonResult.placedTextsMap).length > 0) {
+        return jsonResult;
+      }
+    } catch (e) {
+      console.warn("Script text appeared to be JSON but failed to parse:", e);
+    }
+  }
+
+  // Check for positional non-JSON text script
+  if (/Pos\s*[\[\(]|\[\s*\d+\s*[\,;]\s*\d+\s*\]|\bPage\s*[:\d]/i.test(cleanText)) {
+    const posResult = parsePositionalTextScript(cleanText, options);
+    if (Object.keys(posResult.placedTextsMap).length > 0 || posResult.scriptLines.length > 0) {
+      return posResult;
+    }
+  }
+
+  // Fallback to plain text script parsing
+  const scriptLines = parseScript(text);
+  return { scriptLines, placedTextsMap: {}, drawingsMap: {} };
+};
+
+export const mapPlacedTextsToPages = (
+  placedTextsMap: Record<number, PlacedDialogue[]>,
+  pageFilenames: string[]
+): Record<string, PlacedDialogue[]> => {
+  const result: Record<string, PlacedDialogue[]> = {};
+  if (!pageFilenames || pageFilenames.length === 0) return result;
+
+  const sortedPageNames = sortPageNames([...pageFilenames]);
+
+  Object.entries(placedTextsMap).forEach(([pageNumStr, dialogues]) => {
+    const pageNum = Number(pageNumStr);
+    if (isNaN(pageNum) || dialogues.length === 0) return;
+
+    let targetFilename: string | undefined;
+
+    // Direct 1-based index mapping
+    if (pageNum >= 1 && pageNum <= sortedPageNames.length) {
+      targetFilename = sortedPageNames[pageNum - 1];
+    } else {
+      // Fallback pattern matching
+      const numStr = pageNum < 10 ? `0${pageNum}` : `${pageNum}`;
+      targetFilename = sortedPageNames.find(f => {
+        const lower = f.toLowerCase();
+        return lower.includes(`p${numStr}`) || lower.includes(`_${numStr}`) || lower.includes(`page${pageNum}`);
+      });
+    }
+
+    if (targetFilename) {
+      result[targetFilename] = dialogues;
+    }
+  });
+
+  return result;
+};
+
+export const mapDrawingsToPages = (
+  drawingsMap: Record<number, PenStroke[]>,
+  pageFilenames: string[]
+): Record<string, PenStroke[]> => {
+  const result: Record<string, PenStroke[]> = {};
+  if (!pageFilenames || pageFilenames.length === 0) return result;
+
+  const sortedPageNames = sortPageNames([...pageFilenames]);
+
+  Object.entries(drawingsMap).forEach(([pageNumStr, strokes]) => {
+    const pageNum = Number(pageNumStr);
+    if (isNaN(pageNum) || strokes.length === 0) return;
+
+    let targetFilename: string | undefined;
+
+    if (pageNum >= 1 && pageNum <= sortedPageNames.length) {
+      targetFilename = sortedPageNames[pageNum - 1];
+    } else {
+      const numStr = pageNum < 10 ? `0${pageNum}` : `${pageNum}`;
+      targetFilename = sortedPageNames.find(f => {
+        const lower = f.toLowerCase();
+        return lower.includes(`p${numStr}`) || lower.includes(`_${numStr}`) || lower.includes(`page${pageNum}`);
+      });
+    }
+
+    if (targetFilename) {
+      result[targetFilename] = strokes;
+    }
+  });
+
+  return result;
 };

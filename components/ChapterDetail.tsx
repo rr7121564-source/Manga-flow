@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { ArrowLeft, Loader2, ImageIcon, FileText, Check } from 'lucide-react';
 import { MangaChapter } from '../types';
 import { getZipFileNames, getImageBlob } from '../services/zipService';
-import { sortPageNames, parseScript } from '../utils';
+import { sortPageNames, parseScript, parseScriptContent, mapPlacedTextsToPages } from '../utils';
 import { Button } from './Button';
 
 interface ChapterDetailProps {
@@ -78,10 +78,34 @@ export const ChapterDetail: React.FC<ChapterDetailProps> = ({ chapter, onBack, o
     if (!file) return;
 
     const text = await file.text();
-    const parsed = parseScript(text);
-    onUpdateChapter(chapter.id, { script: parsed });
-    setShowImportToast(`Imported ${parsed.length} dialogues successfully!`);
+    const { scriptLines, placedTextsMap } = parseScriptContent(text);
+    
+    let updatedPlacedTexts = { ...(chapter.placedTexts || {}) };
+    let placedCount = 0;
+    let pagesCount = 0;
+
+    if (placedTextsMap && Object.keys(placedTextsMap).length > 0) {
+      const pageMapped = mapPlacedTextsToPages(placedTextsMap, pages);
+      updatedPlacedTexts = { ...updatedPlacedTexts, ...pageMapped };
+      Object.values(pageMapped).forEach(list => {
+        placedCount += list.length;
+      });
+      pagesCount = Object.keys(pageMapped).length;
+    }
+
+    onUpdateChapter(chapter.id, { 
+      script: scriptLines, 
+      scriptFileName: file.name,
+      placedTexts: updatedPlacedTexts 
+    });
+
+    if (placedCount > 0) {
+      setShowImportToast(`Imported & auto-placed ${placedCount} dialogues across ${pagesCount} pages!`);
+    } else {
+      setShowImportToast(`Imported ${scriptLines.length} dialogues successfully!`);
+    }
     setTimeout(() => setShowImportToast(null), 3000);
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   return (
@@ -107,7 +131,7 @@ export const ChapterDetail: React.FC<ChapterDetailProps> = ({ chapter, onBack, o
             type="file" 
             ref={fileInputRef} 
             onChange={handleScriptUpload} 
-            accept=".txt,.vtt,.srt,.ass" 
+            accept=".txt,.vtt,.srt,.ass,.json" 
             className="hidden" 
         />
         <Button 

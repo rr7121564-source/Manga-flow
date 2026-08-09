@@ -3,7 +3,7 @@ import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
-import { parseScript, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs } from '../utils';
+import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs } from '../utils';
 import { DraggableText } from './DraggableText';
 import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
@@ -43,7 +43,8 @@ const PageItem = React.memo(({
     onApplyPreset,
     onEditPreset,
     onNewPreset,
-    filterString
+    filterString,
+    removePageGap
 }: any) => {
     
     const containerRef = useRef<HTMLDivElement>(null);
@@ -65,14 +66,15 @@ const PageItem = React.memo(({
     const containerStyle: React.CSSProperties = mode === 'manga' 
         ? { 
             flexShrink: 0, 
-            width: '100vw', 
-            height: scale > 1.01 ? 'auto' : '100%', 
-            minHeight: '100%',
+            height: '100%', 
+            maxHeight: '100%',
+            width: 'auto', 
             scrollSnapAlign: 'start',
-            display: 'block', 
+            display: 'flex', 
+            alignItems: 'center',
+            justifyContent: 'center',
             position: 'relative',
-            overflowY: (scale > 1.01 || isDrawingMode) ? 'visible' : 'auto', 
-            overflowX: 'hidden',
+            overflow: 'hidden', 
             backgroundColor: '#000',
             touchAction: shouldLockScroll ? 'none' : 'manipulation'
           }
@@ -80,19 +82,30 @@ const PageItem = React.memo(({
             position: 'relative', 
             width: '100%', 
             marginBottom: '0', 
+            marginTop: (index > 0 && removePageGap) ? '-1px' : '0',
             display: 'block',
             touchAction: shouldLockScroll ? 'none' : 'manipulation'
           };
 
-    const imgStyle: React.CSSProperties = {
-        width: '100%',
-        height: 'auto',
-        display: 'block',
-        minHeight: mode === 'manga' ? '100%' : 'auto',
-        touchAction: shouldLockScroll ? 'none' : 'manipulation',
-        WebkitTouchCallout: 'none',
-        filter: filterString || undefined
-    };
+    const imgStyle: React.CSSProperties = mode === 'manga'
+        ? {
+            height: '100%',
+            maxHeight: '100%',
+            width: 'auto',
+            objectFit: 'contain',
+            display: 'block',
+            touchAction: shouldLockScroll ? 'none' : 'manipulation',
+            WebkitTouchCallout: 'none',
+            filter: filterString || undefined
+          }
+        : {
+            width: '100%',
+            height: 'auto',
+            display: 'block',
+            touchAction: shouldLockScroll ? 'none' : 'manipulation',
+            WebkitTouchCallout: 'none',
+            filter: filterString || undefined
+          };
 
     return (
         <div 
@@ -102,11 +115,11 @@ const PageItem = React.memo(({
                 containerRef.current = el;
                 setPageRef(pageName, el); 
             }} 
-            className={`bg-gray-900 ${mode === 'webtoon' ? 'overflow-hidden' : ''}`} 
+            className={`${removePageGap ? 'bg-transparent' : 'bg-gray-900'} ${mode === 'webtoon' ? 'overflow-hidden' : ''}`} 
             style={containerStyle}
         >
             {imageSrc ? (
-                <div className="relative w-full min-h-full">
+                <div className={mode === 'manga' ? "relative h-full w-auto flex items-center justify-center shrink-0" : "relative w-full"}>
                     <img 
                         src={imageSrc} 
                         alt="page" 
@@ -187,7 +200,8 @@ const PageItem = React.memo(({
         prev.isDrawingMode === next.isDrawingMode &&
         prev.mode === next.mode &&
         prev.scale === next.scale &&
-        prev.filterString === next.filterString
+        prev.filterString === next.filterString &&
+        prev.removePageGap === next.removePageGap
     );
 });
 
@@ -198,6 +212,7 @@ interface ReaderProps {
   mode: ReadingMode;
   onBack: () => void;
   onUpdateChapter: (id: string, data: Partial<MangaChapter>) => void;
+  initialPageIndex?: number;
 }
 
 const DEFAULT_PRESETS: import('../types').TextPreset[] = [];
@@ -648,10 +663,10 @@ const SliderControlsPanel: React.FC<SliderControlsPanelProps> = ({
   );
 };
 
-export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack, onUpdateChapter }) => {
+export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack, onUpdateChapter, initialPageIndex }) => {
   // Page State
   const [allPages, setAllPages] = useState<string[]>([]);
-  const [currentPageIndex, setCurrentPageIndex] = useState(0); 
+  const [currentPageIndex, setCurrentPageIndex] = useState(initialPageIndex || 0); 
   const [isLoadingPages, setIsLoadingPages] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadProgress, setLoadProgress] = useState(0); // 0 to 100
@@ -660,6 +675,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   // Script
   const [scriptLines, setScriptLines] = useState<ScriptLine[]>(chapter.script || []);
   const [currentScriptChapterId, setCurrentScriptChapterId] = useState<string>(chapter.scriptFileName || chapter.id);
+  const [currentRawScriptText, setCurrentRawScriptText] = useState<string>(chapter.rawText || (chapter.availableScripts?.find(s => s.name === (chapter.scriptFileName || chapter.id))?.rawText) || '');
   const [showScriptSelector, setShowScriptSelector] = useState(false);
   const [currentScriptIndex, setCurrentScriptIndex] = useState(chapter.lastScriptIndex || 0); 
   const [isScriptMinimized, setScriptMinimized] = useState(true);
@@ -1033,9 +1049,35 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   useEffect(() => {
       setScriptLines(chapter.script || []);
       setCurrentScriptChapterId(chapter.scriptFileName || chapter.id);
-  }, [chapter.id, chapter.scriptFileName]);
+      setCurrentRawScriptText(chapter.rawText || (chapter.availableScripts?.find(s => s.name === (chapter.scriptFileName || chapter.id))?.rawText) || '');
+  }, [chapter.id, chapter.scriptFileName, chapter.rawText]);
+
+  const prevPageIndexRef = useRef<number | undefined>(currentPageIndex);
+  const prevModeRef = useRef<string>(mode);
 
   useEffect(() => { viewStateRef.current = { scale, translate }; }, [scale, translate]);
+  
+  // Reset zoom & pan to exact center ONLY when changing pages or loading manga view
+  useEffect(() => {
+    if (prevPageIndexRef.current !== currentPageIndex || prevModeRef.current !== mode) {
+      if (mode === 'manga') {
+        setScale(1);
+        setTranslate({ x: 0, y: 0 });
+        viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
+        if (contentRef.current) {
+          contentRef.current.style.transform = 'translate(0px, 0px) scale(1)';
+        }
+      }
+      prevPageIndexRef.current = currentPageIndex;
+      prevModeRef.current = mode;
+    }
+  }, [currentPageIndex, mode]);
+
+  useEffect(() => {
+    if (chapter?.id && currentPageIndex !== undefined && chapter.lastOpenedPageIndex !== currentPageIndex) {
+      onUpdateChapter(chapter.id, { lastOpenedPageIndex: currentPageIndex });
+    }
+  }, [currentPageIndex, chapter?.id, chapter?.lastOpenedPageIndex, onUpdateChapter]);
   useEffect(() => { placedTextsRef.current = placedTexts; }, [placedTexts]);
   useEffect(() => { drawingsRef.current = drawings; }, [drawings]);
   useEffect(() => { scriptIndexRef.current = currentScriptIndex; }, [currentScriptIndex]);
@@ -1316,6 +1358,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       pageDrawings.forEach(stroke => {
+          if (stroke.isRect && stroke.rect) {
+              const r = stroke.rect;
+              ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
+              ctx.fillStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF';
+              ctx.fillRect(
+                  (r.x / 100) * canvas.width,
+                  (r.y / 100) * canvas.height,
+                  (r.w / 100) * canvas.width,
+                  (r.h / 100) * canvas.height
+              );
+              ctx.globalCompositeOperation = 'source-over';
+              return;
+          }
           if (stroke.points.length < 2) return;
           ctx.beginPath();
           ctx.lineCap = 'round';
@@ -1478,8 +1533,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setScriptLines(content);
       setCurrentScriptChapterId(name);
       setShowScriptSelector(false);
+      const selectedScriptObj = chapter.availableScripts?.find(s => s.name === name);
+      const rawText = selectedScriptObj?.rawText || '';
+      setCurrentRawScriptText(rawText);
       // Persist the selected script to the chapter data
-      onUpdateChapter(chapter.id, { script: content, scriptFileName: name });
+      onUpdateChapter(chapter.id, { script: content, scriptFileName: name, rawText });
   };
   const handleMergeUp = (e: React.MouseEvent, index: number) => { e.stopPropagation(); if (index <= 0) return; const newScript = [...scriptLines]; newScript[index - 1] = { ...newScript[index - 1], text: `${newScript[index - 1].text} ${newScript[index].text}` }; newScript.splice(index, 1); updateScriptWithHistory(newScript); if (currentScriptIndex >= index) setCurrentScriptIndex(Math.max(0, currentScriptIndex - 1)); };
   const handleMergeDown = (e: React.MouseEvent, index: number) => { e.stopPropagation(); if (index >= scriptLines.length - 1) return; const newScript = [...scriptLines]; newScript[index] = { ...newScript[index], text: `${newScript[index].text} ${newScript[index + 1].text}` }; newScript.splice(index + 1, 1); updateScriptWithHistory(newScript); };
@@ -1498,18 +1556,89 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
   };
 
+  const handleAutoPaste = () => {
+    const rawTextToUse = currentRawScriptText || (chapter.availableScripts?.find(s => s.name === currentScriptChapterId)?.rawText) || '';
+
+    const { placedTextsMap } = parseScriptContent(rawTextToUse, {
+      defaultFontFamily,
+      defaultFontSize,
+      defaultTextColor,
+      defaultBgColor,
+      defaultFontWeight,
+      defaultFontStyle,
+      defaultTextAlign,
+      defaultShape,
+      defaultStrokeWidth,
+      defaultPaddingX,
+      defaultPaddingY,
+      defaultLineHeight
+    });
+
+    const hasPositionData = placedTextsMap && Object.keys(placedTextsMap).length > 0 && Object.values(placedTextsMap).some(list => list.length > 0);
+
+    if (!hasPositionData) {
+      setShowImportToast("Is dialogue file me position nahi hai");
+      setTimeout(() => setShowImportToast(null), 3500);
+      return;
+    }
+
+    const pageMapped = mapPlacedTextsToPages(placedTextsMap, allPages);
+    let placedCount = 0;
+    const updatedPlacedTexts = { ...placedTexts };
+
+    Object.entries(pageMapped).forEach(([pageName, dialogues]) => {
+      if (dialogues.length > 0) {
+        updatedPlacedTexts[pageName] = [
+          ...(updatedPlacedTexts[pageName] || []),
+          ...dialogues
+        ];
+        placedCount += dialogues.length;
+      }
+    });
+
+    setPlacedTexts(updatedPlacedTexts);
+    addToHistory(updatedPlacedTexts, drawings);
+
+    onUpdateChapter(chapter.id, {
+      placedTexts: updatedPlacedTexts
+    });
+
+    setShowImportToast(`Auto-pasted ${placedCount} dialogues onto pages!`);
+    setTimeout(() => setShowImportToast(null), 3000);
+  };
+
   const handleScriptUpload = async (e: React.ChangeEvent<HTMLInputElement>) => { 
     const file = e.target.files?.[0]; 
     if (!file) return; 
     const text = await file.text(); 
-    const parsed = parseScript(text); 
-    setScriptHistory([parsed]); 
+    const { scriptLines } = parseScriptContent(text, { 
+      defaultFontFamily,
+      defaultFontSize,
+      defaultTextColor,
+      defaultBgColor,
+      defaultFontWeight,
+      defaultFontStyle,
+      defaultTextAlign,
+      defaultShape,
+      defaultStrokeWidth,
+      defaultPaddingX,
+      defaultPaddingY,
+      defaultLineHeight
+    }); 
+    setScriptHistory([scriptLines]); 
     setScriptHistoryIndex(0); 
-    setScriptLines(parsed); // Update local state immediately
+    setScriptLines(scriptLines); // Update local state immediately
     setCurrentScriptChapterId(file.name); // Update the header to show the new script's name/number
-    onUpdateChapter(chapter.id, { script: parsed, scriptFileName: file.name }); 
+    setCurrentRawScriptText(text);
+    
+    onUpdateChapter(chapter.id, { 
+      script: scriptLines, 
+      scriptFileName: file.name,
+      rawText: text
+    }); 
     setCurrentScriptIndex(0); 
-    setShowImportToast(`Imported ${parsed.length} dialogues successfully!`);
+    
+    setShowImportToast(`Imported ${scriptLines.length} dialogues successfully!`);
     setTimeout(() => setShowImportToast(null), 3000);
     if (fileInputRef.current) fileInputRef.current.value = ''; 
   };
@@ -1644,7 +1773,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       finalLineWrap = 1;
                   }
 
-                  const effectiveWidth = selectedText.width * (selectedText.scale || 1.0);
+                  const effectiveWidth = defaultShapeWidth !== null ? defaultShapeWidth : ((selectedText.width !== undefined ? selectedText.width : 20) * (selectedText.scale || 1.0));
                   const calculatedFontSize = Math.max(1.2, Math.min(baseSettings.fontSize, effectiveWidth * 0.12));
 
                   // Create a NEW dialogue object on top of the shape
@@ -1657,6 +1786,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       fontSize: calculatedFontSize,
                       scale: 1.0,
                       width: effectiveWidth,
+                      height: defaultShapeHeight !== null ? defaultShapeHeight : selectedText.height,
                       rotation: selectedText.rotation || 0,
                       shape: selectedText.shape || baseSettings.shape,
                       textAlign: baseSettings.textAlign,
@@ -1758,12 +1888,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             const bounds = await detectBubbleArea(images[pageName], xPercent, yPercent);
             let finalX = bounds ? bounds.x : xPercent; 
             let finalY = bounds ? bounds.y : yPercent; 
-            let finalWidth = bounds ? bounds.width * 0.85 : calculatedWidth; 
-            if (typeof finalLineWrap === 'number' && !bounds) { 
+            let finalWidth = bounds ? bounds.width * 0.85 : (defaultShapeWidth !== null ? defaultShapeWidth : calculatedWidth); 
+            if (typeof finalLineWrap === 'number' && !bounds && defaultShapeWidth === null) { 
                 finalWidth = calculateWidthForLines(textToPaste, finalLineWrap as number, baseSettings.fontSize); 
             } 
             let finalFontSize = bounds ? Math.max(1.5, Math.min(4, bounds.width * 0.15)) : baseSettings.fontSize;
-            let finalHeight = bounds ? bounds.height * 0.85 : calculatedHeight;
+            let finalHeight = bounds ? bounds.height * 0.85 : (defaultShapeHeight !== null ? defaultShapeHeight : calculatedHeight);
             
             const newText: PlacedDialogue = { 
                 id: Math.random().toString(36).substr(2, 9), 
@@ -1805,8 +1935,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               y: yPercent, 
               fontSize: baseSettings.fontSize, 
               scale: 1.0, 
-              width: typeof finalLineWrap === 'number' ? calculateWidthForLines(textToPaste, finalLineWrap as number, baseSettings.fontSize) : calculatedWidth, 
-              height: calculatedHeight,
+              width: defaultShapeWidth !== null ? defaultShapeWidth : (typeof finalLineWrap === 'number' ? calculateWidthForLines(textToPaste, finalLineWrap as number, baseSettings.fontSize) : calculatedWidth), 
+              height: defaultShapeHeight !== null ? defaultShapeHeight : calculatedHeight,
               rotation: 0, 
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
@@ -1839,26 +1969,42 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   const handleZoomReset = () => {
       const container = containerRef.current;
-      if (!container) return;
-      const currentScale = viewStateRef.current.scale;
-      const currentTrans = viewStateRef.current.translate;
-      const cx = window.innerWidth / 2;
-      const cy = window.innerHeight / 2;
-      const contentX = (cx - currentTrans.x) / currentScale;
-      const contentY = (cy - currentTrans.y) / currentScale;
+      const content = contentRef.current;
+      if (!container || !content) return;
 
-      viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
-      setScale(1);
-      setTranslate({ x: 0, y: 0 });
-      if (contentRef.current) contentRef.current.style.transform = 'translate(0px, 0px) scale(1)';
-      
-      container.style.overflowX = mode === 'manga' ? 'auto' : 'hidden';
-      container.style.overflowY = mode === 'webtoon' ? 'auto' : 'hidden';
+      const currentScale = viewStateRef.current.scale;
       
       if (mode === 'webtoon') {
-          container.scrollTop = contentY - (window.innerHeight / 2);
+          const containerRect = container.getBoundingClientRect();
+          const contentRect = content.getBoundingClientRect();
+          const distFromContentTop = (containerRect.top + containerRect.height / 2) - contentRect.top;
+          const unscaledY = currentScale > 0 ? distFromContentTop / currentScale : distFromContentTop;
+
+          viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
+          setScale(1);
+          setTranslate({ x: 0, y: 0 });
+          content.style.transform = 'translate(0px, 0px) scale(1)';
+
+          const targetScrollTop = unscaledY - (containerRect.height / 2);
+          container.scrollTop = Math.max(0, targetScrollTop);
       } else if (mode === 'manga') {
-          container.scrollLeft = contentX - (window.innerWidth / 2);
+          const containerRect = container.getBoundingClientRect();
+          const contentRect = content.getBoundingClientRect();
+          const distFromContentLeft = (containerRect.left + containerRect.width / 2) - contentRect.left;
+          const unscaledX = currentScale > 0 ? distFromContentLeft / currentScale : distFromContentLeft;
+
+          viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
+          setScale(1);
+          setTranslate({ x: 0, y: 0 });
+          content.style.transform = 'translate(0px, 0px) scale(1)';
+
+          const targetScrollLeft = unscaledX - (containerRect.width / 2);
+          container.scrollLeft = Math.max(0, targetScrollLeft);
+      } else {
+          viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
+          setScale(1);
+          setTranslate({ x: 0, y: 0 });
+          content.style.transform = 'translate(0px, 0px) scale(1)';
       }
   };
 
@@ -1883,10 +2029,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const updatedPageTexts = pageTexts.map(t => {
               if (t.id === id) {
                   const updated = { ...t, ...updates };
+                  if (updates.width !== undefined) setDefaultShapeWidth(updates.width);
+                  if (updates.height !== undefined) setDefaultShapeHeight(updates.height);
                   // If it's a shape (empty text), update the default shape properties
                   if (updated.text === "") {
-                      if (updates.width !== undefined) setDefaultShapeWidth(updates.width);
-                      if (updates.height !== undefined) setDefaultShapeHeight(updates.height);
                       if (updates.paddingX !== undefined) setDefaultShapePaddingX(updates.paddingX);
                       if (updates.paddingY !== undefined) setDefaultShapePaddingY(updates.paddingY);
                       if (updates.shape !== undefined) setShapeDefaultShape(updates.shape);
@@ -1975,7 +2121,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               y: pendingTextPosition.y, 
               fontSize: baseSettings.fontSize, 
               scale: 1.0, 
-              width: typeof finalLineWrap === 'number' ? calculateWidthForLines(editingTextValue, finalLineWrap as number, baseSettings.fontSize) : 15, 
+              width: defaultShapeWidth !== null ? defaultShapeWidth : (typeof finalLineWrap === 'number' ? calculateWidthForLines(editingTextValue, finalLineWrap as number, baseSettings.fontSize) : 15), 
+              height: defaultShapeHeight !== null ? defaultShapeHeight : undefined, 
               rotation: 0, 
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
@@ -2120,7 +2267,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       x: pendingTextPosition.x,
                       y: Math.min(95, pendingTextPosition.y + 12),
                       scale: 1.0,
-                      width: 25,
+                      width: defaultShapeWidth !== null ? defaultShapeWidth : 25,
+                      height: defaultShapeHeight !== null ? defaultShapeHeight : undefined,
                       ...baseSettings
                   };
 
@@ -2303,7 +2451,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const handleSetShape = (shape: TextShape) => { setDefaultShape(shape); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { shape }, true); setActiveStyleDropdown(null); };
   const handleStyleInteractionStart = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(true); }; 
   const handleStyleInteractionEnd = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(false); addToHistory(placedTexts, drawings); }; const handlePaddingXChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingX(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingX: val }; if (paddingLocked) { setDefaultPaddingY(val); updates.paddingY = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } }; const handlePaddingYChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingY(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingY: val }; if (paddingLocked) { setDefaultPaddingX(val); updates.paddingX = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } };
-  const handleWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { width: val }, false); } }; const handleScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { scale: val }, false); } }; const handleFontSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, false); } };
+  const handleWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultShapeWidth(val); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { width: val }, false); } }; const handleScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { scale: val }, false); } }; const handleFontSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, false); } };
 
   // Gesture Logic...
   const gestureState = useRef({ isDragging: false, isPinching: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false });
@@ -2484,35 +2632,34 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       
       const center = getCenter(pointers[0], pointers[1]);
       
-      if (containerRef.current && containerRef.current.style.overflow !== 'hidden') {
-         const scrollLeft = containerRef.current.scrollLeft;
-         const scrollTop = containerRef.current.scrollTop;
-         containerRef.current.style.overflow = 'hidden'; 
-         const startX = -scrollLeft;
-         const startY = -scrollTop;
-         containerRef.current.scrollLeft = 0;
-         containerRef.current.scrollTop = 0;
-         if (contentRef.current) {
-             contentRef.current.style.transform = `translate(${startX}px, ${startY}px) scale(1)`;
-         }
-         viewStateRef.current = { scale: 1, translate: { x: startX, y: startY } };
-         setTranslate({ x: startX, y: startY });
-         gestureState.current.initialTranslateX = startX;
-         gestureState.current.initialTranslateY = startY;
+      if (containerRef.current && contentRef.current) {
+         const containerRect = containerRef.current.getBoundingClientRect();
+         const contentRect = contentRef.current.getBoundingClientRect();
+         const centerX = center.x - containerRect.left;
+         const centerY = center.y - containerRect.top;
+         const contentLeft = contentRect.left - containerRect.left;
+         const contentTop = contentRect.top - containerRect.top;
+
+         gestureState.current.pinchPointX = (centerX - contentLeft) / scale;
+         gestureState.current.pinchPointY = (centerY - contentTop) / scale;
+         gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
+         gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
+         gestureState.current.initialContentLeft = contentLeft;
+         gestureState.current.initialContentTop = contentTop;
       } else {
          gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
          gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
       }
-      gestureState.current.pinchPointX = (center.x - gestureState.current.initialTranslateX) / gestureState.current.initialScale;
-      gestureState.current.pinchPointY = (center.y - gestureState.current.initialTranslateY) / gestureState.current.initialScale;
 
     } else if (pointers.length === 1 && !gestureState.current.isDraggingText) {
-        if (isZoomed) {
-          gestureState.current.startX = pointers[0].clientX; 
-          gestureState.current.startY = pointers[0].clientY;
-          gestureState.current.isDragging = true; 
-          gestureState.current.initialTranslateX = translate.x; 
-          gestureState.current.initialTranslateY = translate.y;
+        if (!isDrawingMode && !isMagicWandMode) {
+          if (mode === 'manga' || viewStateRef.current.scale > 1.001) {
+            gestureState.current.startX = pointers[0].clientX; 
+            gestureState.current.startY = pointers[0].clientY;
+            gestureState.current.isDragging = true; 
+            gestureState.current.initialTranslateX = viewStateRef.current.translate.x; 
+            gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
+          }
         }
     }
   };
@@ -2611,30 +2758,39 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const currentCenter = getCenter(pointers[0], pointers[1]); 
       
       let newScale = gestureState.current.initialScale * (currentDistance / gestureState.current.initialDistance);
-      // FIX: Ensure minimum scale is 1.0 (Screen Width) so it never gets smaller than screen
-      newScale = Math.min(Math.max(1.0, newScale), 5); // Limits: Min 1.0, Max 5.0
+      newScale = Math.max(1.0, newScale);
       
-      const newTx = currentCenter.x - (gestureState.current.pinchPointX * newScale);
-      const newTy = currentCenter.y - (gestureState.current.pinchPointY * newScale);
-      
-      if (contentRef.current) {
+      if (containerRef.current && contentRef.current) {
+          const containerRect = containerRef.current.getBoundingClientRect();
+          const centerX = currentCenter.x - containerRect.left;
+          const centerY = currentCenter.y - containerRect.top;
+          
+          const targetLeft = centerX - (gestureState.current.pinchPointX * newScale);
+          const targetTop = centerY - (gestureState.current.pinchPointY * newScale);
+          
+          const deltaX = targetLeft - (gestureState.current.initialContentLeft || 0);
+          const deltaY = targetTop - (gestureState.current.initialContentTop || 0);
+          
+          const newTx = newScale <= 1.001 ? 0 : gestureState.current.initialTranslateX + deltaX;
+          const newTy = newScale <= 1.001 ? 0 : gestureState.current.initialTranslateY + deltaY;
+          
           contentRef.current.style.transform = `translate(${newTx}px, ${newTy}px) scale(${newScale})`;
+          viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy } };
       }
       
-      viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy } };
-      
-    } else if (gestureState.current.isDragging && pointers.length === 1 && Math.abs(scale - 1) > 0.001) {
+    } else if (gestureState.current.isDragging && pointers.length === 1) {
       e.preventDefault();
       const dx = pointers[0].clientX - gestureState.current.startX;
       const dy = pointers[0].clientY - gestureState.current.startY;
       
+      const currentScale = viewStateRef.current.scale;
       const newTx = gestureState.current.initialTranslateX + dx;
       const newTy = gestureState.current.initialTranslateY + dy;
       
       if (contentRef.current) {
-          contentRef.current.style.transform = `translate(${newTx}px, ${newTy}px) scale(${scale})`;
+          contentRef.current.style.transform = `translate(${newTx}px, ${newTy}px) scale(${currentScale})`;
       }
-      viewStateRef.current = { scale, translate: { x: newTx, y: newTy } };
+      viewStateRef.current = { scale: currentScale, translate: { x: newTx, y: newTy } };
     }
   };
 
@@ -2711,30 +2867,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         if (gestureState.current.isDragging) {
             gestureState.current.isDragging = false;
             setTranslate(viewStateRef.current.translate);
-        }
-
-        const currentScale = viewStateRef.current.scale;
-        
-        const isCustomViewActive = containerRef.current?.style.overflow === 'hidden';
-
-        if (currentScale < 1.01 && isCustomViewActive) {
-             const currentTranslate = viewStateRef.current.translate;
-
-             viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } }; 
-             setScale(1); 
-             setTranslate({ x: 0, y: 0 }); 
-             if (contentRef.current) contentRef.current.style.transform = 'none';
-             
-             if (containerRef.current) { 
-                 containerRef.current.style.overflowX = mode === 'manga' ? 'auto' : 'hidden';
-                 containerRef.current.style.overflowY = mode === 'webtoon' ? 'auto' : 'hidden';
-                 
-                 if (mode === 'webtoon') {
-                     containerRef.current.scrollTop = Math.abs(currentTranslate.y);
-                 } else if (mode === 'manga') {
-                     containerRef.current.scrollLeft = Math.abs(currentTranslate.x);
-                 }
-             }
         }
     }
   };
@@ -3043,7 +3175,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               )}
           </div>
       </div>
-      <input type="file" ref={fileInputRef} onChange={handleScriptUpload} accept=".txt,.vtt,.srt,.ass" className="hidden" />
+      <input type="file" ref={fileInputRef} onChange={handleScriptUpload} accept=".txt,.vtt,.srt,.ass,.json" className="hidden" />
 
       {/* Page Adjustments & Clean-up Panel */}
       {showAdjustments && (
@@ -3347,7 +3479,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                                   finalLineWrap = 1;
                                               }
 
-                                              const effectiveWidth = shape.width * (shape.scale || 1.0);
+                                              const effectiveWidth = defaultShapeWidth !== null ? defaultShapeWidth : ((shape.width !== undefined ? shape.width : 20) * (shape.scale || 1.0));
                                               const calculatedFontSize = Math.max(1.2, Math.min(baseSettings.fontSize, effectiveWidth * 0.12));
 
                                               // Create a NEW dialogue object on top of the shape
@@ -3360,6 +3492,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                                   fontSize: calculatedFontSize,
                                                   scale: 1.0,
                                                   width: effectiveWidth,
+                                                  height: defaultShapeHeight !== null ? defaultShapeHeight : shape.height,
                                                   rotation: shape.rotation || 0,
                                                   shape: shape.shape || baseSettings.shape,
                                                   textAlign: baseSettings.textAlign,
@@ -3549,21 +3682,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
       <div 
         ref={containerRef} 
-        className={`w-full h-full relative bg-black ${mode === 'manga' ? 'flex flex-row overflow-x-auto snap-x snap-mandatory' : 'overflow-y-auto overflow-x-hidden'}`} 
+        className={`w-full h-full relative bg-black ${mode === 'manga' ? 'flex items-center justify-center overflow-hidden' : 'overflow-y-auto overflow-x-hidden'}`} 
         onScroll={handleScroll} 
         onPointerDown={onPointerDown} 
         onPointerMove={onPointerMove} 
         onPointerUp={onPointerUp} 
         onPointerCancel={onPointerUp} 
         style={{ 
-            touchAction: shouldLockScroll ? 'none' : (isZoomed || isGlobalDragging) ? 'none' : 'manipulation',
+            touchAction: mode === 'manga' ? 'none' : (shouldLockScroll ? 'none' : (isZoomed || isGlobalDragging) ? 'none' : 'pan-y'),
             overscrollBehavior: 'none',
             overflowAnchor: 'none'
         }}
       >
         <div 
             ref={contentRef} 
-            className={`flex items-center origin-top-left ${mode === 'manga' ? 'h-full flex-row' : 'flex-col w-full min-h-full'}`} 
+            className={`flex items-center justify-center ${mode === 'manga' ? 'h-full flex-row' : 'flex-col w-full min-h-full'}`} 
             style={{ 
                 transform: `translate(${translate.x}px, ${translate.y}px) scale(${scale})`,
                 width: mode === 'manga' ? 'auto' : '100%',
@@ -3572,12 +3705,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             }}
         >
             <div className={`flex relative ${removePageGap ? 'gap-0' : 'gap-2'} ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
-                {allPages.map((pageName, index) => (
-                    <PageItem 
-                        key={pageName}
-                        pageName={pageName}
-                        imageSrc={images[pageName]}
-                        index={index}
+                {(mode === 'manga' && allPages[currentPageIndex] ? [allPages[currentPageIndex]] : allPages).map((pageName) => {
+                    const index = allPages.indexOf(pageName);
+                    return (
+                        <PageItem 
+                            key={pageName}
+                            pageName={pageName}
+                            imageSrc={images[pageName]}
+                            index={index}
+                            removePageGap={removePageGap}
                         placedTexts={placedTexts[pageName]}
                         onImageClick={handleImageClick}
                         onImageDoubleClick={handleImageDoubleClick}
@@ -3614,7 +3750,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         onNewPreset={() => setIsCreatingPreset(true)}
                         filterString={getPageFilterString(pageName, index)}
                     />
-                ))}
+                    );
+                })}
             </div>
         </div>
       </div>
@@ -3625,7 +3762,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         <div className={`fixed bottom-36 right-4 z-[2000] transition-opacity duration-200 ${isEditingText || isDrawingMode || isGlobalDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
             <button 
                 onClick={handleZoomReset} 
-                className="p-3 bg-black/60 backdrop-blur-md rounded-full text-white shadow-xl border border-gray-600 hover:bg-gray-800 transition-all"
+                title="Reset position and zoom"
+                className="p-3 bg-black/60 backdrop-blur-md rounded-full text-white shadow-xl border border-gray-600 hover:bg-gray-800 transition-all flex items-center justify-center"
             >
                 <Minimize className="w-6 h-6" />
             </button>
@@ -4157,7 +4295,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       }}
                   />
                   <div className={`fixed bottom-0 left-0 right-0 z-[1900] h-[40vh] bg-slate-900/95 backdrop-blur-md border-t border-slate-800 shadow-[0_-12px_40px_rgba(0,0,0,0.5)] rounded-t-[32px] animate-in slide-in-from-bottom-10 overflow-hidden flex flex-col transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
-                      <div className="flex justify-center items-center py-4 px-6 bg-slate-950/40 relative shrink-0 border-b border-slate-800/60">
+                      <div className="flex justify-between items-center py-3 px-6 bg-slate-950/40 relative shrink-0 border-b border-slate-800/60">
                           <button 
                               onClick={() => setShowScriptSelector(!showScriptSelector)} 
                               className="text-indigo-400 hover:text-indigo-300 font-bold text-xs uppercase tracking-widest cursor-pointer transition-all active:scale-95 select-none hover:underline flex items-center gap-1"
@@ -4175,6 +4313,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   return name;
                               })()}
                               <span className="text-[10px] opacity-70">▼</span>
+                          </button>
+
+                          <button 
+                              onClick={handleAutoPaste}
+                              className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-full shadow-lg shadow-indigo-600/30 flex items-center gap-1.5 transition-all active:scale-95 shrink-0"
+                              title="Auto Paste dialogues if position is present"
+                          >
+                              <span>⚡</span>
+                              <span>Auto Paste</span>
                           </button>
 
                           {showScriptSelector && (

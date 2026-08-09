@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { MangaChapter, ViewState, ReadingMode } from './types';
 import { LibraryView } from './components/LibraryView';
+import { PageListView } from './components/PageListView';
 import { Reader } from './components/Reader';
 import { loadAllFontsToDocument } from './services/fontService';
 import { getChapters, saveChapters, getNavState, saveNavState } from './services/storageService';
@@ -12,6 +13,7 @@ const App: React.FC = () => {
   const [chapters, setChapters] = useState<MangaChapter[]>([]);
   const [selectedChapter, setSelectedChapter] = useState<MangaChapter | null>(null);
   const [readingMode, setReadingMode] = useState<ReadingMode>('webtoon');
+  const [selectedPageIndex, setSelectedPageIndex] = useState<number>(0);
   const [isLoaded, setIsLoaded] = useState(false);
   
   // --- Initial Setup ---
@@ -65,10 +67,10 @@ const App: React.FC = () => {
     if (isLoaded) {
       saveChapters(chapters);
       
-      // If we are in the reader, ensure we save the nav state too
-      if (viewState === ViewState.READER && selectedChapter) {
+      // Save navigation state
+      if (selectedChapter) {
           saveNavState({ 
-              viewState: ViewState.READER, 
+              viewState, 
               selectedChapterId: selectedChapter.id, 
               readingMode 
           });
@@ -90,11 +92,38 @@ const App: React.FC = () => {
 
   // --- Navigation Handlers ---
 
-  const openReader = (chapter: MangaChapter, mode: ReadingMode) => {
+  const handleChapterSelect = (chapter: MangaChapter, mode: ReadingMode) => {
     setSelectedChapter(chapter);
     setReadingMode(mode);
+    setSelectedPageIndex(0);
+
+    if (mode === 'manga') {
+      setViewState(ViewState.PAGE_LIST);
+      saveNavState({ viewState: ViewState.PAGE_LIST, selectedChapterId: chapter.id, readingMode: 'manga' });
+    } else {
+      setViewState(ViewState.READER);
+      saveNavState({ viewState: ViewState.READER, selectedChapterId: chapter.id, readingMode: 'webtoon' });
+    }
+  };
+
+  const handleSelectPage = (pageIndex: number) => {
+    setSelectedPageIndex(pageIndex);
+    if (selectedChapter) {
+      updateChapter(selectedChapter.id, { lastOpenedPageIndex: pageIndex });
+      saveNavState({ viewState: ViewState.READER, selectedChapterId: selectedChapter.id, readingMode: 'manga' });
+    }
     setViewState(ViewState.READER);
-    saveNavState({ viewState: ViewState.READER, selectedChapterId: chapter.id, readingMode: mode });
+  };
+
+  const handleReaderBack = () => {
+    if (readingMode === 'manga') {
+      setViewState(ViewState.PAGE_LIST);
+      if (selectedChapter) {
+        saveNavState({ viewState: ViewState.PAGE_LIST, selectedChapterId: selectedChapter.id, readingMode: 'manga' });
+      }
+    } else {
+      goBackToLibrary();
+    }
   };
 
   const goBackToLibrary = () => {
@@ -119,7 +148,15 @@ const App: React.FC = () => {
         <LibraryView 
           chapters={chapters} 
           setChapters={setChapters} 
-          onChapterSelect={openReader} 
+          onChapterSelect={handleChapterSelect} 
+        />
+      )}
+
+      {viewState === ViewState.PAGE_LIST && selectedChapter && (
+        <PageListView 
+          chapter={selectedChapter}
+          onSelectPage={handleSelectPage}
+          onBackToLibrary={goBackToLibrary}
         />
       )}
 
@@ -128,7 +165,8 @@ const App: React.FC = () => {
           chapter={selectedChapter}
           chapters={chapters} // Pass all chapters for script navigation
           mode={readingMode}
-          onBack={goBackToLibrary}
+          initialPageIndex={selectedPageIndex}
+          onBack={handleReaderBack}
           onUpdateChapter={updateChapter}
         />
       )}

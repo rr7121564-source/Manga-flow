@@ -1,10 +1,21 @@
 import JSZip from 'jszip';
 import { PlacedDialogue, PenStroke, ScriptLine, ScriptFile } from '../types';
-import { parseScript, convertHomoglyphs } from '../utils';
+import { parseScript, parseScriptContent, convertHomoglyphs } from '../utils';
+
+const zipCache = new WeakMap<File, Promise<JSZip>>();
+
+export const getZipInstance = (file: File): Promise<JSZip> => {
+  let promise = zipCache.get(file);
+  if (!promise) {
+    promise = JSZip.loadAsync(file);
+    zipCache.set(file, promise);
+  }
+  return promise;
+};
 
 export const getZipFileNames = async (file: File): Promise<string[]> => {
   try {
-    const zip = await JSZip.loadAsync(file);
+    const zip = await getZipInstance(file);
     const validExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp', '.tiff'];
     
     const files = Object.keys(zip.files).filter(filename => {
@@ -25,12 +36,22 @@ export const getZipFileNames = async (file: File): Promise<string[]> => {
 
 export const getImageBlob = async (zipFile: File, imageName: string): Promise<string | null> => {
   try {
-    const zip = await JSZip.loadAsync(zipFile);
-    const file = zip.file(imageName);
+    const zip = await getZipInstance(zipFile);
+    let file = zip.file(imageName);
+    if (!file) {
+      const lowerTarget = imageName.toLowerCase();
+      const matchingKey = Object.keys(zip.files).find(
+        k => k.toLowerCase() === lowerTarget || k.toLowerCase().endsWith('/' + lowerTarget)
+      );
+      if (matchingKey) {
+        file = zip.file(matchingKey);
+      }
+    }
     if (!file) return null;
     const blob = await file.async('blob');
     return URL.createObjectURL(blob);
   } catch (error) {
+    console.error("Error extracting image blob for:", imageName, error);
     return null;
   }
 };
@@ -156,6 +177,19 @@ const renderDrawings = (
     if (!drawings || drawings.length === 0) return;
 
     drawings.forEach(stroke => {
+        if (stroke.isRect && stroke.rect) {
+            const r = stroke.rect;
+            ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
+            ctx.fillStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF';
+            ctx.fillRect(
+                (r.x / 100) * canvasWidth,
+                (r.y / 100) * canvasHeight,
+                (r.w / 100) * canvasWidth,
+                (r.h / 100) * canvasHeight
+            );
+            ctx.globalCompositeOperation = 'source-over';
+            return;
+        }
         if (stroke.points.length < 2) return;
 
         ctx.beginPath();
@@ -553,11 +587,12 @@ export const extractScriptsFromZip = async (zipFile: File): Promise<ScriptFile[]
     const scripts: ScriptFile[] = [];
 
     for (const filename of Object.keys(zip.files)) {
-      if (filename.toLowerCase().endsWith('.txt') && !filename.startsWith('__MACOSX') && !filename.startsWith('.')) {
+      if ((filename.toLowerCase().endsWith('.txt') || filename.toLowerCase().endsWith('.json')) && !filename.startsWith('__MACOSX') && !filename.startsWith('.')) {
         const text = await zip.files[filename].async('text');
-        const content = parseScript(text);
-        // Use full filename to avoid collisions
-        scripts.push({ name: filename, content });
+        const { scriptLines, placedTextsMap } = parseScriptContent(text);
+        if (scriptLines.length > 0 || Object.keys(placedTextsMap).length > 0) {
+          scripts.push({ name: filename, content: scriptLines, rawText: text });
+        }
       }
     }
     return scripts;

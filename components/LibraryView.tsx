@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Upload, FileArchive, Trash2, BookOpen, Download, Loader2, AlertTriangle, X, Smartphone, Book, Settings, RotateCcw, Trash, Check } from 'lucide-react';
 import { MangaChapter, ReadingMode, ScriptFile, ScriptLine } from '../types';
-import { parseChapterName, sortChapters, parseScript, convertHomoglyphs } from '../utils';
-import { generateEditedZip, extractMainZip, extractScriptsFromZip } from '../services/zipService';
+import { parseChapterName, sortChapters, parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, convertHomoglyphs } from '../utils';
+import { generateEditedZip, extractMainZip, extractScriptsFromZip, getZipFileNames } from '../services/zipService';
 import { loadAllFontsToDocument, loadCustomFontsFromDB } from '../services/fontService';
-import { getChapterProgress, clearAllData, deleteChapterProgress } from '../services/storageService';
+import { getChapterProgress, clearAllData, deleteChapterProgress, getGlobalSettings } from '../services/storageService';
 
 import { ChapterThumbnail } from './ChapterThumbnail';
 
@@ -87,6 +87,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
   const [processingState, setProcessingState] = useState<{ id: string, percent: number } | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [modeSelectChapter, setModeSelectChapter] = useState<MangaChapter | null>(null);
 
   // Pre-load fonts for export functionality
   useEffect(() => {
@@ -130,8 +131,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             for (const txtFile of txtFiles) {
                 try {
                     const text = await txtFile.text();
-                    const content = parseScript(text);
-                    loadedScripts.push({ name: txtFile.name, content });
+                    const { scriptLines } = parseScriptContent(text);
+                    loadedScripts.push({ name: txtFile.name, content: scriptLines, rawText: text });
                 } catch (e) {
                     console.warn(`Failed to read script ${txtFile.name}`, e);
                 }
@@ -139,9 +140,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             for (const jsonFile of jsonFiles) {
                 try {
                     const text = await jsonFile.text();
-                    const cleanText = convertHomoglyphs(text);
-                    const content = JSON.parse(cleanText);
-                    loadedScripts.push({ name: jsonFile.name, content });
+                    const { scriptLines } = parseScriptContent(text);
+                    loadedScripts.push({ name: jsonFile.name, content: scriptLines, rawText: text });
                 } catch (e) {
                     console.warn(`Failed to read script ${jsonFile.name}`, e);
                 }
@@ -212,11 +212,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                     const existingChapter = updatedChapters[existingIndex];
                     const chosenScript = existingChapter.script || defaultScript;
                     const chosenScriptName = existingChapter.scriptFileName || (existingChapter.script ? undefined : (matchingScript ? matchingScript.name : undefined));
+                    const chosenRawText = existingChapter.rawText || (existingChapter.script ? undefined : (matchingScript ? matchingScript.rawText : undefined));
                     updatedChapters[existingIndex] = {
                         ...existingChapter,
                         file: file,
                         script: chosenScript,
                         scriptFileName: chosenScriptName,
+                        rawText: chosenRawText,
                         availableScripts: globalScripts
                     };
                 } else {
@@ -228,6 +230,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                         chapterNumber: number,
                         script: defaultScript, // Automatically assign matching script
                         scriptFileName: matchingScript ? matchingScript.name : undefined,
+                        rawText: matchingScript ? matchingScript.rawText : undefined,
                         availableScripts: globalScripts
                     });
                 }
@@ -269,8 +272,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
   };
 
   const handleChapterClick = (chapter: MangaChapter) => {
-      // Directly open in Webtoon mode without asking
-      onChapterSelect(chapter, 'webtoon');
+      setModeSelectChapter(chapter);
   };
 
   const downloadChapter = async (e: React.MouseEvent, chapter: MangaChapter) => {
@@ -438,6 +440,82 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
           </div>
         )}
       </div>
+
+      {/* Mode Select Modal (Manga vs Manhwa) */}
+      {modeSelectChapter && (
+        <div 
+          className="fixed inset-0 z-[10000] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => setModeSelectChapter(null)}
+        >
+          <div 
+            className="bg-[#1E293B] border border-slate-700/80 w-full max-w-md rounded-3xl p-6 shadow-2xl flex flex-col gap-5 text-center animate-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex flex-col gap-1 items-center">
+              <div className="w-12 h-12 bg-indigo-600/20 text-indigo-400 rounded-2xl flex items-center justify-center text-2xl mb-1 border border-indigo-500/30">
+                📚
+              </div>
+              <h3 className="text-xl font-bold text-white tracking-tight">Select Reading Format</h3>
+              <p className="text-xs text-slate-400 font-medium">
+                Choose format for <span className="text-indigo-400 font-semibold">{modeSelectChapter.displayName || `Chapter ${modeSelectChapter.chapterNumber}`}</span>
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-3 my-1">
+              {/* Manga Mode Option */}
+              <button
+                onClick={() => {
+                  const ch = modeSelectChapter;
+                  setModeSelectChapter(null);
+                  onChapterSelect(ch, 'manga');
+                }}
+                className="group p-4 bg-[#111827] hover:bg-indigo-600/20 border border-slate-700 hover:border-indigo-500 rounded-2xl flex items-center gap-4 transition-all text-left active:scale-[0.98]"
+              >
+                <div className="w-12 h-12 bg-indigo-600 rounded-xl flex items-center justify-center text-2xl shrink-0 shadow-lg group-hover:scale-110 transition-transform">
+                  📖
+                </div>
+                <div className="flex flex-col min-w-0">
+                  <span className="font-bold text-base text-white group-hover:text-indigo-300 transition-colors">
+                    Manga
+                  </span>
+                  <span className="text-xs text-slate-400 leading-snug">
+                    Page grid list view with single-page height fit & zoom edit
+                  </span>
+                </div>
+              </button>
+
+              {/* Manhwa Mode Option */}
+              <button
+                onClick={() => {
+                  const ch = modeSelectChapter;
+                  setModeSelectChapter(null);
+                  onChapterSelect(ch, 'webtoon');
+                }}
+                className="group p-4 bg-[#111827] hover:bg-purple-600/20 border border-slate-700 hover:border-purple-500 rounded-2xl flex items-center gap-4 transition-all text-left active:scale-[0.98]"
+              >
+                <div className="w-12 h-12 bg-purple-600 rounded-xl flex items-center justify-center text-2xl shrink-0 shadow-lg group-hover:scale-110 transition-transform">
+                  📜
+                </div>
+                <div className="flex flex-col min-w-0">
+                  <span className="font-bold text-base text-white group-hover:text-purple-300 transition-colors">
+                    Manhwa
+                  </span>
+                  <span className="text-xs text-slate-400 leading-snug">
+                    Continuous vertical long-strip scrolling view
+                  </span>
+                </div>
+              </button>
+            </div>
+
+            <button
+              onClick={() => setModeSelectChapter(null)}
+              className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-bold transition-all border border-white/5"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
