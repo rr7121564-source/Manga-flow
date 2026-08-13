@@ -43,6 +43,7 @@ export interface PenStroke {
   isEraser: boolean;
   isRect?: boolean;
   rect?: { x: number; y: number; w: number; h: number };
+  isLasso?: boolean;
 }
 
 export interface MangaPage {

@@ -703,7 +703,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [isFiltersActive, setIsFiltersActive] = useState<boolean>(false);
   const [applyFiltersToAll, setApplyFiltersToAll] = useState<boolean>(true);
 
-  const [activeTool, setActiveTool] = useState<'brush' | 'eraser'>('brush');
+  const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'lasso'>('lasso');
   const [brushSize, setBrushSize] = useState(20);
   const [isResizingBrush, setIsResizingBrush] = useState(false);
   const [isProcessingWand, setIsProcessingWand] = useState(false);
@@ -765,6 +765,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [defaultLineWrap, setDefaultLineWrap] = useState<number | 'auto'>(initialSettings.lineWrap); 
   const [defaultTextAlign, setDefaultTextAlign] = useState<TextAlign>(initialSettings.textAlign || 'center');
   const [defaultTextCase, setDefaultTextCase] = useState<'uppercase' | 'lowercase' | 'sentence'>(initialSettings.textCase || 'uppercase');
+  const [defaultWidth, setDefaultWidth] = useState<number>((initialSettings as any).width !== undefined ? (initialSettings as any).width : 20);
+  const [defaultHeight, setDefaultHeight] = useState<number | undefined>((initialSettings as any).height);
+  const [defaultScale, setDefaultScale] = useState<number>((initialSettings as any).scale !== undefined ? (initialSettings as any).scale : 1.0);
   const [presets, setPresets] = useState<import('../types').TextPreset[]>(initialSettings.presets || DEFAULT_PRESETS);
   const [activePresetId, setActivePresetId] = useState<string | null>(
     initialSettings.activePresetId || (initialSettings.presets && initialSettings.presets.length > 0 ? initialSettings.presets[0].id : null)
@@ -818,8 +821,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           fontSize: defaultFontSize,
           strokeWidth: defaultStrokeWidth,
           backgroundColor: defaultBgColor,
-          paddingX: defaultPaddingX,
-          paddingY: defaultPaddingY,
+          paddingX: 12,
+          paddingY: 8,
           fontStyle: defaultFontStyle,
           fontWeight: defaultFontWeight,
           fontFamily: defaultFontFamily,
@@ -860,8 +863,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           fontSize: currentData ? currentData.fontSize : defaultFontSize,
           strokeWidth: currentData ? (currentData.strokeWidth || 0) : defaultStrokeWidth,
           backgroundColor: currentData ? (currentData.backgroundColor || 'white') : defaultBgColor,
-          paddingX: currentData ? (currentData.paddingX || 0) : defaultPaddingX,
-          paddingY: currentData ? (currentData.paddingY || 0) : defaultPaddingY,
+          paddingX: p.paddingX,
+          paddingY: p.paddingY,
           fontStyle: currentData ? (currentData.fontStyle || 'normal') : defaultFontStyle,
           fontWeight: currentData ? (currentData.fontWeight || 'normal') : defaultFontWeight,
           fontFamily: currentData ? (currentData.fontFamily || 'Inter') : defaultFontFamily,
@@ -923,8 +926,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setDefaultFontSize(preset.fontSize);
       setDefaultStrokeWidth(preset.strokeWidth);
       setDefaultBgColor(preset.backgroundColor);
-      setDefaultPaddingX(preset.paddingX);
-      setDefaultPaddingY(preset.paddingY);
+      // Keep user's custom layout adjustments for padding/width/height intact
       setDefaultFontStyle(preset.fontStyle);
       setDefaultFontWeight(preset.fontWeight);
       setDefaultFontFamily(preset.fontFamily);
@@ -943,8 +945,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               fontSize: preset.fontSize,
               strokeWidth: preset.strokeWidth,
               backgroundColor: preset.backgroundColor,
-              paddingX: preset.paddingX,
-              paddingY: preset.paddingY,
+              // Keep current padding values intact
               fontStyle: preset.fontStyle,
               fontWeight: preset.fontWeight,
               fontFamily: preset.fontFamily,
@@ -1340,6 +1341,70 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   // --- DRAWING LOGIC ---
+  const drawSmoothClosedPath = (ctx: CanvasRenderingContext2D, pts: {x: number, y: number}[], width: number, height: number) => {
+      if (pts.length === 0) return;
+      ctx.beginPath();
+      
+      const scaled = pts.map(p => ({
+          x: (p.x / 100) * width,
+          y: (p.y / 100) * height
+      }));
+      
+      if (scaled.length < 3) {
+          ctx.moveTo(scaled[0].x, scaled[0].y);
+          for (let i = 1; i < scaled.length; i++) {
+              ctx.lineTo(scaled[i].x, scaled[i].y);
+          }
+          ctx.closePath();
+          return;
+      }
+      
+      const first = scaled[0];
+      const last = scaled[scaled.length - 1];
+      const startX = (last.x + first.x) / 2;
+      const startY = (last.y + first.y) / 2;
+      ctx.moveTo(startX, startY);
+      
+      for (let i = 0; i < scaled.length; i++) {
+          const current = scaled[i];
+          const next = scaled[(i + 1) % scaled.length];
+          const midX = (current.x + next.x) / 2;
+          const midY = (current.y + next.y) / 2;
+          ctx.quadraticCurveTo(current.x, current.y, midX, midY);
+      }
+      ctx.closePath();
+  };
+
+  const handleLassoComplete = (pageName: string) => {
+      const pagePoints = [...currentStrokeRef.current];
+      gestureState.current.isDrawing = false;
+      gestureState.current.drawingPageName = null;
+      currentStrokeRef.current = [];
+      
+      if (pagePoints.length > 2) {
+          const startPt = pagePoints[0];
+          const endPt = pagePoints[pagePoints.length - 1];
+          if (Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) > 0.01) {
+              pagePoints.push({ ...startPt });
+          }
+          
+          const newStroke: PenStroke = { 
+              points: pagePoints, 
+              color: defaultBgColor === 'black' ? 'black' : 'white', 
+              size: brushSize, 
+              isEraser: false,
+              isLasso: true 
+          };
+          const updatedDrawings = { ...drawings, [pageName]: [...(drawings[pageName] || []), newStroke] };
+          
+          drawingsRef.current = updatedDrawings;
+          setDrawings(updatedDrawings);
+          addToHistory(placedTexts, updatedDrawings);
+          
+          redrawCanvas(pageName);
+      }
+  };
+
   const redrawCanvas = (pageName: string) => {
       const canvas = canvasRefs.current[pageName];
       const pageDrawings = drawingsRef.current[pageName] || [];
@@ -1358,6 +1423,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       pageDrawings.forEach(stroke => {
+          if (stroke.isLasso) {
+              ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
+              ctx.fillStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF';
+              drawSmoothClosedPath(ctx, stroke.points, canvas.width, canvas.height);
+              ctx.fill();
+              ctx.globalCompositeOperation = 'source-over';
+              return;
+          }
           if (stroke.isRect && stroke.rect) {
               const r = stroke.rect;
               ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
@@ -1399,36 +1472,43 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const points = currentStrokeRef.current;
           if (points.length < 2) return;
 
-          ctx.beginPath();
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          ctx.lineWidth = (brushSize / 1000) * canvas.width;
-          
-          if (activeTool === 'eraser') { 
-              ctx.globalCompositeOperation = 'destination-out'; 
-          } else { 
-              ctx.globalCompositeOperation = 'source-over'; 
-              ctx.strokeStyle = defaultBgColor === 'black' ? '#000000' : '#FFFFFF'; 
-          }
+          if (activeTool === 'lasso') {
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.fillStyle = defaultBgColor === 'black' ? '#000000' : '#FFFFFF';
+              drawSmoothClosedPath(ctx, points, canvas.width, canvas.height);
+              ctx.fill();
+          } else {
+              ctx.beginPath();
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              ctx.lineWidth = (brushSize / 1000) * canvas.width;
+              
+              if (activeTool === 'eraser') { 
+                  ctx.globalCompositeOperation = 'destination-out'; 
+              } else { 
+                  ctx.globalCompositeOperation = 'source-over'; 
+                  ctx.strokeStyle = defaultBgColor === 'black' ? '#000000' : '#FFFFFF'; 
+              }
 
-          const first = points[0];
-          ctx.moveTo((first.x / 100) * canvas.width, (first.y / 100) * canvas.height);
+              const first = points[0];
+              ctx.moveTo((first.x / 100) * canvas.width, (first.y / 100) * canvas.height);
 
-          for (let i = 1; i < points.length - 1; i++) {
-              const p1 = points[i];
-              const p2 = points[i + 1];
-              const p1x = (p1.x / 100) * canvas.width;
-              const p1y = (p1.y / 100) * canvas.height;
-              const p2x = (p2.x / 100) * canvas.width;
-              const p2y = (p2.y / 100) * canvas.height;
-              const midX = (p1x + p2x) / 2;
-              const midY = (p1y + p2y) / 2;
-              ctx.quadraticCurveTo(p1x, p1y, midX, midY);
+              for (let i = 1; i < points.length - 1; i++) {
+                  const p1 = points[i];
+                  const p2 = points[i + 1];
+                  const p1x = (p1.x / 100) * canvas.width;
+                  const p1y = (p1.y / 100) * canvas.height;
+                  const p2x = (p2.x / 100) * canvas.width;
+                  const p2y = (p2.y / 100) * canvas.height;
+                  const midX = (p1x + p2x) / 2;
+                  const midY = (p1y + p2y) / 2;
+                  ctx.quadraticCurveTo(p1x, p1y, midX, midY);
+              }
+              const last = points[points.length - 1];
+              ctx.lineTo((last.x / 100) * canvas.width, (last.y / 100) * canvas.height);
+              ctx.stroke();
+              ctx.globalCompositeOperation = 'source-over';
           }
-          const last = points[points.length - 1];
-          ctx.lineTo((last.x / 100) * canvas.width, (last.y / 100) * canvas.height);
-          ctx.stroke();
-          ctx.globalCompositeOperation = 'source-over';
       }
   };
 
@@ -1773,7 +1853,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       finalLineWrap = 1;
                   }
 
-                  const effectiveWidth = defaultShapeWidth !== null ? defaultShapeWidth : ((selectedText.width !== undefined ? selectedText.width : 20) * (selectedText.scale || 1.0));
+                  const effectiveWidth = selectedText.width * (selectedText.scale || 1.0);
                   const calculatedFontSize = Math.max(1.2, Math.min(baseSettings.fontSize, effectiveWidth * 0.12));
 
                   // Create a NEW dialogue object on top of the shape
@@ -1786,7 +1866,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       fontSize: calculatedFontSize,
                       scale: 1.0,
                       width: effectiveWidth,
-                      height: defaultShapeHeight !== null ? defaultShapeHeight : selectedText.height,
                       rotation: selectedText.rotation || 0,
                       shape: selectedText.shape || baseSettings.shape,
                       textAlign: baseSettings.textAlign,
@@ -1888,12 +1967,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             const bounds = await detectBubbleArea(images[pageName], xPercent, yPercent);
             let finalX = bounds ? bounds.x : xPercent; 
             let finalY = bounds ? bounds.y : yPercent; 
-            let finalWidth = bounds ? bounds.width * 0.85 : (defaultShapeWidth !== null ? defaultShapeWidth : calculatedWidth); 
-            if (typeof finalLineWrap === 'number' && !bounds && defaultShapeWidth === null) { 
-                finalWidth = calculateWidthForLines(textToPaste, finalLineWrap as number, baseSettings.fontSize); 
-            } 
+            let finalWidth = bounds ? bounds.width * 0.85 : defaultWidth; 
             let finalFontSize = bounds ? Math.max(1.5, Math.min(4, bounds.width * 0.15)) : baseSettings.fontSize;
-            let finalHeight = bounds ? bounds.height * 0.85 : (defaultShapeHeight !== null ? defaultShapeHeight : calculatedHeight);
+            let finalHeight = bounds ? bounds.height * 0.85 : defaultHeight;
             
             const newText: PlacedDialogue = { 
                 id: Math.random().toString(36).substr(2, 9), 
@@ -1901,7 +1977,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 x: finalX, 
                 y: finalY, 
                 fontSize: finalFontSize, 
-                scale: 1.0, 
+                scale: bounds ? 1.0 : defaultScale, 
                 width: finalWidth, 
                 height: finalHeight,
                 rotation: 0, 
@@ -1934,9 +2010,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               x: xPercent, 
               y: yPercent, 
               fontSize: baseSettings.fontSize, 
-              scale: 1.0, 
-              width: defaultShapeWidth !== null ? defaultShapeWidth : (typeof finalLineWrap === 'number' ? calculateWidthForLines(textToPaste, finalLineWrap as number, baseSettings.fontSize) : calculatedWidth), 
-              height: defaultShapeHeight !== null ? defaultShapeHeight : calculatedHeight,
+              scale: defaultScale, 
+              width: defaultWidth, 
+              height: defaultHeight,
               rotation: 0, 
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
@@ -2024,15 +2100,37 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setIsEditingText(true); 
   };
   const handleUpdateText = React.useCallback((pageName: string, id: string, updates: Partial<PlacedDialogue>, saveToHistory = false) => { 
+      // Update global defaults if dimensional updates are received
+      if (updates.width !== undefined) {
+          setDefaultWidth(updates.width);
+          saveGlobalSettings({ width: updates.width } as any);
+      }
+      if (updates.height !== undefined) {
+          setDefaultHeight(updates.height);
+          saveGlobalSettings({ height: updates.height } as any);
+      }
+      if (updates.scale !== undefined) {
+          setDefaultScale(updates.scale);
+          saveGlobalSettings({ scale: updates.scale } as any);
+      }
+      if (updates.paddingX !== undefined) {
+          setDefaultPaddingX(updates.paddingX);
+          saveGlobalSettings({ paddingX: updates.paddingX });
+      }
+      if (updates.paddingY !== undefined) {
+          setDefaultPaddingY(updates.paddingY);
+          saveGlobalSettings({ paddingY: updates.paddingY });
+      }
+
       setPlacedTexts(prev => { 
           const pageTexts = prev[pageName] || [];
           const updatedPageTexts = pageTexts.map(t => {
               if (t.id === id) {
                   const updated = { ...t, ...updates };
-                  if (updates.width !== undefined) setDefaultShapeWidth(updates.width);
-                  if (updates.height !== undefined) setDefaultShapeHeight(updates.height);
-                  // If it's a shape (empty text), update the default shape properties
+                  // If it's a shape (empty text), update the default shape properties too
                   if (updated.text === "") {
+                      if (updates.width !== undefined) setDefaultShapeWidth(updates.width);
+                      if (updates.height !== undefined) setDefaultShapeHeight(updates.height);
                       if (updates.paddingX !== undefined) setDefaultShapePaddingX(updates.paddingX);
                       if (updates.paddingY !== undefined) setDefaultShapePaddingY(updates.paddingY);
                       if (updates.shape !== undefined) setShapeDefaultShape(updates.shape);
@@ -2120,9 +2218,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               x: pendingTextPosition.x, 
               y: pendingTextPosition.y, 
               fontSize: baseSettings.fontSize, 
-              scale: 1.0, 
-              width: defaultShapeWidth !== null ? defaultShapeWidth : (typeof finalLineWrap === 'number' ? calculateWidthForLines(editingTextValue, finalLineWrap as number, baseSettings.fontSize) : 15), 
-              height: defaultShapeHeight !== null ? defaultShapeHeight : undefined, 
+              scale: defaultScale, 
+              width: defaultWidth, 
+              height: defaultHeight,
               rotation: 0, 
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
@@ -2267,8 +2365,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       x: pendingTextPosition.x,
                       y: Math.min(95, pendingTextPosition.y + 12),
                       scale: 1.0,
-                      width: defaultShapeWidth !== null ? defaultShapeWidth : 25,
-                      height: defaultShapeHeight !== null ? defaultShapeHeight : undefined,
+                      width: 25,
                       ...baseSettings
                   };
 
@@ -2451,7 +2548,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const handleSetShape = (shape: TextShape) => { setDefaultShape(shape); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { shape }, true); setActiveStyleDropdown(null); };
   const handleStyleInteractionStart = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(true); }; 
   const handleStyleInteractionEnd = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(false); addToHistory(placedTexts, drawings); }; const handlePaddingXChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingX(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingX: val }; if (paddingLocked) { setDefaultPaddingY(val); updates.paddingY = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } }; const handlePaddingYChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingY(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingY: val }; if (paddingLocked) { setDefaultPaddingX(val); updates.paddingX = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } };
-  const handleWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultShapeWidth(val); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { width: val }, false); } }; const handleScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { scale: val }, false); } }; const handleFontSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, false); } };
+  const handleWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultWidth(val); saveGlobalSettings({ width: val } as any); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { width: val }, false); } }; const handleScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); setDefaultScale(val); saveGlobalSettings({ scale: val } as any); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { scale: val }, false); } }; const handleFontSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, false); } };
 
   // Gesture Logic...
   const gestureState = useRef({ isDragging: false, isPinching: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false });
@@ -2804,6 +2901,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
     if (gestureState.current.isDrawing && gestureState.current.drawingPageName) {
         const pageName = gestureState.current.drawingPageName;
+        if (activeTool === 'lasso') {
+            handleLassoComplete(pageName);
+            return;
+        }
         const pagePoints = [...currentStrokeRef.current];
         gestureState.current.isDrawing = false;
         gestureState.current.drawingPageName = null;
@@ -2820,8 +2921,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             // Force immediate canvas update with new data
             redrawCanvas(pageName);
         }
-        // Auto-off drawing mode on release
-        setIsDrawingMode(false);
         return;
     }
 
@@ -3013,7 +3112,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <Sparkles className="w-5 h-5" />
                       </button>
                       <button 
-                          onClick={() => { setIsMagicWandMode(false); setIsShapeMode(false); setIsDrawingMode(!isDrawingMode); setShowAdjustments(false); if(!isDrawingMode) setActiveTool('brush'); }} 
+                          onClick={() => { setIsMagicWandMode(false); setIsShapeMode(false); setIsDrawingMode(!isDrawingMode); setShowAdjustments(false); if(!isDrawingMode) setActiveTool('lasso'); }} 
                           className={`p-2 rounded-full transition-all active:scale-95 ${isDrawingMode ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
                           title="Drawing Brush"
                       >
@@ -3479,7 +3578,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                                   finalLineWrap = 1;
                                               }
 
-                                              const effectiveWidth = defaultShapeWidth !== null ? defaultShapeWidth : ((shape.width !== undefined ? shape.width : 20) * (shape.scale || 1.0));
+                                              const effectiveWidth = shape.width * (shape.scale || 1.0);
                                               const calculatedFontSize = Math.max(1.2, Math.min(baseSettings.fontSize, effectiveWidth * 0.12));
 
                                               // Create a NEW dialogue object on top of the shape
@@ -3492,7 +3591,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                                   fontSize: calculatedFontSize,
                                                   scale: 1.0,
                                                   width: effectiveWidth,
-                                                  height: defaultShapeHeight !== null ? defaultShapeHeight : shape.height,
                                                   rotation: shape.rotation || 0,
                                                   shape: shape.shape || baseSettings.shape,
                                                   textAlign: baseSettings.textAlign,
@@ -3775,7 +3873,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {/* UPDATED Drawing Toolbar (Better UI) */}
       {isDrawingMode && (
           <>
-            {isResizingBrush && (
+            {isResizingBrush && activeTool !== 'lasso' && (
                 <div className="fixed inset-0 flex items-center justify-center pointer-events-none z-[3000]">
                     <div 
                         className={`rounded-full border-2 ${activeTool === 'eraser' ? 'border-red-500 bg-red-500/20' : (defaultBgColor === 'black' ? 'border-black bg-black/20' : 'border-white bg-white/20')}`}
@@ -3789,7 +3887,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             )}
             <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-2xl shadow-2xl z-[2500] w-[92%] max-w-md animate-in slide-in-from-bottom-5 duration-300">
                 <div className="flex items-center justify-between gap-3">
-                    {/* Tool Selection (Brush / Eraser) */}
+                    {/* Tool Selection (Brush / Eraser / Lasso) */}
                     <div className="flex items-center gap-1 bg-slate-850 p-1 rounded-xl border border-white/5">
                         <button 
                             onClick={() => setActiveTool('brush')} 
@@ -3805,27 +3903,40 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         >
                             <Eraser className="w-4 h-4" />
                         </button>
+                        <button 
+                            onClick={() => setActiveTool('lasso')} 
+                            className={`p-2.5 rounded-lg transition-all text-xs font-bold flex items-center justify-center ${activeTool === 'lasso' ? 'bg-blue-600 text-white shadow-lg font-bold' : 'text-slate-400 hover:text-white hover:bg-slate-700'}`}
+                            title="Lasso"
+                        >
+                            <span>➰</span>
+                        </button>
                     </div>
 
-                    {/* Size selector */}
+                    {/* Size / Lasso Mode indicator */}
                     <div className="flex-1 flex items-center justify-between gap-2 bg-slate-850 px-3 py-1.5 rounded-xl border border-white/5 min-w-0">
                         <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider whitespace-nowrap truncate">
-                            {activeTool === 'brush' ? 'Brush' : 'Eraser'}
+                            {activeTool === 'brush' ? 'Brush' : (activeTool === 'eraser' ? 'Eraser' : 'Lasso')}
                         </span>
-                        <select 
-                            value={brushSize} 
-                            onChange={(e) => setBrushSize(parseInt(e.target.value))} 
-                            className="bg-slate-700 text-white border border-slate-600 rounded-lg px-2 py-0.5 text-xs font-bold outline-none focus:border-indigo-500 cursor-pointer"
-                        >
-                            {[5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150].map(size => (
-                                <option key={size} value={size} className="bg-slate-800">{size}px</option>
-                            ))}
-                        </select>
+                        {activeTool === 'lasso' ? (
+                            <span className="text-[10px] bg-indigo-500/20 text-indigo-400 font-bold px-2 py-0.5 rounded-md uppercase tracking-wide">
+                                Live Mask
+                            </span>
+                        ) : (
+                            <select 
+                                value={brushSize} 
+                                onChange={(e) => setBrushSize(parseInt(e.target.value))} 
+                                className="bg-slate-700 text-white border border-slate-600 rounded-lg px-2 py-0.5 text-xs font-bold outline-none focus:border-indigo-500 cursor-pointer"
+                            >
+                                {[5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150].map(size => (
+                                    <option key={size} value={size} className="bg-slate-800">{size}px</option>
+                                ))}
+                            </select>
+                        )}
                     </div>
 
                     {/* Color Selector / Confirm button */}
                     <div className="flex items-center gap-2 shrink-0">
-                        {activeTool === 'brush' && (
+                        {(activeTool === 'brush' || activeTool === 'lasso') && (
                             <button 
                                 onClick={handleBgColorToggle} 
                                 className={`w-9 h-9 rounded-full border-2 flex items-center justify-center shadow-lg transition-transform active:scale-95 ${defaultBgColor === 'white' ? 'bg-white border-slate-300' : 'bg-black border-slate-700'}`}
