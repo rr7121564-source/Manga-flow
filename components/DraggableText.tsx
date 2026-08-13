@@ -2,6 +2,20 @@ import React, { useRef, useEffect, useState } from 'react';
 import { PlacedDialogue } from '../types';
 import { ChevronsLeftRight, Maximize2, RefreshCw, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 
+const createOutlineShadow = (width: number, color: string) => {
+    if (width <= 0) return 'none';
+    const steps = Math.max(8, Math.min(32, Math.ceil(width) * 3));
+    let shadows = [];
+    shadows.push(`0px 0px ${width * 0.8}px ${color}`);
+    for (let i = 0; i < steps; i++) {
+        const angle = (i * 2 * Math.PI) / steps;
+        const x = (Math.cos(angle) * width).toFixed(2);
+        const y = (Math.sin(angle) * width).toFixed(2);
+        shadows.push(`${x}px ${y}px 0px ${color}`);
+    }
+    return shadows.join(', ');
+};
+
 interface DraggableTextProps {
   textData: PlacedDialogue;
   pageName: string;
@@ -481,7 +495,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                         left: `-${totalPadX}px`,
                         right: `-${totalPadX}px`,
                         backgroundColor: isCustomSvgShape ? 'transparent' : bgColor,
-                        border: !isCustomSvgShape && strokeWidthPx > 0 ? `${strokeWidthPx}px solid ${strokeColor}` : 'none',
+                        border: !isCustomSvgShape && strokeWidthPx > 0 && !isTransparent ? `${strokeWidthPx}px solid ${strokeColor}` : 'none',
                         borderRadius: textData.shape === 'ellipse' ? '50%' : (textData.shape === 'rounded' ? '16px' : '4px'),
                         zIndex: 0,
                         boxShadow: showControls ? `0 0 0 ${outlineWidth}px #2563eb` : 'none',
@@ -497,7 +511,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                              <path 
                                  d={getSvgPathForShape(textData.shape || '')} 
                                  fill={bgColor} 
-                                 stroke={strokeWidthPx > 0 ? strokeColor : 'none'} 
+                                 stroke={strokeWidthPx > 0 && !isTransparent ? strokeColor : 'none'} 
                                  strokeWidth={strokeWidthPx} 
                                  vectorEffect="non-scaling-stroke"
                                  strokeLinejoin="miter"
@@ -557,13 +571,15 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 overflowWrap: 'break-word',
                 wordBreak: 'break-word',
                 textAlign: textData.textAlign || 'center',
-                color: textColor,
                 fontStyle: textData.fontStyle || 'normal',
                 fontWeight: textData.fontWeight || 'normal',
-                textShadow: isTransparent ? '0px 0px 4px rgba(255,255,255,0.8)' : 'none' // Add shadow for legibility if transparent
             }}
         >
-            <div style={{ pointerEvents: 'none' }}>
+            <div style={{ 
+                pointerEvents: 'none',
+                color: textColor,
+                textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
+            }}>
                 {textData.text}
             </div>
         </div>

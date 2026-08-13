@@ -82,8 +82,10 @@ const PageItem = React.memo(({
             position: 'relative', 
             width: '100%', 
             marginBottom: '0', 
-            marginTop: (index > 0 && removePageGap) ? '-1px' : '0',
+            marginTop: (index > 0 && removePageGap) ? '-0.1px' : '0',
             display: 'block',
+            lineHeight: 0,
+            fontSize: 0,
             touchAction: shouldLockScroll ? 'none' : 'manipulation'
           };
 
@@ -102,6 +104,13 @@ const PageItem = React.memo(({
             width: '100%',
             height: 'auto',
             display: 'block',
+            verticalAlign: 'bottom',
+            margin: 0,
+            padding: 0,
+            border: 'none',
+            outline: 'none',
+            WebkitBackfaceVisibility: 'hidden',
+            backfaceVisibility: 'hidden',
             touchAction: shouldLockScroll ? 'none' : 'manipulation',
             WebkitTouchCallout: 'none',
             filter: filterString || undefined
@@ -115,11 +124,11 @@ const PageItem = React.memo(({
                 containerRef.current = el;
                 setPageRef(pageName, el); 
             }} 
-            className={`${removePageGap ? 'bg-transparent' : 'bg-gray-900'} ${mode === 'webtoon' ? 'overflow-hidden' : ''}`} 
+            className={`${removePageGap ? 'bg-transparent' : 'bg-gray-900'} ${mode === 'webtoon' && !removePageGap ? 'overflow-hidden' : ''}`} 
             style={containerStyle}
         >
             {imageSrc ? (
-                <div className={mode === 'manga' ? "relative h-full w-auto flex items-center justify-center shrink-0" : "relative w-full"}>
+                <div className={mode === 'manga' ? "relative h-full w-auto flex items-center justify-center shrink-0" : "relative w-full leading-none text-[0px]"}>
                     <img 
                         src={imageSrc} 
                         alt="page" 
