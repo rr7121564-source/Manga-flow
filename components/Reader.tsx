@@ -1043,6 +1043,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   // Drawing Refs
   const currentStrokeRef = useRef<{x: number, y: number}[]>([]);
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
+  const drawingRafIdRef = useRef<number | null>(null);
 
   // View State (Ref-based for performance)
   const [scale, setScale] = useState(1);
@@ -1356,48 +1357,75 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
   };
 
-  // --- DRAWING LOGIC ---
+  // --- HIGH-PERFORMANCE DRAWING & LASSO LOGIC ---
+  // Ultra fast Bezier / smooth path generator without heap allocations inside the loop
   const drawSmoothClosedPath = (ctx: CanvasRenderingContext2D, pts: {x: number, y: number}[], width: number, height: number) => {
-      if (pts.length === 0) return;
+      const len = pts.length;
+      if (len === 0) return;
       ctx.beginPath();
       
-      const scaled = pts.map(p => ({
-          x: (p.x / 100) * width,
-          y: (p.y / 100) * height
-      }));
-      
-      if (scaled.length < 3) {
-          ctx.moveTo(scaled[0].x, scaled[0].y);
-          for (let i = 1; i < scaled.length; i++) {
-              ctx.lineTo(scaled[i].x, scaled[i].y);
+      if (len < 3) {
+          ctx.moveTo((pts[0].x / 100) * width, (pts[0].y / 100) * height);
+          for (let i = 1; i < len; i++) {
+              ctx.lineTo((pts[i].x / 100) * width, (pts[i].y / 100) * height);
           }
           ctx.closePath();
           return;
       }
       
-      const first = scaled[0];
-      const last = scaled[scaled.length - 1];
-      const startX = (last.x + first.x) / 2;
-      const startY = (last.y + first.y) / 2;
+      const firstX = (pts[0].x / 100) * width;
+      const firstY = (pts[0].y / 100) * height;
+      const lastX = (pts[len - 1].x / 100) * width;
+      const lastY = (pts[len - 1].y / 100) * height;
+      
+      const startX = (lastX + firstX) * 0.5;
+      const startY = (lastY + firstY) * 0.5;
       ctx.moveTo(startX, startY);
       
-      for (let i = 0; i < scaled.length; i++) {
-          const current = scaled[i];
-          const next = scaled[(i + 1) % scaled.length];
-          const midX = (current.x + next.x) / 2;
-          const midY = (current.y + next.y) / 2;
-          ctx.quadraticCurveTo(current.x, current.y, midX, midY);
+      for (let i = 0; i < len; i++) {
+          const current = pts[i];
+          const next = pts[(i + 1) % len];
+          const currX = (current.x / 100) * width;
+          const currY = (current.y / 100) * height;
+          const nextX = (next.x / 100) * width;
+          const nextY = (next.y / 100) * height;
+          const midX = (currX + nextX) * 0.5;
+          const midY = (currY + nextY) * 0.5;
+          ctx.quadraticCurveTo(currX, currY, midX, midY);
       }
       ctx.closePath();
   };
 
+  // Simplifies stroke points by removing redundant micro-jitter points (RDP algorithm / min-dist filtering)
+  const simplifyPoints = (pts: {x: number, y: number}[], tolerance = 0.08): {x: number, y: number}[] => {
+      if (pts.length <= 4) return pts;
+      const result: {x: number, y: number}[] = [pts[0]];
+      let prev = pts[0];
+      for (let i = 1; i < pts.length - 1; i++) {
+          const curr = pts[i];
+          const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+          if (dist >= tolerance) {
+              result.push(curr);
+              prev = curr;
+          }
+      }
+      result.push(pts[pts.length - 1]);
+      return result;
+  };
+
   const handleLassoComplete = (pageName: string) => {
-      const pagePoints = [...currentStrokeRef.current];
+      if (drawingRafIdRef.current) {
+          cancelAnimationFrame(drawingRafIdRef.current);
+          drawingRafIdRef.current = null;
+      }
+      const rawPoints = currentStrokeRef.current;
       gestureState.current.isDrawing = false;
       gestureState.current.drawingPageName = null;
       currentStrokeRef.current = [];
       
-      if (pagePoints.length > 2) {
+      if (rawPoints.length > 2) {
+          // Smooth & simplify points for clean rendering and low memory footprint
+          const pagePoints = simplifyPoints(rawPoints, 0.06);
           const startPt = pagePoints[0];
           const endPt = pagePoints[pagePoints.length - 1];
           if (Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) > 0.01) {
@@ -1428,7 +1456,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       
-      if (canvas.width === 0 || canvas.height === 0) {
+      const width = canvas.width;
+      const height = canvas.height;
+      if (width === 0 || height === 0) {
           const parent = canvas.parentElement;
           const img = parent?.querySelector('img');
           if (img && img.naturalWidth) {
@@ -1438,14 +1468,17 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      pageDrawings.forEach(stroke => {
+      
+      // Batch Render completed drawings
+      const numDrawings = pageDrawings.length;
+      for (let d = 0; d < numDrawings; d++) {
+          const stroke = pageDrawings[d];
           if (stroke.isLasso) {
               ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
               ctx.fillStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF';
               drawSmoothClosedPath(ctx, stroke.points, canvas.width, canvas.height);
               ctx.fill();
-              ctx.globalCompositeOperation = 'source-over';
-              return;
+              continue;
           }
           if (stroke.isRect && stroke.rect) {
               const r = stroke.rect;
@@ -1457,42 +1490,54 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   (r.w / 100) * canvas.width,
                   (r.h / 100) * canvas.height
               );
-              ctx.globalCompositeOperation = 'source-over';
-              return;
+              continue;
           }
-          if (stroke.points.length < 2) return;
+          const sPts = stroke.points;
+          const sLen = sPts.length;
+          if (sLen < 2) continue;
           ctx.beginPath();
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
           ctx.lineWidth = (stroke.size / 1000) * canvas.width;
-          if (stroke.isEraser) { ctx.globalCompositeOperation = 'destination-out'; } else { ctx.globalCompositeOperation = 'source-over'; ctx.strokeStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF'; }
-          ctx.moveTo((stroke.points[0].x / 100) * canvas.width, (stroke.points[0].y / 100) * canvas.height);
-          for (let i = 1; i < stroke.points.length - 1; i++) {
-              const p1 = stroke.points[i];
-              const p2 = stroke.points[i + 1];
+          if (stroke.isEraser) { 
+              ctx.globalCompositeOperation = 'destination-out'; 
+          } else { 
+              ctx.globalCompositeOperation = 'source-over'; 
+              ctx.strokeStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF'; 
+          }
+          ctx.moveTo((sPts[0].x / 100) * canvas.width, (sPts[0].y / 100) * canvas.height);
+          for (let i = 1; i < sLen - 1; i++) {
+              const p1 = sPts[i];
+              const p2 = sPts[i + 1];
               const p1x = (p1.x / 100) * canvas.width;
               const p1y = (p1.y / 100) * canvas.height;
               const p2x = (p2.x / 100) * canvas.width;
               const p2y = (p2.y / 100) * canvas.height;
-              const midX = (p1x + p2x) / 2;
-              const midY = (p1y + p2y) / 2;
-              ctx.quadraticCurveTo(p1x, p1y, midX, midY);
+              ctx.quadraticCurveTo(p1x, p1y, (p1x + p2x) * 0.5, (p1y + p2y) * 0.5);
           }
-          const last = stroke.points[stroke.points.length - 1];
+          const last = sPts[sLen - 1];
           ctx.lineTo((last.x / 100) * canvas.width, (last.y / 100) * canvas.height);
           ctx.stroke();
-      });
+      }
       ctx.globalCompositeOperation = 'source-over';
 
+      // Render active in-progress stroke (Lasso preview or Brush stroke)
       if (gestureState.current.isDrawing && gestureState.current.drawingPageName === pageName && currentStrokeRef.current.length > 0) {
           const points = currentStrokeRef.current;
-          if (points.length < 2) return;
+          const pLen = points.length;
+          if (pLen < 2) return;
 
           if (activeTool === 'lasso') {
               ctx.globalCompositeOperation = 'source-over';
-              ctx.fillStyle = defaultBgColor === 'black' ? '#000000' : '#FFFFFF';
+              // Crisp smooth lasso fill preview
+              ctx.fillStyle = defaultBgColor === 'black' ? 'rgba(0, 0, 0, 0.95)' : 'rgba(255, 255, 255, 0.95)';
               drawSmoothClosedPath(ctx, points, canvas.width, canvas.height);
               ctx.fill();
+
+              // Subtle guide line around active lasso path for ultra-crisp responsive visual feedback
+              ctx.lineWidth = Math.max(1.5, (1.5 / 1000) * canvas.width);
+              ctx.strokeStyle = defaultBgColor === 'black' ? '#6366f1' : '#4f46e5';
+              ctx.stroke();
           } else {
               ctx.beginPath();
               ctx.lineCap = 'round';
@@ -1509,18 +1554,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               const first = points[0];
               ctx.moveTo((first.x / 100) * canvas.width, (first.y / 100) * canvas.height);
 
-              for (let i = 1; i < points.length - 1; i++) {
+              for (let i = 1; i < pLen - 1; i++) {
                   const p1 = points[i];
                   const p2 = points[i + 1];
                   const p1x = (p1.x / 100) * canvas.width;
                   const p1y = (p1.y / 100) * canvas.height;
                   const p2x = (p2.x / 100) * canvas.width;
                   const p2y = (p2.y / 100) * canvas.height;
-                  const midX = (p1x + p2x) / 2;
-                  const midY = (p1y + p2y) / 2;
-                  ctx.quadraticCurveTo(p1x, p1y, midX, midY);
+                  ctx.quadraticCurveTo(p1x, p1y, (p1x + p2x) * 0.5, (p1y + p2y) * 0.5);
               }
-              const last = points[points.length - 1];
+              const last = points[pLen - 1];
               ctx.lineTo((last.x / 100) * canvas.width, (last.y / 100) * canvas.height);
               ctx.stroke();
               ctx.globalCompositeOperation = 'source-over';
@@ -3029,7 +3072,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         }
     }
 
-    // Drawing Logic
+    // High Performance Drawing & Lasso Move
     if (gestureState.current.isDrawing && gestureState.current.drawingPageName && !gestureState.current.isPinching) {
         e.preventDefault(); // Stop any scrolling while drawing
         const pageName = gestureState.current.drawingPageName;
@@ -3040,11 +3083,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
              const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
              const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
              const points = currentStrokeRef.current;
-             points.push({x: xPercent, y: yPercent});
              
-             // Immediate redraw for smooth feedback
-             if (points.length > 1) {
-                 redrawCanvas(pageName);
+             // Min distance filter to prevent event saturation
+             const lastPt = points[points.length - 1];
+             if (!lastPt || Math.hypot(xPercent - lastPt.x, yPercent - lastPt.y) > 0.05) {
+                 points.push({x: xPercent, y: yPercent});
+                 
+                 // Schedule smooth 60fps render via requestAnimationFrame to avoid frame drops
+                 if (!drawingRafIdRef.current) {
+                     drawingRafIdRef.current = requestAnimationFrame(() => {
+                         drawingRafIdRef.current = null;
+                         if (gestureState.current.isDrawing && gestureState.current.drawingPageName) {
+                             redrawCanvas(gestureState.current.drawingPageName);
+                         }
+                     });
+                 }
              }
         }
         return;
@@ -3149,6 +3202,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
 
     if (gestureState.current.isDrawing && gestureState.current.drawingPageName) {
+        if (drawingRafIdRef.current) {
+            cancelAnimationFrame(drawingRafIdRef.current);
+            drawingRafIdRef.current = null;
+        }
         const pageName = gestureState.current.drawingPageName;
         if (activeTool === 'lasso') {
             handleLassoComplete(pageName);
