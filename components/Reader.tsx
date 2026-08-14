@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
-import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit2, Undo2, Redo2, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, Wand2, Italic, Copy, ChevronLeft, ChevronRight, Type, Bold, Lock, Unlock, Circle, Square, CaseSensitive, Upload, Plus, Star, Move, Eraser, Trash2, ArrowRight, SkipForward, SkipBack, PenTool, Sparkles, Check, Palette, Ghost, WrapText, Minimize, ChevronDown, ChevronUp, Languages, AlertTriangle, List, Home, SlidersHorizontal, FoldVertical, UnfoldVertical, Scissors, MousePointerClick, Globe, Shapes, Cloud, Zap, Sun, MessageCircle, MoreHorizontal } from 'lucide-react';
+import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit2, Undo2, Redo2, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, Wand2, Italic, Copy, ChevronLeft, ChevronRight, Type, Bold, Lock, Unlock, Circle, Square, CaseSensitive, Upload, Plus, Star, Move, Eraser, Trash2, ArrowRight, SkipForward, SkipBack, PenTool, Sparkles, Check, Palette, Ghost, WrapText, Minimize, ChevronDown, ChevronUp, Languages, AlertTriangle, List, Home, SlidersHorizontal, FoldVertical, UnfoldVertical, Scissors, MousePointerClick, Globe, Shapes, Cloud, Zap, Sun, MessageCircle, MoreHorizontal, Search, Replace } from 'lucide-react';
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
@@ -749,6 +749,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [defaultShapeHeight, setDefaultShapeHeight] = useState<number | null>(null);
   const [defaultShapePaddingX, setDefaultShapePaddingX] = useState<number | null>(null);
   const [defaultShapePaddingY, setDefaultShapePaddingY] = useState<number | null>(null);
+
+  // Find & Replace Modal State
+  const [showFindReplaceModal, setShowFindReplaceModal] = useState(false);
+  const [findWord, setFindWord] = useState('');
+  const [replaceWord, setReplaceWord] = useState('');
+  const [isCaseSensitive, setIsCaseSensitive] = useState(false);
+  const [isMatchWholeWord, setIsMatchWholeWord] = useState(false);
 
   // Fonts & Settings
   const [availableFonts, setAvailableFonts] = useState<string[]>(PREDEFINED_FONTS);
@@ -1731,6 +1738,239 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     setTimeout(() => setShowImportToast(null), 3000);
     if (fileInputRef.current) fileInputRef.current.value = ''; 
   };
+
+  // Find occurrences across all imported scripts AND placed dialogues across all chapters
+  const findOccurrencesCount = useMemo(() => {
+    if (!findWord || !findWord.trim()) return 0;
+    const searchTarget = findWord.trim();
+    let count = 0;
+
+    const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let regex: RegExp;
+    try {
+      if (isMatchWholeWord) {
+        regex = new RegExp(`\\b${escapeRegex(searchTarget)}\\b`, isCaseSensitive ? 'g' : 'gi');
+      } else {
+        regex = new RegExp(escapeRegex(searchTarget), isCaseSensitive ? 'g' : 'gi');
+      }
+    } catch {
+      return 0;
+    }
+
+    // 1. Search across ALL chapters and ALL their imported scripts (availableScripts + script)
+    const targetChapters = (chapters && chapters.length > 0) ? chapters : [chapter];
+    targetChapters.forEach(ch => {
+      const checkedScriptNames = new Set<string>();
+
+      // Check availableScripts
+      if (ch.availableScripts && ch.availableScripts.length > 0) {
+        ch.availableScripts.forEach(s => {
+          checkedScriptNames.add(s.name);
+          if (Array.isArray(s.content)) {
+            s.content.forEach(line => {
+              if (line && line.text) {
+                const matches = line.text.match(regex);
+                if (matches) count += matches.length;
+              }
+            });
+          }
+        });
+      }
+
+      // Also check primary chapter.script if not already in availableScripts
+      if (ch.script && Array.isArray(ch.script) && (!ch.scriptFileName || !checkedScriptNames.has(ch.scriptFileName))) {
+        ch.script.forEach(line => {
+          if (line && line.text) {
+            const matches = line.text.match(regex);
+            if (matches) count += matches.length;
+          }
+        });
+      }
+
+      // 2. Search in placed dialogues on pages (for current chapter, use active placedTexts state; for others use ch.placedTexts)
+      const placedSource = ch.id === chapter.id ? placedTexts : ch.placedTexts;
+      if (placedSource) {
+        Object.values(placedSource).forEach(dialoguesList => {
+          if (Array.isArray(dialoguesList)) {
+            dialoguesList.forEach((item: PlacedDialogue) => {
+              if (item && item.text) {
+                const matches = item.text.match(regex);
+                if (matches) count += matches.length;
+              }
+            });
+          }
+        });
+      }
+    });
+
+    return count;
+  }, [findWord, isCaseSensitive, isMatchWholeWord, chapters, chapter, placedTexts]);
+
+  const handleGlobalFindAndReplace = () => {
+    if (!findWord || !findWord.trim()) {
+      setShowImportToast("Please enter a word to find");
+      setTimeout(() => setShowImportToast(null), 2500);
+      return;
+    }
+
+    const searchTarget = findWord.trim();
+    const replacement = replaceWord;
+    const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    let regex: RegExp;
+    try {
+      if (isMatchWholeWord) {
+        regex = new RegExp(`\\b${escapeRegex(searchTarget)}\\b`, isCaseSensitive ? 'g' : 'gi');
+      } else {
+        regex = new RegExp(escapeRegex(searchTarget), isCaseSensitive ? 'g' : 'gi');
+      }
+    } catch {
+      setShowImportToast("Invalid search pattern");
+      setTimeout(() => setShowImportToast(null), 2500);
+      return;
+    }
+
+    let totalReplacedOccurrences = 0;
+    let placedReplacedCount = 0;
+
+    const targetChapters = (chapters && chapters.length > 0) ? chapters : [chapter];
+    const updatedChaptersList: MangaChapter[] = [];
+
+    targetChapters.forEach(ch => {
+      let chapterModified = false;
+      const updatedCh: MangaChapter = { ...ch };
+
+      // 1. Replace in availableScripts
+      if (updatedCh.availableScripts && updatedCh.availableScripts.length > 0) {
+        const newAvailable = updatedCh.availableScripts.map(s => {
+          let scriptModified = false;
+          const newContent = (s.content || []).map(line => {
+            if (line && line.text && regex.test(line.text)) {
+              regex.lastIndex = 0;
+              const matches = line.text.match(regex);
+              if (matches) totalReplacedOccurrences += matches.length;
+              regex.lastIndex = 0;
+              const newText = line.text.replace(regex, replacement);
+              scriptModified = true;
+              return { ...line, text: newText };
+            }
+            return line;
+          });
+
+          let newRawText = s.rawText;
+          if (s.rawText && regex.test(s.rawText)) {
+            regex.lastIndex = 0;
+            newRawText = s.rawText.replace(regex, replacement);
+            scriptModified = true;
+          }
+
+          if (scriptModified) {
+            chapterModified = true;
+            return { ...s, content: newContent, rawText: newRawText };
+          }
+          return s;
+        });
+
+        if (chapterModified) {
+          updatedCh.availableScripts = newAvailable;
+        }
+      }
+
+      // 2. Replace in primary script
+      if (updatedCh.script && Array.isArray(updatedCh.script)) {
+        let primScriptModified = false;
+        const newScript = updatedCh.script.map(line => {
+          if (line && line.text && regex.test(line.text)) {
+            regex.lastIndex = 0;
+            if (!updatedCh.availableScripts || updatedCh.availableScripts.length === 0) {
+              const matches = line.text.match(regex);
+              if (matches) totalReplacedOccurrences += matches.length;
+            }
+            regex.lastIndex = 0;
+            const newText = line.text.replace(regex, replacement);
+            primScriptModified = true;
+            return { ...line, text: newText };
+          }
+          return line;
+        });
+
+        let newRawText = updatedCh.rawText;
+        if (updatedCh.rawText && regex.test(updatedCh.rawText)) {
+          regex.lastIndex = 0;
+          newRawText = updatedCh.rawText.replace(regex, replacement);
+          primScriptModified = true;
+        }
+
+        if (primScriptModified) {
+          chapterModified = true;
+          updatedCh.script = newScript;
+          updatedCh.rawText = newRawText;
+        }
+      }
+
+      // 3. Replace in placed dialogues on pages (paste hue dialogues)
+      const placedSource: Record<string, PlacedDialogue[]> = ch.id === chapter.id ? placedTexts : (updatedCh.placedTexts || {});
+      if (placedSource && Object.keys(placedSource).length > 0) {
+        let placedModified = false;
+        const newPlaced: Record<string, PlacedDialogue[]> = {};
+        Object.entries(placedSource).forEach(([pageName, list]) => {
+          if (Array.isArray(list)) {
+            newPlaced[pageName] = list.map((item: PlacedDialogue) => {
+              if (item && item.text && regex.test(item.text)) {
+                regex.lastIndex = 0;
+                const matches = item.text.match(regex);
+                if (matches) {
+                  totalReplacedOccurrences += matches.length;
+                  placedReplacedCount += matches.length;
+                }
+                regex.lastIndex = 0;
+                const newText = item.text.replace(regex, replacement);
+                placedModified = true;
+                return { ...item, text: newText };
+              }
+              return item;
+            });
+          }
+        });
+
+        if (placedModified) {
+          chapterModified = true;
+          updatedCh.placedTexts = newPlaced;
+        }
+      }
+
+      if (chapterModified) {
+        onUpdateChapter(ch.id, updatedCh);
+      }
+      updatedChaptersList.push(updatedCh);
+    });
+
+    // Update active current Reader states if current chapter was modified
+    const currentUpdated = updatedChaptersList.find(c => c.id === chapter.id);
+    if (currentUpdated) {
+      if (currentUpdated.script) {
+        setScriptLines(currentUpdated.script);
+        setScriptHistory([currentUpdated.script]);
+        setScriptHistoryIndex(0);
+      }
+      if (currentUpdated.rawText) {
+        setCurrentRawScriptText(currentUpdated.rawText);
+      }
+      if (currentUpdated.placedTexts) {
+        setPlacedTexts(currentUpdated.placedTexts);
+        placedTextsRef.current = currentUpdated.placedTexts;
+        addToHistory(currentUpdated.placedTexts, drawingsRef.current);
+      }
+    }
+
+    // Persist full chapters list to local storage
+    saveChapters(updatedChaptersList);
+
+    setShowImportToast(`Replaced ${totalReplacedOccurrences} occurrence(s) (including ${placedReplacedCount} placed dialogue${placedReplacedCount === 1 ? '' : 's'})!`);
+    setTimeout(() => setShowImportToast(null), 3500);
+    setShowFindReplaceModal(false);
+  };
+
   const handleCustomFontUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -4436,12 +4676,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           </button>
 
                           <button 
-                              onClick={handleAutoPaste}
+                              onClick={() => setShowFindReplaceModal(true)}
                               className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-full shadow-lg shadow-indigo-600/30 flex items-center gap-1.5 transition-all active:scale-95 shrink-0"
-                              title="Auto Paste dialogues if position is present"
+                              title="Find and Replace words across all imported scripts"
                           >
-                              <span>⚡</span>
-                              <span>Auto Paste</span>
+                              <Search className="w-3.5 h-3.5" />
+                              <span>Find & Replace</span>
                           </button>
 
                           {showScriptSelector && (
@@ -4530,6 +4770,147 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               <Check className="w-4 h-4" />
             </div>
             <span>{showImportToast.toUpperCase()}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Find and Replace Modal */}
+      {showFindReplaceModal && (
+        <div 
+          className="fixed inset-0 z-[9500] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => setShowFindReplaceModal(false)}
+        >
+          <div 
+            className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-3xl shadow-2xl overflow-hidden flex flex-col p-5 gap-4 animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-indigo-600/20 text-indigo-400 flex items-center justify-center font-bold">
+                  <Replace className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-white text-sm font-bold tracking-wide">Find & Replace</h3>
+                  <p className="text-[11px] text-slate-400">All imported scripts</p>
+                </div>
+              </div>
+              <button 
+                onClick={() => setShowFindReplaceModal(false)}
+                className="w-8 h-8 rounded-full bg-slate-800/60 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Inputs */}
+            <div className="flex flex-col gap-3">
+              {/* Find Input */}
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Find</label>
+                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full transition-all ${
+                    findWord.trim() 
+                      ? (findOccurrencesCount > 0 ? 'bg-indigo-600/30 text-indigo-300 border border-indigo-500/40' : 'bg-rose-950/40 text-rose-400 border border-rose-800/40') 
+                      : 'text-slate-500'
+                  }`}>
+                    {findWord.trim() ? `${findOccurrencesCount} found` : '0 found'}
+                  </span>
+                </div>
+                <div className="relative flex items-center">
+                  <Search className="absolute left-3 w-4 h-4 text-slate-500 pointer-events-none" />
+                  <input 
+                    type="text"
+                    autoFocus
+                    value={findWord}
+                    onChange={(e) => setFindWord(e.target.value)}
+                    placeholder="Word to find..."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-2xl pl-9 pr-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-medium"
+                  />
+                  {findWord && (
+                    <button 
+                      onClick={() => setFindWord('')}
+                      className="absolute right-3 text-slate-500 hover:text-slate-300"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Replace Input */}
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-semibold text-slate-300 uppercase tracking-wider">Replace With</label>
+                <div className="relative flex items-center">
+                  <Replace className="absolute left-3 w-4 h-4 text-slate-500 pointer-events-none" />
+                  <input 
+                    type="text"
+                    value={replaceWord}
+                    onChange={(e) => setReplaceWord(e.target.value)}
+                    placeholder="New word..."
+                    className="w-full bg-slate-950 border border-slate-800 rounded-2xl pl-9 pr-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-medium"
+                  />
+                  {replaceWord && (
+                    <button 
+                      onClick={() => setReplaceWord('')}
+                      className="absolute right-3 text-slate-500 hover:text-slate-300"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Options */}
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setIsCaseSensitive(!isCaseSensitive)}
+                  className={`flex-1 py-1.5 px-2.5 rounded-xl border text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+                    isCaseSensitive 
+                      ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300' 
+                      : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <CaseSensitive className="w-3.5 h-3.5" />
+                  <span>Case sensitive</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsMatchWholeWord(!isMatchWholeWord)}
+                  className={`flex-1 py-1.5 px-2.5 rounded-xl border text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+                    isMatchWholeWord 
+                      ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300' 
+                      : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span className="font-mono font-bold text-[10px]">[w]</span>
+                  <span>Whole word</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex items-center gap-2 pt-2 border-t border-slate-800/80">
+              <button 
+                onClick={() => setShowFindReplaceModal(false)}
+                className="flex-1 py-2.5 rounded-2xl bg-slate-800/80 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition-all active:scale-95"
+              >
+                Cancel
+              </button>
+              <button 
+                onClick={handleGlobalFindAndReplace}
+                disabled={!findWord.trim() || findOccurrencesCount === 0}
+                className={`flex-1 py-2.5 rounded-2xl text-xs font-bold shadow-lg transition-all flex items-center justify-center gap-1.5 ${
+                  !findWord.trim() || findOccurrencesCount === 0
+                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                    : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30 active:scale-95'
+                }`}
+              >
+                <Replace className="w-3.5 h-3.5" />
+                <span>Replace All ({findOccurrencesCount})</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
