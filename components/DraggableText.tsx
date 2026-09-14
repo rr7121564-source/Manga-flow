@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
-import { PlacedDialogue } from '../types';
+import { PlacedDialogue, ScriptLine } from '../types';
+import { scrambleDialogueText, getMaskedText } from '../utils';
 import { ChevronsLeftRight, Maximize2, RefreshCw, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 
 const createOutlineShadow = (width: number, color: string) => {
@@ -45,6 +46,8 @@ interface DraggableTextProps {
   onEditPreset?: (presetId: string) => void;
   onNewPreset?: () => void;
   scale?: number;
+  isScrambleModeOn?: boolean;
+  scriptLines?: ScriptLine[];
 }
 
 export const getSvgPathForShape = (shape: string): string => {
@@ -94,7 +97,9 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   activePresetId = null,
   onApplyPreset,
   onEditPreset,
-  onNewPreset
+  onNewPreset,
+  isScrambleModeOn = false,
+  scriptLines = []
 }) => {
   const elementRef = useRef<HTMLDivElement>(null);
   const angleLabelRef = useRef<HTMLDivElement>(null);
@@ -580,7 +585,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 color: textColor,
                 textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
             }}>
-                {textData.text}
+                {isScrambleModeOn ? scrambleDialogueText(textData.text) : textData.text}
             </div>
         </div>
     </div>

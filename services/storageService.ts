@@ -136,6 +136,63 @@ export const getFavoriteFonts = (): string[] => {
   }
 };
 
+const CHAPTERS_DB_NAME = 'MangaFlow_ChaptersDB';
+const CHAPTERS_STORE_NAME = 'chapters_store';
+const CHAPTERS_DB_VERSION = 1;
+
+function getChaptersDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      return reject(new Error('IndexedDB not supported'));
+    }
+    const request = indexedDB.open(CHAPTERS_DB_NAME, CHAPTERS_DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(CHAPTERS_STORE_NAME)) {
+        db.createObjectStore(CHAPTERS_STORE_NAME);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export const saveChaptersToIDB = async (chapters: MangaChapter[]): Promise<void> => {
+  try {
+    const db = await getChaptersDB();
+    const cleanChapters = chapters.map(c => {
+      const copy = { ...c };
+      delete copy.file;
+      return copy;
+    });
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(CHAPTERS_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(CHAPTERS_STORE_NAME);
+      const req = store.put(cleanChapters, 'all_chapters');
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) {
+    console.warn('Failed to save chapters to IndexedDB:', e);
+  }
+};
+
+export const getChaptersFromIDB = async (): Promise<MangaChapter[]> => {
+  try {
+    const db = await getChaptersDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(CHAPTERS_STORE_NAME, 'readonly');
+      const store = tx.objectStore(CHAPTERS_STORE_NAME);
+      const req = store.get('all_chapters');
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) {
+    console.warn('Failed to get chapters from IndexedDB:', e);
+    return [];
+  }
+};
+
 export const saveChapters = (chapters: MangaChapter[]) => {
     const cleanChapters = chapters.map(c => {
         // Create a shallow copy
@@ -144,7 +201,43 @@ export const saveChapters = (chapters: MangaChapter[]) => {
         delete copy.file;
         return copy;
     });
-    safeSetItem(STORAGE_KEYS.CHAPTERS, JSON.stringify(cleanChapters));
+
+    // Save full chapter state to IndexedDB (supports large storage quotas)
+    saveChaptersToIDB(cleanChapters);
+
+    // Try saving to localStorage with graceful quota fallback
+    try {
+        const jsonString = JSON.stringify(cleanChapters);
+        localStorage.setItem(STORAGE_KEYS.CHAPTERS, jsonString);
+    } catch (e) {
+        console.warn("localStorage quota exceeded for chapters. Utilizing IndexedDB & trimming localStorage copy...", e);
+        try {
+            // Trim non-critical large strings for localStorage backup
+            const trimmedChapters = cleanChapters.map(c => {
+                const trimmed = { ...c };
+                if (trimmed.rawText && trimmed.rawText.length > 5000) {
+                    delete trimmed.rawText;
+                }
+                return trimmed;
+            });
+            localStorage.setItem(STORAGE_KEYS.CHAPTERS, JSON.stringify(trimmedChapters));
+        } catch (e2) {
+            console.warn("Secondary localStorage attempt failed. Storing minimal metadata stubs in localStorage.", e2);
+            try {
+                const minimalStubs: MangaChapter[] = cleanChapters.map(c => ({
+                    id: c.id,
+                    originalName: c.originalName,
+                    displayName: c.displayName,
+                    chapterNumber: c.chapterNumber,
+                    placedTexts: c.placedTexts || {},
+                    drawings: c.drawings || {}
+                }));
+                localStorage.setItem(STORAGE_KEYS.CHAPTERS, JSON.stringify(minimalStubs));
+            } catch (e3) {
+                console.warn("localStorage full. Chapter data persisted in IndexedDB.", e3);
+            }
+        }
+    }
 };
 
 export const getChapters = (): MangaChapter[] => {

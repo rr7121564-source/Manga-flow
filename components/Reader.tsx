@@ -3,7 +3,7 @@ import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
-import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs } from '../utils';
+import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText } from '../utils';
 import { DraggableText } from './DraggableText';
 import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
@@ -44,7 +44,9 @@ const PageItem = React.memo(({
     onEditPreset,
     onNewPreset,
     filterString,
-    removePageGap
+    removePageGap,
+    isScrambleModeOn = false,
+    scriptLines = []
 }: any) => {
     
     const containerRef = useRef<HTMLDivElement>(null);
@@ -177,6 +179,8 @@ const PageItem = React.memo(({
                             onEditPreset={onEditPreset}
                             onNewPreset={onNewPreset}
                             scale={scale}
+                            isScrambleModeOn={isScrambleModeOn}
+                            scriptLines={scriptLines}
                         />
                     ))}
                 </div>
@@ -188,10 +192,10 @@ const PageItem = React.memo(({
             )}
 
             {mode === 'webtoon' && ghostsPrev?.map((t: PlacedDialogue) => (
-                <DraggableText key={`ghost-prev-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} imageUrl={imageSrc} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={-100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} />
+                <DraggableText key={`ghost-prev-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} imageUrl={imageSrc} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={-100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} isScrambleModeOn={isScrambleModeOn} />
             ))}
             {mode === 'webtoon' && ghostsNext?.map((t: PlacedDialogue) => (
-                <DraggableText key={`ghost-next-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} imageUrl={imageSrc} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} />
+                <DraggableText key={`ghost-next-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} imageUrl={imageSrc} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} isScrambleModeOn={isScrambleModeOn} />
             ))}
         </div>
     );
@@ -705,8 +709,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   // Page Adjustments states
   const [showAdjustments, setShowAdjustments] = useState(false);
-  const [grayscale, setGrayscale] = useState<number>(300); 
-  const [contrast, setContrast] = useState<number>(60); 
+  const [grayscale, setGrayscale] = useState<number>(1000); 
+  const [contrast, setContrast] = useState<number>(45); 
   const [brightness, setBrightness] = useState<number>(300); 
   const [isCleanupMode, setIsCleanupMode] = useState<boolean>(false);
   const [isFiltersActive, setIsFiltersActive] = useState<boolean>(false);
@@ -756,6 +760,39 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [replaceWord, setReplaceWord] = useState('');
   const [isCaseSensitive, setIsCaseSensitive] = useState(false);
   const [isMatchWholeWord, setIsMatchWholeWord] = useState(false);
+
+  // Scramble / Mask Mode State
+  const [isScrambleModeOn, setIsScrambleModeOn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mangaFlow_isScrambleModeOn') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const [scriptDeleteConfirmIndex, setScriptDeleteConfirmIndex] = useState<number | null>(null);
+  const scriptLongPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  const handleDeleteScriptLine = (indexToDelete: number) => {
+    const newScript = scriptLines.filter((_, idx) => idx !== indexToDelete);
+    updateScriptWithHistory(newScript);
+    if (currentScriptIndex >= newScript.length) {
+      setCurrentScriptIndex(Math.max(0, newScript.length - 1));
+    }
+    setScriptDeleteConfirmIndex(null);
+    setShowImportToast("Dialogue line deleted");
+    setTimeout(() => setShowImportToast(null), 2000);
+  };
+
+  const toggleScrambleMode = () => {
+    setIsScrambleModeOn(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mangaFlow_isScrambleModeOn', String(next));
+      } catch {}
+      return next;
+    });
+  };
 
   // Fonts & Settings
   const [availableFonts, setAvailableFonts] = useState<string[]>(PREDEFINED_FONTS);
@@ -2115,8 +2152,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               setSelectedPageName(null);
               
               if (isAutoPasteEnabled) {
-                  let textToPaste = "TEXT"; let autoAdvance = false;
-                  if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { textToPaste = scriptLines[scriptIndexRef.current].text; autoAdvance = true; }
+                  let textToPaste = "TEXT"; let autoAdvance = false; let lTextToPaste: string | undefined = undefined;
+                  if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { 
+                      textToPaste = scriptLines[scriptIndexRef.current].text; 
+                      lTextToPaste = scriptLines[scriptIndexRef.current].lText;
+                      autoAdvance = true; 
+                  }
                   
                   const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
                   const wordCount = textToPaste.trim().split(/\s+/).length;
@@ -2153,6 +2194,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   const newText: PlacedDialogue = {
                       id: newId,
                       text: formatTextCase(textToPaste, defaultTextCase),
+                      lText: lTextToPaste,
                       x: selectedText.x,
                       y: selectedText.y,
                       fontSize: calculatedFontSize,
@@ -2213,8 +2255,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           return;
       }
 
-      let textToPaste = "TEXT"; let autoAdvance = false;
-      if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { textToPaste = scriptLines[scriptIndexRef.current].text; autoAdvance = true; }
+      let textToPaste = "TEXT"; let autoAdvance = false; let lTextToPaste: string | undefined = undefined;
+      if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { 
+          textToPaste = scriptLines[scriptIndexRef.current].text; 
+          lTextToPaste = scriptLines[scriptIndexRef.current].lText;
+          autoAdvance = true; 
+      }
       
       const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
       const isShortText = textToPaste.trim().split(/\s+/).length <= 3;
@@ -2266,6 +2312,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             const newText: PlacedDialogue = { 
                 id: Math.random().toString(36).substr(2, 9), 
                 text: formatTextCase(textToPaste, defaultTextCase), 
+                lText: lTextToPaste,
                 x: finalX, 
                 y: finalY, 
                 fontSize: finalFontSize, 
@@ -2299,6 +2346,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const newText: PlacedDialogue = { 
               id: Math.random().toString(36).substr(2, 9), 
               text: formatTextCase(textToPaste, defaultTextCase), 
+              lText: lTextToPaste,
               x: xPercent, 
               y: yPercent, 
               fontSize: baseSettings.fontSize, 
@@ -2443,11 +2491,83 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           return newState; 
       }); 
   }, [addToHistory]);
+  const updatePlacedTextsWithDialogueChange = (oldText: string, newText: string) => {
+      if (!oldText || !oldText.trim() || oldText === newText) return;
+
+      const trimmedOld = oldText.trim();
+      const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+      let regex: RegExp | null = null;
+      try {
+          regex = new RegExp(escapeRegex(trimmedOld), 'gi');
+      } catch {
+          regex = null;
+      }
+
+      let placedModified = false;
+      const newPlaced: Record<string, PlacedDialogue[]> = {};
+
+      Object.entries(placedTexts).forEach(([pageName, list]) => {
+          if (Array.isArray(list)) {
+              newPlaced[pageName] = list.map((item) => {
+                  if (!item || !item.text) return item;
+
+                  const curText = item.text;
+                  const curNorm = normalizeText(curText).toLowerCase();
+                  const oldNorm = normalizeText(oldText).toLowerCase();
+                  const trimmedOldNorm = normalizeText(trimmedOld).toLowerCase();
+
+                  // 1. Direct or normalized match
+                  const isMatch = (
+                      curText === oldText ||
+                      curText.trim() === trimmedOld ||
+                      curNorm === oldNorm ||
+                      curNorm === trimmedOldNorm
+                  );
+
+                  if (isMatch) {
+                      placedModified = true;
+                      const isAllUpper = curText === curText.toUpperCase() && curText !== curText.toLowerCase();
+                      const replacementText = isAllUpper ? newText.toUpperCase() : newText;
+                      return { ...item, text: replacementText };
+                  }
+
+                  // 2. Substring regex match (Find & Replace style)
+                  if (regex && regex.test(curText)) {
+                      regex.lastIndex = 0;
+                      placedModified = true;
+                      const isAllUpper = curText === curText.toUpperCase() && curText !== curText.toLowerCase();
+                      const replacementText = isAllUpper ? newText.toUpperCase() : newText;
+                      const updatedText = curText.replace(regex, replacementText);
+                      return { ...item, text: updatedText };
+                  }
+
+                  return item;
+              });
+          } else if (Array.isArray(list)) {
+              newPlaced[pageName] = list;
+          }
+      });
+
+      if (placedModified) {
+          setPlacedTexts(newPlaced);
+          placedTextsRef.current = newPlaced;
+          addToHistory(newPlaced, drawings);
+          onUpdateChapter(chapter.id, { placedTexts: newPlaced });
+      }
+  };
+
   const saveEditedText = () => { 
       if (editingScriptIndex !== null) { 
+          const oldDialogueText = scriptLines[editingScriptIndex]?.text;
           const newScript = [...scriptLines]; 
           newScript[editingScriptIndex] = { ...newScript[editingScriptIndex], text: editingTextValue }; 
           updateScriptWithHistory(newScript); 
+
+          if (oldDialogueText && oldDialogueText !== editingTextValue) {
+              updatePlacedTextsWithDialogueChange(oldDialogueText, editingTextValue);
+          }
+
           setEditingScriptIndex(null); 
           setIsEditingText(false); 
           return; 
@@ -2670,9 +2790,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   addToHistory(newState, drawings);
                   placedOnPage = true;
               } else if (editingScriptIndex !== null) {
+                  const oldDialogueText = scriptLines[editingScriptIndex]?.text;
                   const newScript = [...scriptLines];
                   newScript[editingScriptIndex] = { ...newScript[editingScriptIndex], text: cleanedNewTextVal };
                   updateScriptWithHistory(newScript);
+
+                  if (oldDialogueText && oldDialogueText !== cleanedNewTextVal) {
+                      updatePlacedTextsWithDialogueChange(oldDialogueText, cleanedNewTextVal);
+                  }
+
                   placedOnPage = true;
               }
 
@@ -3627,7 +3753,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <input 
                             type="range" 
                             min="0" 
-                            max="300" 
+                            max="1000" 
                             value={grayscale} 
                             onChange={(e) => setGrayscale(Number(e.target.value))}
                             className="w-full accent-blue-500 bg-gray-850 rounded-lg appearance-none h-1.5 cursor-pointer border-none outline-none"
@@ -3642,8 +3768,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           </div>
                           <input 
                             type="range" 
-                            min="50" 
-                            max="300" 
+                            min="0" 
+                            max="1000" 
                             value={contrast} 
                             onChange={(e) => setContrast(Number(e.target.value))}
                             className="w-full accent-blue-500 bg-gray-850 rounded-lg appearance-none h-1.5 cursor-pointer border-none outline-none"
@@ -3658,8 +3784,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           </div>
                           <input 
                             type="range" 
-                            min="50" 
-                            max="300" 
+                            min="0" 
+                            max="1000" 
                             value={brightness} 
                             onChange={(e) => setBrightness(Number(e.target.value))}
                             className="w-full accent-blue-500 bg-gray-850 rounded-lg appearance-none h-1.5 cursor-pointer border-none outline-none"
@@ -3701,9 +3827,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   {/* Reset Filters */}
                   <button
                     onClick={() => {
-                        setGrayscale(0);
-                        setContrast(100);
-                        setBrightness(100);
+                        setGrayscale(1000);
+                        setContrast(45);
+                        setBrightness(300);
                         setIsCleanupMode(false);
                     }}
                     className="w-full py-1.5 mt-1 bg-gray-800 hover:bg-gray-750 text-[10px] text-gray-200 font-bold rounded-lg border border-gray-700 font-mono transition-all uppercase tracking-wider"
@@ -4055,7 +4181,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               {idx + 1}
                                           </div>
                                           <div className="flex-1 font-medium leading-relaxed">
-                                              {line.text}
+                                              {isScrambleModeOn ? getMaskedText(line.text, line.lText, scriptLines) : line.text}
                                           </div>
                                       </div>
                                   );
@@ -4118,6 +4244,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                             imageSrc={images[pageName]}
                             index={index}
                             removePageGap={removePageGap}
+                            isScrambleModeOn={isScrambleModeOn}
                         placedTexts={placedTexts[pageName]}
                         onImageClick={handleImageClick}
                         onImageDoubleClick={handleImageDoubleClick}
@@ -4153,6 +4280,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         }}
                         onNewPreset={() => setIsCreatingPreset(true)}
                         filterString={getPageFilterString(pageName, index)}
+                        scriptLines={scriptLines}
                     />
                     );
                 })}
@@ -4688,7 +4816,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   className="max-w-[250px] md:max-w-[400px] truncate font-bold text-sm text-center cursor-pointer"
                                   onClick={() => setScriptMinimized(false)}
                               >
-                                  {scriptLines[currentScriptIndex]?.text || "END OF SCRIPT"}
+                                  {isScrambleModeOn 
+                                      ? getMaskedText(scriptLines[currentScriptIndex]?.text || "END OF SCRIPT", scriptLines[currentScriptIndex]?.lText, scriptLines) 
+                                      : (scriptLines[currentScriptIndex]?.text || "END OF SCRIPT")}
                               </div>
                           </>
                       ) : (
@@ -4732,14 +4862,33 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               <span className="text-[10px] opacity-70">▼</span>
                           </button>
 
-                          <button 
-                              onClick={() => setShowFindReplaceModal(true)}
-                              className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-full shadow-lg shadow-indigo-600/30 flex items-center gap-1.5 transition-all active:scale-95 shrink-0"
-                              title="Find and Replace words across all imported scripts"
-                          >
-                              <Search className="w-3.5 h-3.5" />
-                              <span>Find & Replace</span>
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                              {/* Scramble Toggle Switch (Left of Find & Replace) */}
+                              <button 
+                                  type="button"
+                                  onClick={toggleScrambleMode}
+                                  className={`px-3 py-1.5 rounded-full font-bold text-xs flex items-center gap-1.5 transition-all select-none active:scale-95 border ${
+                                    isScrambleModeOn 
+                                      ? 'bg-purple-600 border-purple-400 text-white shadow-lg shadow-purple-600/40' 
+                                      : 'bg-slate-800/90 hover:bg-slate-800 border-slate-700/80 text-slate-300'
+                                  }`}
+                                  title={isScrambleModeOn ? "Mask Mode ON: Middle words scrambled" : "Mask Mode OFF: Showing original words"}
+                              >
+                                  <span>Mask</span>
+                                  <div className={`w-7 h-4 rounded-full p-0.5 transition-colors ${isScrambleModeOn ? 'bg-white/30' : 'bg-slate-700'}`}>
+                                      <div className={`w-3 h-3 rounded-full bg-white transition-transform ${isScrambleModeOn ? 'translate-x-3' : 'translate-x-0'}`} />
+                                  </div>
+                              </button>
+
+                              <button 
+                                  onClick={() => setShowFindReplaceModal(true)}
+                                  className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-full shadow-lg shadow-indigo-600/30 flex items-center gap-1.5 transition-all active:scale-95 shrink-0"
+                                  title="Find and Replace words across all imported scripts"
+                              >
+                                  <Search className="w-3.5 h-3.5" />
+                                  <span>Find & Replace</span>
+                              </button>
+                          </div>
 
                           {showScriptSelector && (
                               <div className="absolute top-full left-0 right-0 bg-slate-950 border-b border-slate-800 shadow-2xl max-h-[25vh] overflow-y-auto z-[2100] flex flex-col p-2 gap-1 divide-y divide-slate-800/40 animate-in fade-in duration-150">
@@ -4779,7 +4928,26 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                 id={`script-line-${idx}`} 
                                 onClick={() => setCurrentScriptIndex(idx)} 
                                 onDoubleClick={(e) => { e.stopPropagation(); setEditingTextValue(normalizeText(line.text)); setEditingScriptIndex(idx); setIsEditingText(true); }} 
-                                className={`p-3.5 rounded-2xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none border ${
+                                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setScriptDeleteConfirmIndex(idx); }}
+                                onTouchStart={() => {
+                                  if (scriptLongPressTimerRef.current) clearTimeout(scriptLongPressTimerRef.current);
+                                  scriptLongPressTimerRef.current = setTimeout(() => {
+                                    setScriptDeleteConfirmIndex(idx);
+                                  }, 500);
+                                }}
+                                onTouchEnd={() => {
+                                  if (scriptLongPressTimerRef.current) {
+                                    clearTimeout(scriptLongPressTimerRef.current);
+                                    scriptLongPressTimerRef.current = null;
+                                  }
+                                }}
+                                onTouchMove={() => {
+                                  if (scriptLongPressTimerRef.current) {
+                                    clearTimeout(scriptLongPressTimerRef.current);
+                                    scriptLongPressTimerRef.current = null;
+                                  }
+                                }}
+                                className={`group relative p-3.5 rounded-2xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none border ${
                                     isSelected 
                                     ? 'bg-indigo-600 text-white shadow-xl shadow-indigo-600/20 border-indigo-500/30 font-semibold' 
                                     : isPlaced 
@@ -4791,8 +4959,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                       {idx + 1}
                                   </div>
                                   <div className="flex-1 leading-relaxed">
-                                      {line.text}
+                                      {isScrambleModeOn ? getMaskedText(line.text, line.lText, scriptLines) : line.text}
                                   </div>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setScriptDeleteConfirmIndex(idx);
+                                    }}
+                                    className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-all shrink-0"
+                                    title="Delete Dialogue"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
                               </div>
                           );
                       }) : (
@@ -4852,12 +5031,29 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   <p className="text-[11px] text-slate-400">All imported scripts</p>
                 </div>
               </div>
-              <button 
-                onClick={() => setShowFindReplaceModal(false)}
-                className="w-8 h-8 rounded-full bg-slate-800/60 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button 
+                    type="button"
+                    onClick={toggleScrambleMode}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 transition-all select-none border ${
+                      isScrambleModeOn 
+                        ? 'bg-purple-600 border-purple-400 text-white' 
+                        : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                    title="Toggle Scramble / Mask Mode"
+                >
+                    <span>Mask</span>
+                    <div className={`w-6 h-3.5 rounded-full p-0.5 transition-colors ${isScrambleModeOn ? 'bg-white/30' : 'bg-slate-700'}`}>
+                        <div className={`w-2.5 h-2.5 rounded-full bg-white transition-transform ${isScrambleModeOn ? 'translate-x-2.5' : 'translate-x-0'}`} />
+                    </div>
+                </button>
+                <button 
+                  onClick={() => setShowFindReplaceModal(false)}
+                  className="w-8 h-8 rounded-full bg-slate-800/60 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Modal Inputs */}
@@ -4966,6 +5162,35 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               >
                 <Replace className="w-3.5 h-3.5" />
                 <span>Replace All ({findOccurrencesCount})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {scriptDeleteConfirmIndex !== null && (
+        <div className="fixed inset-0 z-[8000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 w-full max-w-sm shadow-2xl flex flex-col items-center text-center animate-in zoom-in-95">
+            <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center mb-4">
+              <Trash2 className="w-6 h-6" />
+            </div>
+            <h3 className="text-white font-bold text-base mb-1">Delete Dialogue #{scriptDeleteConfirmIndex + 1}?</h3>
+            <p className="text-slate-400 text-xs mb-6 px-2 line-clamp-2 italic">
+              "{scriptLines[scriptDeleteConfirmIndex]?.text}"
+            </p>
+            <div className="flex items-center gap-3 w-full">
+              <button
+                onClick={() => setScriptDeleteConfirmIndex(null)}
+                className="flex-1 py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-xs transition-all active:scale-95"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => handleDeleteScriptLine(scriptDeleteConfirmIndex)}
+                className="flex-1 py-2.5 rounded-2xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs shadow-lg shadow-red-600/30 transition-all active:scale-95 flex items-center justify-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
               </button>
             </div>
           </div>

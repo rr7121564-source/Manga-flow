@@ -9,6 +9,7 @@ export interface HistoryState {
 export interface ScriptLine {
   index: string;
   text: string;
+  lText?: string;
 }
 
 export interface ScriptFile {
@@ -76,6 +77,7 @@ export interface TextPreset {
 export interface PlacedDialogue {
   id: string;
   text: string;
+  lText?: string;
   x: number;
   y: number; // Percentages relative to image
   fontSize: number; // Base font size

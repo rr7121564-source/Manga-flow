@@ -4,7 +4,7 @@ import { LibraryView } from './components/LibraryView';
 import { PageListView } from './components/PageListView';
 import { Reader } from './components/Reader';
 import { loadAllFontsToDocument } from './services/fontService';
-import { getChapters, saveChapters, getNavState, saveNavState } from './services/storageService';
+import { getChapters, saveChapters, getNavState, saveNavState, getChaptersFromIDB } from './services/storageService';
 import { Loader2, Type } from 'lucide-react';
 import { normalizeText } from './utils';
 
@@ -20,13 +20,10 @@ const App: React.FC = () => {
   useEffect(() => {
     loadAllFontsToDocument();
     
-    // Load persisted data
-    const savedChapters = getChapters();
-    
-    // Automatic normalization of all dialogues on load
-    const cleanedChapters = savedChapters.map(chapter => {
+    // Helper to normalize placed dialogues
+    const cleanChapterList = (chList: MangaChapter[]) => {
+      return chList.map(chapter => {
         if (!chapter.placedTexts) return chapter;
-        
         const newPlacedTexts = { ...chapter.placedTexts };
         let changed = false;
         
@@ -45,16 +42,35 @@ const App: React.FC = () => {
         });
         
         return changed ? { ...chapter, placedTexts: newPlacedTexts } : chapter;
+      });
+    };
+
+    // Fast synchronous start from localStorage
+    const savedChapters = getChapters();
+    const initialCleaned = cleanChapterList(savedChapters);
+    setChapters(initialCleaned);
+
+    // Asynchronously retrieve full data from IndexedDB
+    getChaptersFromIDB().then(idbChapters => {
+      if (idbChapters && idbChapters.length > 0) {
+        const idbCleaned = cleanChapterList(idbChapters);
+        setChapters(idbCleaned);
+        const nav = getNavState();
+        if (nav && nav.selectedChapterId) {
+            const ch = idbCleaned.find(c => c.id === nav.selectedChapterId);
+            if (ch) setSelectedChapter(ch);
+        }
+      }
+    }).catch(err => {
+      console.warn("Could not load chapters from IndexedDB", err);
     });
-    
-    setChapters(cleanedChapters);
     
     const nav = getNavState();
     if (nav) {
         setViewState(nav.viewState);
         setReadingMode(nav.readingMode);
         if (nav.selectedChapterId) {
-            const ch = savedChapters.find(c => c.id === nav.selectedChapterId);
+            const ch = initialCleaned.find(c => c.id === nav.selectedChapterId);
             if (ch) setSelectedChapter(ch);
         }
     }

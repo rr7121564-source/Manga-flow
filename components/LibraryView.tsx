@@ -4,9 +4,17 @@ import { MangaChapter, ReadingMode, ScriptFile, ScriptLine } from '../types';
 import { parseChapterName, sortChapters, parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, convertHomoglyphs } from '../utils';
 import { generateEditedZip, extractMainZip, extractScriptsFromZip, getZipFileNames } from '../services/zipService';
 import { loadAllFontsToDocument, loadCustomFontsFromDB } from '../services/fontService';
-import { getChapterProgress, clearAllData, deleteChapterProgress, getGlobalSettings } from '../services/storageService';
-
+import { getChapterProgress, clearAllData, deleteChapterProgress, getGlobalSettings, saveChapters } from '../services/storageService';
 import { ChapterThumbnail } from './ChapterThumbnail';
+import { SettingsModal } from './SettingsModal';
+import { ChapterActionModal } from './ChapterActionModal';
+import { TranslateProgressModal } from './TranslateProgressModal';
+import {
+  AiSettings,
+  getAiSettings,
+  translateChapterWithGemini,
+  TranslationProgress
+} from '../services/geminiService';
 
 interface LibraryViewProps {
   chapters: MangaChapter[];
@@ -20,14 +28,18 @@ interface ChapterItemProps {
   processingState: any;
   deleteConfirmId: string | null;
   onChapterClick: () => void;
+  onChapterLongPress: () => void;
   onDownloadClick: (e: React.MouseEvent) => void;
   onDeleteClick: (e: React.MouseEvent) => void;
 }
 
 const ChapterItem: React.FC<ChapterItemProps> = ({
-  chapter, index, processingState, deleteConfirmId, onChapterClick, onDownloadClick, onDeleteClick
+  chapter, index, processingState, deleteConfirmId, onChapterClick, onChapterLongPress, onDownloadClick, onDeleteClick
 }) => {
   const [imageCount, setImageCount] = useState<number>(0);
+  const timerRef = useRef<number | null>(null);
+  const startPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const isLongPressRef = useRef(false);
   
   const serialNumberFormatted = `#${String(index + 1).padStart(2, '0')}`;
   
@@ -37,10 +49,62 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
     : index + 1;
   const chapterFormatted = `CHAPTER ${String(chapNo).padStart(2, '0')}`;
 
+  const handlePointerDown = (e: React.PointerEvent) => {
+    isLongPressRef.current = false;
+    startPosRef.current = { x: e.clientX, y: e.clientY };
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      isLongPressRef.current = true;
+      onChapterLongPress();
+    }, 500);
+  };
+
+  const handlePointerUp = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (timerRef.current) {
+      const dist = Math.hypot(e.clientX - startPosRef.current.x, e.clientY - startPosRef.current.y);
+      if (dist > 10) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    }
+  };
+
+  const handleClick = (e: React.MouseEvent) => {
+    if (isLongPressRef.current) {
+      isLongPressRef.current = false;
+      return;
+    }
+    if (!processingState && !deleteConfirmId) {
+      onChapterClick();
+    }
+  };
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    onChapterLongPress();
+  };
+
   return (
     <div 
-      onClick={() => !processingState && !deleteConfirmId && onChapterClick()}
-      className={`bg-black/60 backdrop-blur-md p-4 rounded-xl flex items-center justify-between border border-white/10 shadow-lg transition-all ${processingState || deleteConfirmId ? 'opacity-50 pointer-events-none' : 'active:scale-[0.98] cursor-pointer hover:bg-white/10 hover:border-white/20'}`}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
+      onPointerMove={handlePointerMove}
+      onPointerCancel={handlePointerUp}
+      onContextMenu={handleContextMenu}
+      onClick={handleClick}
+      className={`bg-black/60 backdrop-blur-md p-4 rounded-xl flex items-center justify-between border border-white/10 shadow-lg transition-all select-none ${processingState || deleteConfirmId ? 'opacity-50 pointer-events-none' : 'active:scale-[0.98] cursor-pointer hover:bg-white/10 hover:border-white/20'}`}
+      title="Tap to read, or long-press for OCR Dialogues and Chapter Options"
     >
       <div className="flex items-center gap-4 min-w-0 flex-1">
         <div className="ml-1">
@@ -51,9 +115,16 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
           />
         </div>
         <div className="flex flex-col min-w-0 ml-3 justify-center">
-          <span className="font-bold text-lg text-gray-100 truncate leading-tight">
-            {chapterFormatted}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-bold text-lg text-gray-100 truncate leading-tight">
+              {chapterFormatted}
+            </span>
+            {(chapter.scriptFileName?.includes('AI OCR') || chapter.scriptFileName?.includes('AI Translated')) && (
+              <span className="px-1.5 py-0.5 rounded bg-indigo-600/40 text-indigo-300 text-[9px] font-bold uppercase tracking-wider">
+                AI OCR
+              </span>
+            )}
+          </div>
           {imageCount > 0 && (
             <span className="text-[10px] text-gray-400 font-mono leading-tight mt-0.5">Total Page : {imageCount}</span>
           )}
@@ -61,7 +132,7 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
         </div>
       </div>
       
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
           {chapter.file && (
               <button 
                 onClick={onDownloadClick}
@@ -89,11 +160,115 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [modeSelectChapter, setModeSelectChapter] = useState<MangaChapter | null>(null);
 
+  // AI OCR & Translation States
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [aiSettings, setAiSettings] = useState<AiSettings>(() => getAiSettings());
+  const [actionModalChapter, setActionModalChapter] = useState<MangaChapter | null>(null);
+
+  const [isTranslating, setIsTranslating] = useState(false);
+  const [translatingChapter, setTranslatingChapter] = useState<MangaChapter | null>(null);
+  const [translationProgress, setTranslationProgress] = useState<TranslationProgress | null>(null);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+  const [ocrSrtResult, setOcrSrtResult] = useState<{ srtContent: string; srtFileName: string } | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
   // Pre-load fonts for export functionality
   useEffect(() => {
     loadAllFontsToDocument();
     loadCustomFontsFromDB().catch(err => console.error("Failed to pre-load custom fonts in LibraryView:", err));
   }, []);
+
+  const handleChapterLongPress = (chapter: MangaChapter) => {
+    setActionModalChapter(chapter);
+  };
+
+  const handleStartTranslate = async (chapter: MangaChapter) => {
+    const currentSettings = getAiSettings();
+    setAiSettings(currentSettings);
+
+    if (!currentSettings.apiKeys || currentSettings.apiKeys.length === 0) {
+      setIsSettingsOpen(true);
+      return;
+    }
+
+    if (!chapter.file) {
+      alert("Chapter ZIP file missing. Please re-import this chapter.");
+      return;
+    }
+
+    setTranslatingChapter(chapter);
+    setIsTranslating(true);
+    setTranslationError(null);
+    setOcrSrtResult(null);
+    setTranslationProgress({
+      phase: 'ocr',
+      currentBatch: 0,
+      totalBatches: 1,
+      processedPages: 0,
+      totalPages: 1,
+      totalKeys: currentSettings.apiKeys.length,
+      message: 'Preparing chapter pages for OCR...',
+      percent: 0
+    });
+
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+
+    try {
+      const result = await translateChapterWithGemini(
+        chapter,
+        currentSettings,
+        (prog) => setTranslationProgress(prog),
+        abortController.signal
+      );
+
+      // Save generated SRT result for download
+      setOcrSrtResult({
+        srtContent: result.srtContent,
+        srtFileName: result.srtFileName
+      });
+
+      // User instruction: "Ab ocr hone ke baad dialogues import na ho"
+      // Dialogues are NOT imported into the chapter; chapter object remains untouched.
+    } catch (err: any) {
+      if (abortController.signal.aborted) {
+        setIsTranslating(false);
+        setTranslatingChapter(null);
+        setOcrSrtResult(null);
+        return;
+      }
+      setTranslationError(err?.message || 'OCR failed.');
+    }
+  };
+
+  const handleDownloadSrt = () => {
+    if (!ocrSrtResult?.srtContent) return;
+    const blob = new Blob([ocrSrtResult.srtContent], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = ocrSrtResult.srtFileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCancelTranslation = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    setIsTranslating(false);
+    setTranslatingChapter(null);
+    setTranslationError(null);
+    setOcrSrtResult(null);
+  };
+
+  const handleRetryTranslation = () => {
+    if (translatingChapter) {
+      handleStartTranslate(translatingChapter);
+    }
+  };
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     if (event.target.files && event.target.files.length > 0) {
@@ -106,6 +281,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
         // 1. Initial categorization
         const txtFiles = files.filter(f => f.name.toLowerCase().endsWith('.txt'));
         const jsonFiles = files.filter(f => f.name.toLowerCase().endsWith('.json'));
+        const assFiles = files.filter(f => f.name.toLowerCase().endsWith('.ass'));
+        const srtFiles = files.filter(f => f.name.toLowerCase().endsWith('.srt'));
         const zipFiles = files.filter(f => f.name.toLowerCase().endsWith('.zip'));
 
         // 2. Check for Main Zip scenario
@@ -144,6 +321,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                     loadedScripts.push({ name: jsonFile.name, content: scriptLines, rawText: text });
                 } catch (e) {
                     console.warn(`Failed to read script ${jsonFile.name}`, e);
+                }
+            }
+            for (const assFile of assFiles) {
+                try {
+                    const text = await assFile.text();
+                    const { scriptLines } = parseScriptContent(text);
+                    loadedScripts.push({ name: assFile.name, content: scriptLines, rawText: text });
+                } catch (e) {
+                    console.warn(`Failed to read script ${assFile.name}`, e);
+                }
+            }
+            for (const srtFile of srtFiles) {
+                try {
+                    const text = await srtFile.text();
+                    const { scriptLines } = parseScriptContent(text);
+                    loadedScripts.push({ name: srtFile.name, content: scriptLines, rawText: text });
+                } catch (e) {
+                    console.warn(`Failed to read script ${srtFile.name}`, e);
                 }
             }
         }
@@ -395,10 +590,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
       )}
 
       <div className="bg-black/60 backdrop-blur-md p-6 rounded-2xl shadow-2xl mb-6 border border-white/20">
-        <div className="flex justify-center items-center mb-4">
-            <h1 className="text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight">
+        <div className="flex justify-between items-center mb-4">
+            <h1 className="text-2xl sm:text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight">
             MangaFlow Studio
             </h1>
+            <button
+              onClick={() => setIsSettingsOpen(true)}
+              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-400/30 text-xs font-semibold text-white transition-all active:scale-95 shadow-md"
+              title="AI OCR Settings"
+            >
+              <span className="text-sm">⚙️</span>
+              <span>Settings</span>
+            </button>
         </div>
         <div 
           onClick={() => fileInputRef.current?.click()}
@@ -411,7 +614,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             ref={fileInputRef} 
             className="hidden" 
             multiple 
-            accept=".zip,.txt,.json" 
+            accept=".zip,.txt,.json,.ass,.srt" 
             onChange={handleFileUpload} 
           />
         </div>
@@ -433,6 +636,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                 processingState={processingState}
                 deleteConfirmId={deleteConfirmId}
                 onChapterClick={() => handleChapterClick(chapter)}
+                onChapterLongPress={() => handleChapterLongPress(chapter)}
                 onDownloadClick={(e) => downloadChapter(e, chapter)}
                 onDeleteClick={(e) => handleDeleteClick(e, chapter.id)}
               />
@@ -516,6 +720,44 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
           </div>
         </div>
       )}
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        onSaved={(updated) => setAiSettings(updated)}
+      />
+
+      {/* Chapter Action Menu (from long-press) */}
+      <ChapterActionModal
+        isOpen={Boolean(actionModalChapter)}
+        chapter={actionModalChapter}
+        aiSettings={aiSettings}
+        onClose={() => setActionModalChapter(null)}
+        onTranslate={(ch) => handleStartTranslate(ch)}
+        onOpenManga={(ch) => onChapterSelect(ch, 'manga')}
+        onOpenManhwa={(ch) => onChapterSelect(ch, 'webtoon')}
+        onDownload={(ch) => downloadChapter(new MouseEvent('click') as any, ch)}
+        onDelete={(ch) => setDeleteConfirmId(ch.id)}
+        onOpenSettings={() => setIsSettingsOpen(true)}
+      />
+
+      {/* AI OCR Realtime Progress Modal */}
+      <TranslateProgressModal
+        isOpen={isTranslating}
+        chapter={translatingChapter}
+        progress={translationProgress}
+        error={translationError}
+        srtContent={ocrSrtResult?.srtContent}
+        srtFileName={ocrSrtResult?.srtFileName}
+        onDownloadSrt={handleDownloadSrt}
+        onCancel={handleCancelTranslation}
+        onOpenSettings={() => {
+          setIsTranslating(false);
+          setIsSettingsOpen(true);
+        }}
+        onRetry={handleRetryTranslation}
+      />
     </div>
   );
 };

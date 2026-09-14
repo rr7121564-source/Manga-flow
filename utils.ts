@@ -483,6 +483,136 @@ export const convertHomoglyphs = (text: string): string => {
   return result;
 };
 
+// --- ASS Subtitle (.ass) Parsing Logic ---
+
+export const extractAssDialogueText = (line: string): string | null => {
+  const trimmed = line.trim();
+  const match = trimmed.match(/^(?:L\d+[.:]\s*)?Dialogue(?:\s*\d+)?\s*:\s*(.*)$/i);
+  if (!match) return null;
+
+  const rest = match[1];
+
+  // Count commas to accurately find the 9th comma (Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text)
+  let commaCount = 0;
+  let splitIndex = -1;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === ',') {
+      commaCount++;
+      if (commaCount === 9) {
+        splitIndex = i;
+        break;
+      }
+    }
+  }
+
+  let textPart = '';
+  if (splitIndex !== -1) {
+    textPart = rest.slice(splitIndex + 1);
+  } else {
+    const parts = rest.split(',');
+    if (parts.length >= 10) {
+      textPart = parts.slice(9).join(',');
+    } else {
+      textPart = parts[parts.length - 1] || '';
+    }
+  }
+
+  // 1. Remove {} brackets and their contents (e.g. {\pos(100,200)}, {\an8}, {comment}, etc.)
+  let cleaned = textPart.replace(/\{[^}]*\}/g, '');
+
+  // 2. Replace \N or \n with a space so words don't stick together (e.g. toh\Nmujhe -> toh mujhe)
+  cleaned = cleaned.replace(/\\[Nn]/g, ' ');
+
+  // 3. Replace \h with a space (standard ASS non-breaking space)
+  cleaned = cleaned.replace(/\\h/g, ' ');
+
+  // 4. Clean multiple spaces and trim
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+
+  return cleaned || null;
+};
+
+export const parseAssScript = (text: string): ScriptLine[] => {
+  const lines = text.split(/\r?\n/);
+  const dialogues: ScriptLine[] = [];
+
+  let inEventsSection = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    if (trimmed.startsWith('[')) {
+      inEventsSection = /^\[Events\]/i.test(trimmed);
+      continue;
+    }
+
+    if (inEventsSection || /^Dialogue\s*:/i.test(trimmed)) {
+      if (/^Dialogue\s*:/i.test(trimmed) || /^(?:L\d+[.:]\s*)?Dialogue/i.test(trimmed)) {
+        const text = extractAssDialogueText(trimmed);
+        if (text) {
+          dialogues.push({
+            index: (dialogues.length + 1).toString(),
+            text
+          });
+        }
+      }
+    }
+  }
+
+  // Fallback if no [Events] header was present
+  if (dialogues.length === 0) {
+    for (const rawLine of lines) {
+      const trimmed = rawLine.trim();
+      if (/^Dialogue\s*:/i.test(trimmed) || /^(?:L\d+[.:]\s*)?Dialogue/i.test(trimmed)) {
+        const text = extractAssDialogueText(trimmed);
+        if (text) {
+          dialogues.push({
+            index: (dialogues.length + 1).toString(),
+            text
+          });
+        }
+      }
+    }
+  }
+
+  return dialogues;
+};
+
+export const parseSrtSubtitles = (text: string): ScriptLine[] => {
+  const cleanText = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const blocks = cleanText.split(/\n\s*\n/);
+  const dialogues: ScriptLine[] = [];
+
+  blocks.forEach(block => {
+    const lines = block.trim().split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length < 2) return;
+
+    let textStartIndex = 1;
+    if (/^\d+$/.test(lines[0]) && lines.length >= 3 && lines[1].includes('-->')) {
+      textStartIndex = 2;
+    } else if (lines[0].includes('-->')) {
+      textStartIndex = 1;
+    } else {
+      return;
+    }
+
+    const dialogueText = lines.slice(textStartIndex).join(' ').replace(/<[^>]*>/g, '').trim();
+    if (dialogueText) {
+      // Skip title block like "Chapter : 11"
+      if (/^Chapter\s*:\s*\d+/i.test(dialogueText)) {
+        return;
+      }
+      dialogues.push({
+        index: (dialogues.length + 1).toString(),
+        text: dialogueText
+      });
+    }
+  });
+
+  return dialogues;
+};
+
 // --- Script Parsing Logic (Cleaner) ---
 
 export const parseScript = (text: string): ScriptLine[] => {
@@ -494,8 +624,13 @@ export const parseScript = (text: string): ScriptLine[] => {
   const metadataRegex = /^(?:CH[\s-]*\d+|\[?Page\s*[:.]?\s*\d+\]?|Volume|Vol\.|Chapter)/i;
 
   // 2. Prefix Stripper: Remove "Dialogue 1:", "1.", "1 :", etc. from the start of the line
-  // Matches: "Dialogue 1:", "Dialogue 01 :", "1:", "01."
   const prefixRegex = /^(?:Dialogue\s*(\d+)\s*[:.]\s*|(\d+)\s*[:.]\s*)/i;
+
+  // 3. Regexes for L line (Original / Literal) and TL line (Translated / Main)
+  const lPrefixRegex = /^(?:L\s*[_]?\d+\s*[:._=-]?|L\s*[:._=-])\s*(.+)$/i;
+  const tlPrefixRegex = /^(?:TL\s*[_]?\d+\s*[:._=-]?|TL\s*[:._=-]?)\s*(.+)$/i;
+
+  const pendingLMap = new Map<string, string>();
 
   lines.forEach(line => {
     let trimmed = line.trim();
@@ -504,34 +639,69 @@ export const parseScript = (text: string): ScriptLine[] => {
     // Skip metadata headers
     if (metadataRegex.test(trimmed)) return;
     if (trimmed.startsWith('---')) return;
+    if (/^\(No dialogue\)$/i.test(trimmed) || /^No dialogue/i.test(trimmed)) return;
 
-    // Try to extract the number
-    const match = trimmed.match(prefixRegex);
-    let index = (dialogues.length + 1).toString();
-    
-    if (match) {
-        // match[1] is from "Dialogue 1:", match[2] is from "1:"
-        index = match[1] || match[2];
-        trimmed = trimmed.replace(prefixRegex, '');
-        trimmed = trimmed.trim();
+    // Check for L line prefix (e.g., L1 : ALRIGHT..., L: ALRIGHT...)
+    const lMatch = trimmed.match(lPrefixRegex);
+    if (lMatch) {
+      const numMatch = trimmed.match(/^L\s*[_]?(\d+)/i);
+      const numKey = numMatch ? numMatch[1] : 'latest';
+      const lContent = normalizeText(lMatch[1].trim());
+      pendingLMap.set(numKey, lContent);
+      pendingLMap.set('latest', lContent);
+      return;
     }
 
-    // 3. SFX and punctuation filter
-    const isPunctuationOnly = /^[^\w\s\u0900-\u097F]+$/.test(trimmed);
-    const wordOnly = trimmed.replace(/[^\w\s\u0900-\u097F]/g, '').trim();
-    
-    // Original SFX logic
-    const isSfx = /^(?:sfx|h+n+|a+h+|h+n+g+h+|h+m+|m+h+|m+|u+g+h+|e+h+|o+h+|g+r+|u+h+|w+a+h+|g+a+s+p+|s+i+g+h+|k+h+|p+f+|u+r+g+h+|a+w+|o+o+f+|g+l+u+p+|s+m+i+r+k+|a+r+g+h+|e+e+k+)$/i.test(wordOnly);
-    
-    // New exact filler words matching
-    const isFiller = /^(?:haa|hein|huh|oh|shh|uff|hoo|hoo hoo|no dialouge|no dialogue|hmph|ngh|etc)$/i.test(wordOnly);
-    
-    if (isPunctuationOnly || isFiller || (wordOnly.length > 0 && wordOnly.indexOf(' ') === -1 && isSfx)) {
+    // Check for TL line prefix (e.g., TL1 : THEEK HAI..., TL: THEEK HAI...)
+    const tlMatch = trimmed.match(tlPrefixRegex);
+    if (tlMatch) {
+      const numMatch = trimmed.match(/^TL\s*[_]?(\d+)/i);
+      const numKey = numMatch ? numMatch[1] : 'latest';
+      const tlContent = normalizeText(tlMatch[1].trim());
+
+      const associatedLText = pendingLMap.get(numKey) || pendingLMap.get('latest');
+      if (numKey && numKey !== 'latest') {
+        pendingLMap.delete(numKey);
+      }
+      pendingLMap.delete('latest');
+
+      const index = (dialogues.length + 1).toString();
+      dialogues.push({
+        index,
+        text: tlContent,
+        ...(associatedLText ? { lText: associatedLText } : {})
+      });
+      return;
+    }
+
+    // Check for ASS / Subtitle format prefix: e.g. "L1. Dialogue: 10,0:00:09.49,0:00:11.51,Default,,0,0,0,,Text"
+    if (/^(?:L\d+[.:]\s*)?Dialogue(?:\s*\d+)?\s*:/i.test(trimmed)) {
+      const assText = extractAssDialogueText(trimmed);
+      if (assText) {
+        dialogues.push({ index: (dialogues.length + 1).toString(), text: assText });
         return;
+      }
+    }
+
+    // Try to extract the number from standard Dialogue 1: prefix
+    let index = (dialogues.length + 1).toString();
+    const match = trimmed.match(prefixRegex);
+    if (match) {
+      index = match[1] || match[2] || index;
+      trimmed = trimmed.replace(prefixRegex, '').trim();
     }
 
     if (trimmed) {
-      dialogues.push({ index, text: normalizeText(trimmed) });
+      const unusedLText = pendingLMap.get('latest');
+      if (unusedLText) {
+        pendingLMap.delete('latest');
+      }
+
+      dialogues.push({
+        index,
+        text: normalizeText(trimmed),
+        ...(unusedLText ? { lText: unusedLText } : {})
+      });
     }
   });
 
@@ -648,9 +818,24 @@ export const parseJsonDialogueScript = (
 
       const cleanedText = normalizeText(rawText);
 
+      // Extract original / literal L text if present
+      const rawLText = (t.src !== undefined && t.src !== null && String(t.src).trim() !== '' && String(t.src).trim() !== rawText)
+        ? String(t.src).trim()
+        : ((t.source_text !== undefined && t.source_text !== null && String(t.source_text).trim() !== '' && String(t.source_text).trim() !== rawText)
+            ? String(t.source_text).trim()
+            : ((t.L !== undefined && t.L !== null && String(t.L).trim() !== '')
+                ? String(t.L).trim()
+                : ((t.lText !== undefined && t.lText !== null && String(t.lText).trim() !== '')
+                    ? String(t.lText).trim()
+                    : ((t.original !== undefined && t.original !== null && String(t.original).trim() !== '')
+                        ? String(t.original).trim()
+                        : ''))));
+      const cleanedLText = rawLText ? normalizeText(rawLText) : undefined;
+
       scriptLines.push({
         index: (lineCounter++).toString(),
-        text: cleanedText
+        text: cleanedText,
+        ...(cleanedLText ? { lText: cleanedLText } : {})
       });
 
       // Center point "c" [cx, cy]
@@ -787,6 +972,7 @@ export const parseJsonDialogueScript = (
       const dialogueItem: PlacedDialogue = {
         id: t.id || `p${pageNum}_t${lineCounter}_${Math.random().toString(36).substring(2, 7)}`,
         text: cleanedText,
+        ...(cleanedLText ? { lText: cleanedLText } : {}),
         x: Number(xPercent.toFixed(3)),
         y: Number(yPercent.toFixed(3)),
         fontSize: customFontSize,
@@ -991,6 +1177,22 @@ export const parseScriptContent = (
     }
   }
 
+  // Check for ASS subtitle script (.ass)
+  if (/^\[Script Info\]|\[Events\]|^\s*(?:L\d+[.:]\s*)?Dialogue(?:\s*\d+)?\s*:/im.test(cleanText)) {
+    const assLines = parseAssScript(cleanText);
+    if (assLines.length > 0) {
+      return { scriptLines: assLines, placedTextsMap: {}, drawingsMap: {} };
+    }
+  }
+
+  // Check for SRT subtitle format (.srt)
+  if (/\d{2}:\d{2}:\d{2}[\,\.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[\,\.]\d{3}/.test(cleanText)) {
+    const srtLines = parseSrtSubtitles(cleanText);
+    if (srtLines.length > 0) {
+      return { scriptLines: srtLines, placedTextsMap: {}, drawingsMap: {} };
+    }
+  }
+
   // Check for positional non-JSON text script
   if (/Pos\s*[\[\(]|\[\s*\d+\s*[\,;]\s*\d+\s*\]|\bPage\s*[:\d]/i.test(cleanText)) {
     const posResult = parsePositionalTextScript(cleanText, options);
@@ -1070,4 +1272,88 @@ export const mapDrawingsToPages = (
   });
 
   return result;
+};
+
+/**
+ * Scramble dialogue text for privacy/mask mode:
+ * Keeps the first word and last word of each line intact.
+ * For middle words, shuffles/rearranges their letters ("aage piche ho jaaye").
+ */
+export const scrambleDialogueText = (text: string): string => {
+  if (!text) return text;
+
+  const lines = text.split(/\r?\n/);
+  return lines.map(line => {
+    const trimmed = line.trim();
+    if (!trimmed) return line;
+
+    const words = trimmed.split(/\s+/);
+    if (words.length <= 2) {
+      return line;
+    }
+
+    const firstWord = words[0];
+    const lastWord = words[words.length - 1];
+
+    const middleScrambled = words.slice(1, words.length - 1).map((word, wordIdx) => {
+      const chars = Array.from(word);
+      if (chars.length <= 1) return word;
+
+      const shuffled = [...chars];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = (i * 7 + wordIdx * 13 + 3) % (i + 1);
+        const temp = shuffled[i];
+        shuffled[i] = shuffled[j];
+        shuffled[j] = temp;
+      }
+
+      if (shuffled.join('') === word && chars.length > 1) {
+        const temp = shuffled[0];
+        shuffled[0] = shuffled[1];
+        shuffled[1] = temp;
+      }
+
+      return shuffled.join('');
+    });
+
+    return [firstWord, ...middleScrambled, lastWord].join(' ');
+  }).join('\n');
+};
+
+/**
+ * Gets the masked text for a dialogue:
+ * If an L line (literal/original dialogue) is available (via lText prop or matching scriptLine),
+ * it displays the L line dialogue when Mask Mode is ON.
+ * Otherwise falls back to word scrambling.
+ */
+export const getMaskedText = (
+  text: string, 
+  lText?: string, 
+  scriptLines?: ScriptLine[]
+): string => {
+  if (!text) return text;
+
+  // 1. Explicit lText provided directly
+  if (lText && lText.trim()) {
+    return lText;
+  }
+
+  // 2. Lookup matching script line if scriptLines array is supplied
+  if (scriptLines && scriptLines.length > 0) {
+    const trimmed = text.trim();
+    const norm = normalizeText(trimmed).toLowerCase();
+
+    const matched = scriptLines.find(line => {
+      if (!line || !line.lText || !line.lText.trim()) return false;
+      const lineTrimmed = line.text.trim();
+      return lineTrimmed === trimmed || normalizeText(lineTrimmed).toLowerCase() === norm;
+    });
+
+    if (matched && matched.lText) {
+      return matched.lText;
+    }
+  }
+
+  // 3. Fallback: scramble words
+  return scrambleDialogueText(text);
 };

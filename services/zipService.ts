@@ -56,6 +56,40 @@ export const getImageBlob = async (zipFile: File, imageName: string): Promise<st
   }
 };
 
+export const getZipImageBase64 = async (
+  zipFile: File,
+  imageName: string
+): Promise<{ base64: string; mimeType: string } | null> => {
+  try {
+    const zip = await getZipInstance(zipFile);
+    let file = zip.file(imageName);
+    if (!file) {
+      const lowerTarget = imageName.toLowerCase();
+      const matchingKey = Object.keys(zip.files).find(
+        k => k.toLowerCase() === lowerTarget || k.toLowerCase().endsWith('/' + lowerTarget)
+      );
+      if (matchingKey) {
+        file = zip.file(matchingKey);
+      }
+    }
+    if (!file) return null;
+
+    const base64 = await file.async('base64');
+    let mimeType = 'image/jpeg';
+    const lower = imageName.toLowerCase();
+    if (lower.endsWith('.png')) mimeType = 'image/png';
+    else if (lower.endsWith('.webp')) mimeType = 'image/webp';
+    else if (lower.endsWith('.gif')) mimeType = 'image/gif';
+    else if (lower.endsWith('.avif')) mimeType = 'image/avif';
+    else if (lower.endsWith('.bmp')) mimeType = 'image/bmp';
+
+    return { base64, mimeType };
+  } catch (error) {
+    console.error("Error extracting image base64 for:", imageName, error);
+    return null;
+  }
+};
+
 const wrapTextAndMeasure = (ctx: CanvasRenderingContext2D, text: string, maxWidth: number) => {
   // Support manual line breaks from textarea
   const paragraphs = text.split('\n');
@@ -587,7 +621,8 @@ export const extractScriptsFromZip = async (zipFile: File): Promise<ScriptFile[]
     const scripts: ScriptFile[] = [];
 
     for (const filename of Object.keys(zip.files)) {
-      if ((filename.toLowerCase().endsWith('.txt') || filename.toLowerCase().endsWith('.json')) && !filename.startsWith('__MACOSX') && !filename.startsWith('.')) {
+      const lower = filename.toLowerCase();
+      if ((lower.endsWith('.txt') || lower.endsWith('.json') || lower.endsWith('.ass') || lower.endsWith('.srt')) && !filename.startsWith('__MACOSX') && !filename.startsWith('.')) {
         const text = await zip.files[filename].async('text');
         const { scriptLines, placedTextsMap } = parseScriptContent(text);
         if (scriptLines.length > 0 || Object.keys(placedTextsMap).length > 0) {
@@ -632,11 +667,15 @@ export const extractMainZip = async (mainZipFile: File): Promise<{
         } catch (e) {
           console.warn(`Failed to parse JSON for ${filename}`, e);
         }
-      } else if (filename.toLowerCase().endsWith('.txt')) {
+      } else if (
+        filename.toLowerCase().endsWith('.txt') ||
+        filename.toLowerCase().endsWith('.ass') ||
+        filename.toLowerCase().endsWith('.srt')
+      ) {
         const text = await fileEntry.async('text');
-        const content = parseScript(text);
+        const { scriptLines } = parseScriptContent(text);
         // Use full filename to avoid collisions if multiple scripts have same basename in different folders
-        dialogueFiles.push({ content, name: filename, type: 'txt' });
+        dialogueFiles.push({ content: scriptLines, name: filename, type: 'txt' });
       }
     }
 
