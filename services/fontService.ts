@@ -180,6 +180,13 @@ export const PREDEFINED_FONTS = [
   'HomePlanetBB-Bold',
   'Restless Soul BB',
   'Ready for Anything BB Regular',
+  'Itim',
+  'CCTimSale',
+  'CCMikeKunkel W00 Bold Italic',
+  'Frankfurter',
+  'Bobby Jones Soft Regular',
+  'CCLadronn W00 Regular',
+  'Elan ITC Std Book',
   // Original Google Fonts
   'Comic Neue',       
   'Bangers',          
