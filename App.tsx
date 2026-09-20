@@ -4,7 +4,7 @@ import { LibraryView } from './components/LibraryView';
 import { PageListView } from './components/PageListView';
 import { Reader } from './components/Reader';
 import { loadAllFontsToDocument } from './services/fontService';
-import { getChapters, saveChapters, getNavState, saveNavState, getChaptersFromIDB } from './services/storageService';
+import { getChapters, saveChapters, getNavState, saveNavState, getChaptersFromIDB, clearAllDataOnStart } from './services/storageService';
 import { Loader2, Type } from 'lucide-react';
 import { normalizeText } from './utils';
 
@@ -20,60 +20,12 @@ const App: React.FC = () => {
   useEffect(() => {
     loadAllFontsToDocument();
     
-    // Helper to normalize placed dialogues
-    const cleanChapterList = (chList: MangaChapter[]) => {
-      return chList.map(chapter => {
-        if (!chapter.placedTexts) return chapter;
-        const newPlacedTexts = { ...chapter.placedTexts };
-        let changed = false;
-        
-        Object.keys(newPlacedTexts).forEach(pageName => {
-            const pageTexts = newPlacedTexts[pageName];
-            if (Array.isArray(pageTexts)) {
-                newPlacedTexts[pageName] = pageTexts.map(t => {
-                    const normalized = normalizeText(t.text);
-                    if (normalized !== t.text) {
-                        changed = true;
-                        return { ...t, text: normalized };
-                    }
-                    return t;
-                });
-            }
-        });
-        
-        return changed ? { ...chapter, placedTexts: newPlacedTexts } : chapter;
-      });
-    };
+    // Clear all browser storage on start/restart so no old data lingers across sessions
+    clearAllDataOnStart();
 
-    // Fast synchronous start from localStorage
-    const savedChapters = getChapters();
-    const initialCleaned = cleanChapterList(savedChapters);
-    setChapters(initialCleaned);
-
-    // Asynchronously retrieve full data from IndexedDB
-    getChaptersFromIDB().then(idbChapters => {
-      if (idbChapters && idbChapters.length > 0) {
-        const idbCleaned = cleanChapterList(idbChapters);
-        setChapters(idbCleaned);
-        const nav = getNavState();
-        if (nav && nav.selectedChapterId) {
-            const ch = idbCleaned.find(c => c.id === nav.selectedChapterId);
-            if (ch) setSelectedChapter(ch);
-        }
-      }
-    }).catch(err => {
-      console.warn("Could not load chapters from IndexedDB", err);
-    });
-    
-    const nav = getNavState();
-    if (nav) {
-        setViewState(nav.viewState);
-        setReadingMode(nav.readingMode);
-        if (nav.selectedChapterId) {
-            const ch = initialCleaned.find(c => c.id === nav.selectedChapterId);
-            if (ch) setSelectedChapter(ch);
-        }
-    }
+    setChapters([]);
+    setSelectedChapter(null);
+    setViewState(ViewState.LIBRARY);
     setIsLoaded(true);
   }, []);
 
