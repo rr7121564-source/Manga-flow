@@ -1,5 +1,8 @@
 {
   "name": "MangaFlow app",
   "description": "A professional Manga and Webtoon reader with script support, ZIP extraction, and persistent reading state.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

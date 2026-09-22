@@ -99,6 +99,7 @@ export interface PlacedDialogue {
   isShape?: boolean; // Flag to identify if this was created as a shape
   isUsedInManager?: boolean; // Flag to mark shape as filled in manager
   textColor?: string; // Custom text color option: auto, black, white, red
+  lineWrap?: number | 'auto'; // Line wrap setting
 }
 
 export enum ViewState {

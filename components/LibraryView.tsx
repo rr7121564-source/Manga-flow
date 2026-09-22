@@ -16,10 +16,13 @@ import {
   TranslationProgress
 } from '../services/geminiService';
 
+
 interface LibraryViewProps {
   chapters: MangaChapter[];
   setChapters: React.Dispatch<React.SetStateAction<MangaChapter[]>>;
   onChapterSelect: (chapter: MangaChapter, mode: ReadingMode) => void;
+  isReadModeOn: boolean;
+  setIsReadModeOn: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
 interface ChapterItemProps {
@@ -31,10 +34,11 @@ interface ChapterItemProps {
   onChapterLongPress: () => void;
   onDownloadClick: (e: React.MouseEvent) => void;
   onDeleteClick: (e: React.MouseEvent) => void;
+  isReadModeOn: boolean;
 }
 
 const ChapterItem: React.FC<ChapterItemProps> = ({
-  chapter, index, processingState, deleteConfirmId, onChapterClick, onChapterLongPress, onDownloadClick, onDeleteClick
+  chapter, index, processingState, deleteConfirmId, onChapterClick, onChapterLongPress, onDownloadClick, onDeleteClick, isReadModeOn
 }) => {
   const [imageCount, setImageCount] = useState<number>(0);
   const timerRef = useRef<number | null>(null);
@@ -133,7 +137,7 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
       </div>
       
       <div className="flex items-center gap-2" onClick={e => e.stopPropagation()}>
-          {chapter.file && (
+          {chapter.file && !isReadModeOn && (
               <button 
                 onClick={onDownloadClick}
                 className="p-2 hover:bg-green-500/20 rounded-full transition-colors group"
@@ -153,7 +157,7 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
   );
 };
 
-export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters, onChapterSelect }) => {
+export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters, onChapterSelect, isReadModeOn, setIsReadModeOn }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [processingState, setProcessingState] = useState<{ id: string, percent: number } | null>(null);
   const [isImporting, setIsImporting] = useState(false);
@@ -467,7 +471,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
   };
 
   const handleChapterClick = (chapter: MangaChapter) => {
-      setModeSelectChapter(chapter);
+      onChapterSelect(chapter, 'webtoon');
   };
 
   const downloadChapter = async (e: React.MouseEvent, chapter: MangaChapter) => {
@@ -594,14 +598,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             <h1 className="text-2xl sm:text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight">
             MangaFlow Studio
             </h1>
-            <button
-              onClick={() => setIsSettingsOpen(true)}
-              className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-400/30 text-xs font-semibold text-white transition-all active:scale-95 shadow-md"
-              title="AI OCR Settings"
-            >
-              <span className="text-sm">⚙️</span>
-              <span>Settings</span>
-            </button>
         </div>
         <div 
           onClick={() => fileInputRef.current?.click()}
@@ -609,6 +605,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
         >
           <Upload className="w-12 h-12 text-gray-400 group-hover:text-blue-400 mb-3 transition-colors" />
           <p className="text-lg font-medium text-gray-300">Tap to import</p>
+          <p className="text-xs text-gray-400 mt-1">Supports ZIP and Script files</p>
           <input 
             type="file" 
             ref={fileInputRef} 
@@ -639,6 +636,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                 onChapterLongPress={() => handleChapterLongPress(chapter)}
                 onDownloadClick={(e) => downloadChapter(e, chapter)}
                 onDeleteClick={(e) => handleDeleteClick(e, chapter.id)}
+                isReadModeOn={isReadModeOn}
               />
             ))}
           </div>

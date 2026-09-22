@@ -201,6 +201,31 @@ const drawCustomSvgShape = (
   ctx.restore();
 }
 
+const getActualStrokeColor = (c: string) => {
+    if (c === 'black') return '#000000';
+    if (c === 'white' || c === 'transparent') return '#FFFFFF';
+    return c;
+};
+
+const drawSmoothClosedPath = (ctx: CanvasRenderingContext2D, sPts: { x: number, y: number }[], canvasWidth: number, canvasHeight: number) => {
+    const sLen = sPts.length;
+    if (sLen < 2) return;
+    ctx.beginPath();
+    ctx.moveTo((sPts[0].x / 100) * canvasWidth, (sPts[0].y / 100) * canvasHeight);
+    for (let i = 1; i < sLen - 1; i++) {
+        const p1 = sPts[i];
+        const p2 = sPts[i + 1];
+        const p1x = (p1.x / 100) * canvasWidth;
+        const p1y = (p1.y / 100) * canvasHeight;
+        const p2x = (p2.x / 100) * canvasWidth;
+        const p2y = (p2.y / 100) * canvasHeight;
+        ctx.quadraticCurveTo(p1x, p1y, (p1x + p2x) * 0.5, (p1y + p2y) * 0.5);
+    }
+    const last = sPts[sLen - 1];
+    ctx.lineTo((last.x / 100) * canvasWidth, (last.y / 100) * canvasHeight);
+    ctx.closePath();
+};
+
 // Function to render strokes onto canvas
 const renderDrawings = (
   ctx: CanvasRenderingContext2D,
@@ -214,7 +239,7 @@ const renderDrawings = (
         if (stroke.isRect && stroke.rect) {
             const r = stroke.rect;
             ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
-            ctx.fillStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF';
+            ctx.fillStyle = getActualStrokeColor(stroke.color);
             ctx.fillRect(
                 (r.x / 100) * canvasWidth,
                 (r.y / 100) * canvasHeight,
@@ -225,6 +250,15 @@ const renderDrawings = (
             return;
         }
         if (stroke.points.length < 2) return;
+
+        if (stroke.isLasso) {
+            ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
+            ctx.fillStyle = getActualStrokeColor(stroke.color);
+            drawSmoothClosedPath(ctx, stroke.points, canvasWidth, canvasHeight);
+            ctx.fill();
+            ctx.globalCompositeOperation = 'source-over';
+            return;
+        }
 
         ctx.beginPath();
         ctx.lineCap = 'round';
@@ -237,7 +271,7 @@ const renderDrawings = (
             ctx.globalCompositeOperation = 'destination-out';
         } else {
             ctx.globalCompositeOperation = 'source-over';
-            ctx.strokeStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF';
+            ctx.strokeStyle = getActualStrokeColor(stroke.color);
         }
 
         const first = stroke.points[0];
@@ -534,8 +568,8 @@ export const generateEditedZip = async (
       const prevTexts = prevFilename ? (placedTexts[prevFilename] || []) : [];
       const nextTexts = nextFilename ? (placedTexts[nextFilename] || []) : [];
 
-      const potentialBleedFromPrev = prevTexts.some(t => t.y > 80);
-      const potentialBleedFromNext = nextTexts.some(t => t.y < 20);
+      const potentialBleedFromPrev = prevTexts.some(t => t.y > 50);
+      const potentialBleedFromNext = nextTexts.some(t => t.y < 50);
 
       const needsRendering = currentTexts.length > 0 || currentDrawings.length > 0 || potentialBleedFromPrev || potentialBleedFromNext;
 
@@ -566,7 +600,7 @@ export const generateEditedZip = async (
             // 2. Draw Bleeding Texts
             if (potentialBleedFromPrev) {
                 prevTexts.forEach(text => {
-                    if (text.y > 80) {
+                    if (text.y > 50) {
                         renderTextOnCanvas(ctx, canvas.width, canvas.height, text, -canvas.height);
                     }
                 });
@@ -579,7 +613,7 @@ export const generateEditedZip = async (
 
             if (potentialBleedFromNext) {
                 nextTexts.forEach(text => {
-                    if (text.y < 20) {
+                    if (text.y < 50) {
                         renderTextOnCanvas(ctx, canvas.width, canvas.height, text, canvas.height);
                     }
                 });

@@ -14,6 +14,7 @@ const App: React.FC = () => {
   const [selectedChapter, setSelectedChapter] = useState<MangaChapter | null>(null);
   const [readingMode, setReadingMode] = useState<ReadingMode>('webtoon');
   const [selectedPageIndex, setSelectedPageIndex] = useState<number>(0);
+  const [isReadModeOn, setIsReadModeOn] = useState<boolean>(false);
   const [isLoaded, setIsLoaded] = useState(false);
   
   // --- Initial Setup ---
@@ -60,38 +61,25 @@ const App: React.FC = () => {
 
   // --- Navigation Handlers ---
 
-  const handleChapterSelect = (chapter: MangaChapter, mode: ReadingMode) => {
+  const handleChapterSelect = (chapter: MangaChapter, mode: ReadingMode = 'webtoon') => {
     setSelectedChapter(chapter);
-    setReadingMode(mode);
+    setReadingMode('webtoon');
     setSelectedPageIndex(0);
-
-    if (mode === 'manga') {
-      setViewState(ViewState.PAGE_LIST);
-      saveNavState({ viewState: ViewState.PAGE_LIST, selectedChapterId: chapter.id, readingMode: 'manga' });
-    } else {
-      setViewState(ViewState.READER);
-      saveNavState({ viewState: ViewState.READER, selectedChapterId: chapter.id, readingMode: 'webtoon' });
-    }
+    setViewState(ViewState.READER);
+    saveNavState({ viewState: ViewState.READER, selectedChapterId: chapter.id, readingMode: 'webtoon' });
   };
 
   const handleSelectPage = (pageIndex: number) => {
     setSelectedPageIndex(pageIndex);
     if (selectedChapter) {
       updateChapter(selectedChapter.id, { lastOpenedPageIndex: pageIndex });
-      saveNavState({ viewState: ViewState.READER, selectedChapterId: selectedChapter.id, readingMode: 'manga' });
+      saveNavState({ viewState: ViewState.READER, selectedChapterId: selectedChapter.id, readingMode: 'webtoon' });
     }
     setViewState(ViewState.READER);
   };
 
   const handleReaderBack = () => {
-    if (readingMode === 'manga') {
-      setViewState(ViewState.PAGE_LIST);
-      if (selectedChapter) {
-        saveNavState({ viewState: ViewState.PAGE_LIST, selectedChapterId: selectedChapter.id, readingMode: 'manga' });
-      }
-    } else {
-      goBackToLibrary();
-    }
+    goBackToLibrary();
   };
 
   const goBackToLibrary = () => {
@@ -117,6 +105,8 @@ const App: React.FC = () => {
           chapters={chapters} 
           setChapters={setChapters} 
           onChapterSelect={handleChapterSelect} 
+          isReadModeOn={isReadModeOn}
+          setIsReadModeOn={setIsReadModeOn}
         />
       )}
 
@@ -136,6 +126,7 @@ const App: React.FC = () => {
           initialPageIndex={selectedPageIndex}
           onBack={handleReaderBack}
           onUpdateChapter={updateChapter}
+          isReadModeOn={isReadModeOn}
         />
       )}
     </div>

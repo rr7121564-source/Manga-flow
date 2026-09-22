@@ -14,13 +14,15 @@ const PageItem = React.memo(({
     imageSrc, 
     index, 
     placedTexts, 
+    prevPageTexts,
+    nextPageTexts,
+    prevPageName,
+    nextPageName,
     onImageClick, 
     onImageDoubleClick, 
     setPageRef, 
     setCanvasRef,
     onImageLoad, 
-    ghostsPrev, 
-    ghostsNext,
     selectedTextId,
     isGlobalDragging,
     isResizingHandle,
@@ -50,9 +52,38 @@ const PageItem = React.memo(({
 }: any) => {
     
     const containerRef = useRef<HTMLDivElement>(null);
+    const imgRef = useRef<HTMLImageElement>(null);
+    const imageWrapperRef = useRef<HTMLDivElement>(null);
+    const [pageWidth, setPageWidth] = useState<number>(0);
+    const [pageHeight, setPageHeight] = useState<number>(0);
 
-    // When text is selected, we disable browser handling (touchAction: none) so we can "Remote Drag"
-    const shouldLockScroll = isDrawingMode || selectedTextId !== null;
+    // Synchronously track and update exact rendered image dimensions across mode switches
+    useLayoutEffect(() => {
+        const imgEl = imgRef.current;
+        const wrapperEl = imageWrapperRef.current;
+        if (!imgEl && !wrapperEl) return;
+
+        const measure = () => {
+            const w = imgEl?.clientWidth || wrapperEl?.clientWidth || containerRef.current?.clientWidth || 0;
+            const h = imgEl?.clientHeight || wrapperEl?.clientHeight || containerRef.current?.clientHeight || 0;
+            if (w > 0) setPageWidth(w);
+            if (h > 0) setPageHeight(h);
+        };
+
+        measure();
+
+        const target = imgEl || wrapperEl;
+        if (target) {
+            const ro = new ResizeObserver(() => {
+                measure();
+            });
+            ro.observe(target);
+            return () => ro.disconnect();
+        }
+    }, [imageSrc, mode]);
+
+    // When text is selected, we keep touchAction enabled so 2-finger pinch/zoom works smoothly
+    const shouldLockScroll = isDrawingMode;
 
     const sortedTexts = useMemo(() => {
         if (!placedTexts) return [];
@@ -64,6 +95,16 @@ const PageItem = React.memo(({
             return 0;
         });
     }, [placedTexts]);
+
+    const bleedingFromPrev = useMemo(() => {
+        if (mode === 'manga' || !prevPageTexts || !prevPageName) return [];
+        return prevPageTexts.filter((t: PlacedDialogue) => t.y > 40 || t.id === selectedTextId);
+    }, [mode, prevPageTexts, prevPageName, selectedTextId]);
+
+    const bleedingFromNext = useMemo(() => {
+        if (mode === 'manga' || !nextPageTexts || !nextPageName) return [];
+        return nextPageTexts.filter((t: PlacedDialogue) => t.y < 60 || t.id === selectedTextId);
+    }, [mode, nextPageTexts, nextPageName, selectedTextId]);
 
     const containerStyle: React.CSSProperties = mode === 'manga' 
         ? { 
@@ -84,10 +125,11 @@ const PageItem = React.memo(({
             position: 'relative', 
             width: '100%', 
             marginBottom: '0', 
-            marginTop: (index > 0 && removePageGap) ? '-0.1px' : '0',
+            marginTop: (index > 0 && removePageGap) ? '-1px' : '0',
             display: 'block',
             lineHeight: 0,
             fontSize: 0,
+            overflow: 'hidden',
             touchAction: shouldLockScroll ? 'none' : 'manipulation'
           };
 
@@ -118,6 +160,9 @@ const PageItem = React.memo(({
             filter: filterString || undefined
           };
 
+    const effectiveWidth = pageWidth || imgRef.current?.clientWidth || imageWrapperRef.current?.clientWidth || containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 800);
+    const effectiveHeight = pageHeight || imgRef.current?.clientHeight || imageWrapperRef.current?.clientHeight || containerRef.current?.clientHeight || 1200;
+
     return (
         <div 
             key={pageName} 
@@ -126,19 +171,28 @@ const PageItem = React.memo(({
                 containerRef.current = el;
                 setPageRef(pageName, el); 
             }} 
-            className={`${removePageGap ? 'bg-transparent' : 'bg-gray-900'} ${mode === 'webtoon' && !removePageGap ? 'overflow-hidden' : ''}`} 
+            className={`${removePageGap ? 'bg-transparent' : 'bg-gray-900'} overflow-hidden`} 
             style={containerStyle}
         >
             {imageSrc ? (
-                <div className={mode === 'manga' ? "relative h-full w-auto flex items-center justify-center shrink-0" : "relative w-full leading-none text-[0px]"}>
+                <div ref={imageWrapperRef} className="relative w-full leading-none text-[0px] overflow-hidden">
                     <img 
+                        ref={imgRef}
                         src={imageSrc} 
                         alt="page" 
                         className="select-none pointer-events-auto" 
                         onClick={(e) => onImageClick(e, pageName)} 
                         onDoubleClick={(e) => onImageDoubleClick(e, pageName)} 
                         onContextMenu={(e) => e.preventDefault()} 
-                        onLoad={(e) => onImageLoad(pageName, e.currentTarget)} 
+                        onLoad={(e) => {
+                            if (e.currentTarget) {
+                                const w = e.currentTarget.clientWidth || e.currentTarget.getBoundingClientRect().width;
+                                const h = e.currentTarget.clientHeight || e.currentTarget.getBoundingClientRect().height;
+                                if (w > 0) setPageWidth(w);
+                                if (h > 0) setPageHeight(h);
+                            }
+                            onImageLoad(pageName, e.currentTarget);
+                        }} 
                         style={imgStyle} 
                     />
                     
@@ -155,14 +209,85 @@ const PageItem = React.memo(({
                             key={t.id} 
                             textData={t} 
                             pageName={pageName} 
-                            // BUG FIX: Default to window width instead of 800 to prevent giant text on mobile init
-                            pageWidth={containerRef.current?.clientWidth || window.innerWidth} 
-                            pageHeight={containerRef.current?.clientHeight || 1200} 
+                            pageWidth={effectiveWidth} 
+                            pageHeight={effectiveHeight} 
                             imageUrl={imageSrc}
                             isSelected={selectedTextId === t.id} 
                             isGlobalDragging={isGlobalDragging && selectedTextId === t.id} 
                             isResizing={false} 
                             hideControls={hideControls} 
+                            onSelect={onTextSelect} 
+                            onUpdate={onTextUpdate} 
+                            onDoubleClick={onTextDoubleClick}
+                            onDragStart={onTextDragStart}
+                            onDragEnd={onTextDragEnd}
+                            onResizeStart={onTextResizeStart}
+                            onResizeEnd={onTextResizeEnd}
+                            onRotateStart={onTextRotateStart}
+                            onRotateEnd={onTextRotateEnd}
+                            isDrawingMode={isDrawingMode}
+                            presets={presets}
+                            activePresetId={activePresetId}
+                            onApplyPreset={onApplyPreset}
+                            onEditPreset={onEditPreset}
+                            onNewPreset={onNewPreset}
+                            scale={scale}
+                            isScrambleModeOn={isScrambleModeOn}
+                            scriptLines={scriptLines}
+                        />
+                    ))}
+
+                    {/* Bleed Texts from Previous Page */}
+                    {bleedingFromPrev.map((t: PlacedDialogue) => (
+                        <DraggableText 
+                            key={`${t.id}-bleed-prev`} 
+                            textData={t} 
+                            pageName={prevPageName!} 
+                            pageWidth={effectiveWidth} 
+                            pageHeight={effectiveHeight} 
+                            imageUrl={imageSrc}
+                            isSelected={selectedTextId === t.id} 
+                            isGlobalDragging={isGlobalDragging && selectedTextId === t.id} 
+                            isResizing={false} 
+                            hideControls={true} 
+                            isGhost={true}
+                            offsetY={-100}
+                            onSelect={onTextSelect} 
+                            onUpdate={onTextUpdate} 
+                            onDoubleClick={onTextDoubleClick}
+                            onDragStart={onTextDragStart}
+                            onDragEnd={onTextDragEnd}
+                            onResizeStart={onTextResizeStart}
+                            onResizeEnd={onTextResizeEnd}
+                            onRotateStart={onTextRotateStart}
+                            onRotateEnd={onTextRotateEnd}
+                            isDrawingMode={isDrawingMode}
+                            presets={presets}
+                            activePresetId={activePresetId}
+                            onApplyPreset={onApplyPreset}
+                            onEditPreset={onEditPreset}
+                            onNewPreset={onNewPreset}
+                            scale={scale}
+                            isScrambleModeOn={isScrambleModeOn}
+                            scriptLines={scriptLines}
+                        />
+                    ))}
+
+                    {/* Bleed Texts from Next Page */}
+                    {bleedingFromNext.map((t: PlacedDialogue) => (
+                        <DraggableText 
+                            key={`${t.id}-bleed-next`} 
+                            textData={t} 
+                            pageName={nextPageName!} 
+                            pageWidth={effectiveWidth} 
+                            pageHeight={effectiveHeight} 
+                            imageUrl={imageSrc}
+                            isSelected={selectedTextId === t.id} 
+                            isGlobalDragging={isGlobalDragging && selectedTextId === t.id} 
+                            isResizing={false} 
+                            hideControls={true} 
+                            isGhost={true}
+                            offsetY={100}
                             onSelect={onTextSelect} 
                             onUpdate={onTextUpdate} 
                             onDoubleClick={onTextDoubleClick}
@@ -191,12 +316,7 @@ const PageItem = React.memo(({
                 </div>
             )}
 
-            {mode === 'webtoon' && ghostsPrev?.map((t: PlacedDialogue) => (
-                <DraggableText key={`ghost-prev-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} imageUrl={imageSrc} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={-100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} isScrambleModeOn={isScrambleModeOn} />
-            ))}
-            {mode === 'webtoon' && ghostsNext?.map((t: PlacedDialogue) => (
-                <DraggableText key={`ghost-next-${t.id}`} textData={t} pageName={pageName} pageWidth={containerRef.current?.clientWidth || window.innerWidth} pageHeight={containerRef.current?.clientHeight || 1200} imageUrl={imageSrc} isSelected={false} isGlobalDragging={false} isResizing={false} hideControls={true} isGhost={true} offsetY={100} onSelect={() => {}} onUpdate={() => {}} onDoubleClick={() => {}} isDrawingMode={isDrawingMode} isScrambleModeOn={isScrambleModeOn} />
-            ))}
+
         </div>
     );
 }, (prev, next) => {
@@ -204,8 +324,8 @@ const PageItem = React.memo(({
         prev.pageName === next.pageName &&
         prev.imageSrc === next.imageSrc &&
         prev.placedTexts === next.placedTexts &&
-        prev.ghostsPrev === next.ghostsPrev &&
-        prev.ghostsNext === next.ghostsNext &&
+        prev.prevPageTexts === next.prevPageTexts &&
+        prev.nextPageTexts === next.nextPageTexts &&
         prev.selectedTextId === next.selectedTextId &&
         prev.isGlobalDragging === next.isGlobalDragging &&
         prev.isResizingHandle === next.isResizingHandle && 
@@ -397,12 +517,17 @@ const SliderControlsPanel: React.FC<SliderControlsPanelProps> = ({
     elements.forEach((el) => {
       const htmlEl = el as HTMLElement;
       htmlEl.style.width = `${val}%`;
+      htmlEl.setAttribute('data-width', val.toString());
     });
+
+    if (selectedTextId) {
+      handleUpdateText(selectedPageName || '', selectedTextId, { width: val }, false);
+    }
   };
 
   const onLocalWidthRelease = (e: any) => {
     handleStyleInteractionEnd(e);
-    handleUpdateText(selectedPageName, selectedTextId, { width: localWidth }, false);
+    handleUpdateText(selectedPageName || '', selectedTextId, { width: localWidth }, true);
   };
 
   const onLocalScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -426,11 +551,15 @@ const SliderControlsPanel: React.FC<SliderControlsPanelProps> = ({
           bgShape.style.boxShadow = `0 0 0 ${2/val}px #2563eb`;
       }
     });
+
+    if (selectedTextId) {
+      handleUpdateText(selectedPageName || '', selectedTextId, { scale: val }, false);
+    }
   };
 
   const onLocalScaleRelease = (e: any) => {
     handleStyleInteractionEnd(e);
-    handleUpdateText(selectedPageName, selectedTextId, { scale: localScale }, false);
+    handleUpdateText(selectedPageName || '', selectedTextId, { scale: localScale }, true);
   };
 
   return (
@@ -704,7 +833,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   
   // Tools
   const [isDrawingMode, setIsDrawingMode] = useState(false); 
-  const [isMagicWandMode, setIsMagicWandMode] = useState(false);
   const [activeStyleDropdown, setActiveStyleDropdown] = useState<'bgColor' | 'textColor' | 'shape' | null>(null);
 
   // Page Adjustments states
@@ -733,6 +861,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   // Tools Menu Long Press
   const adjustmentLongPressTimer = useRef<NodeJS.Timeout | null>(null);
   const adjustmentLongPressHandled = useRef(false);
+
+  const drawLongPressTimer = useRef<NodeJS.Timeout | null>(null);
+  const drawLongPressHandled = useRef(false);
+  const [showDrawSettings, setShowDrawSettings] = useState(false);
 
   const presetLongPressTimer = useRef<NodeJS.Timeout | null>(null);
   const presetLongPressHandled = useRef(false);
@@ -1081,12 +1213,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const currentStrokeRef = useRef<{x: number, y: number}[]>([]);
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
   const drawingRafIdRef = useRef<number | null>(null);
+  const transformRafIdRef = useRef<number | null>(null);
 
   // View State (Ref-based for performance)
   const [scale, setScale] = useState(1);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
+  const [rotation, setRotation] = useState(0);
   
-  const viewStateRef = useRef({ scale: 1, translate: { x: 0, y: 0 } });
+  const viewStateRef = useRef({ scale: 1, translate: { x: 0, y: 0 }, rotation: 0 });
   
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1110,23 +1244,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const prevPageIndexRef = useRef<number | undefined>(currentPageIndex);
   const prevModeRef = useRef<string>(mode);
 
-  useEffect(() => { viewStateRef.current = { scale, translate }; }, [scale, translate]);
+  useEffect(() => { viewStateRef.current = { scale, translate, rotation }; }, [scale, translate, rotation]);
   
-  // Reset zoom & pan to exact center ONLY when changing pages or loading manga view
+  // Reset zoom & rotation ONLY when reading mode changes (Page flips retain custom zoom/rotation; fresh view opens fitted)
   useEffect(() => {
-    if (prevPageIndexRef.current !== currentPageIndex || prevModeRef.current !== mode) {
-      if (mode === 'manga') {
-        setScale(1);
-        setTranslate({ x: 0, y: 0 });
-        viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
-        if (contentRef.current) {
-          contentRef.current.style.transform = 'translate(0px, 0px) scale(1)';
-        }
+    if (prevModeRef.current !== mode) {
+      setScale(1);
+      setTranslate({ x: 0, y: 0 });
+      setRotation(0);
+      viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 }, rotation: 0 };
+      if (contentRef.current) {
+        contentRef.current.style.transform = 'translate(0px, 0px) scale(1) rotate(0deg)';
       }
-      prevPageIndexRef.current = currentPageIndex;
       prevModeRef.current = mode;
     }
-  }, [currentPageIndex, mode]);
+  }, [mode]);
 
   useEffect(() => {
     if (chapter?.id && currentPageIndex !== undefined && chapter.lastOpenedPageIndex !== currentPageIndex) {
@@ -1178,7 +1310,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           if (swipeHandled) return;
           swipeHandled = true;
           
-          if (isDrawingMode || isMagicWandMode || isGlobalDragging || isEditingText || isResizingHandle || activePointers.current.size > 1) {
+          if (isDrawingMode || isGlobalDragging || isEditingText || isResizingHandle || activePointers.current.size > 1) {
               return;
           }
           
@@ -1217,7 +1349,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           window.removeEventListener('touchend', handleTouchEnd);
           window.removeEventListener('touchcancel', handleTouchCancel);
       };
-  }, [scriptLines.length, isDrawingMode, isMagicWandMode, isGlobalDragging, isEditingText, isResizingHandle]);
+  }, [scriptLines.length, isDrawingMode, isGlobalDragging, isEditingText, isResizingHandle]);
 
 
   useEffect(() => {
@@ -1450,18 +1582,121 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       return result;
   };
 
+  const pasteDialogueAtPointsCenter = (
+      pageName: string, 
+      points: {x: number, y: number}[],
+      existingDrawings?: Record<string, PenStroke[]>
+  ) => {
+      if (!points || points.length === 0) return;
+
+      let minX = 100, maxX = 0, minY = 100, maxY = 0;
+      points.forEach(p => {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+      });
+
+      const strokeWidthPct = maxX - minX;
+      const strokeHeightPct = maxY - minY;
+      const centerX = minX + strokeWidthPct / 2;
+      const centerY = minY + strokeHeightPct / 2;
+
+      let textToPaste = "TEXT";
+      let autoAdvance = false;
+      let lTextToPaste: string | undefined = undefined;
+
+      if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) {
+          textToPaste = scriptLines[scriptIndexRef.current].text;
+          lTextToPaste = scriptLines[scriptIndexRef.current].lText;
+          autoAdvance = true;
+      }
+
+      const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
+      const formattedText = formatTextCase(textToPaste, defaultTextCase);
+      const wordCount = formattedText.trim().split(/\s+/).length;
+
+      const baseSettings = {
+          fontSize: activePreset ? activePreset.fontSize : defaultFontSize,
+          strokeWidth: activePreset ? activePreset.strokeWidth : defaultStrokeWidth,
+          backgroundColor: activePreset ? activePreset.backgroundColor : defaultBgColor,
+          textColor: (activePreset as any)?.textColor || defaultTextColor,
+          paddingX: defaultPaddingX,
+          paddingY: defaultPaddingY,
+          fontStyle: activePreset ? activePreset.fontStyle : defaultFontStyle,
+          fontWeight: activePreset ? activePreset.fontWeight : defaultFontWeight,
+          fontFamily: activePreset ? activePreset.fontFamily : defaultFontFamily,
+          lineHeight: activePreset ? activePreset.lineHeight : defaultLineHeight,
+          shape: activePreset ? activePreset.shape : defaultShape,
+          textAlign: activePreset ? activePreset.textAlign : defaultTextAlign,
+          lineWrap: activePreset ? activePreset.lineWrap : defaultLineWrap
+      };
+
+      let finalLineWrap = baseSettings.lineWrap;
+      if (wordCount > 3) {
+          finalLineWrap = 4;
+      } else {
+          finalLineWrap = 1;
+      }
+
+      const linesForCalc = typeof finalLineWrap === 'number' ? finalLineWrap : 1;
+      const calculatedWidth = calculateWidthForLines(formattedText, linesForCalc, baseSettings.fontSize);
+
+      const newText: PlacedDialogue = {
+          id: Math.random().toString(36).substr(2, 9),
+          text: formattedText,
+          lText: lTextToPaste,
+          x: centerX,
+          y: centerY,
+          fontSize: baseSettings.fontSize,
+          scale: defaultScale,
+          width: calculatedWidth,
+          height: defaultHeight,
+          rotation: 0,
+          shape: baseSettings.shape,
+          textAlign: baseSettings.textAlign,
+          strokeWidth: baseSettings.strokeWidth,
+          backgroundColor: baseSettings.backgroundColor,
+          textColor: baseSettings.textColor,
+          paddingX: baseSettings.paddingX,
+          paddingY: baseSettings.paddingY,
+          fontStyle: baseSettings.fontStyle,
+          fontWeight: baseSettings.fontWeight,
+          fontFamily: baseSettings.fontFamily,
+          lineHeight: baseSettings.lineHeight,
+          lineWrap: finalLineWrap
+      };
+
+      const currentPlaced = placedTextsRef.current;
+      const updatedTexts = { ...currentPlaced, [pageName]: [...(currentPlaced[pageName] || []), newText] };
+
+      setPlacedTexts(updatedTexts);
+      placedTextsRef.current = updatedTexts;
+
+      const activeDrawings = existingDrawings || drawingsRef.current;
+      addToHistory(updatedTexts, activeDrawings);
+
+      setSelectedTextId(newText.id);
+      setSelectedPageName(pageName);
+      setIsTextToolsMinimized(true);
+      if (activePreset) setActivePresetId(activePreset.id);
+      if (autoAdvance) setCurrentScriptIndex(prev => Math.min(prev + 1, scriptLines.length));
+
+      setIsDrawingMode(false);
+      redrawCanvas(pageName);
+  };
+
   const handleLassoComplete = (pageName: string) => {
       if (drawingRafIdRef.current) {
           cancelAnimationFrame(drawingRafIdRef.current);
           drawingRafIdRef.current = null;
       }
-      const rawPoints = currentStrokeRef.current;
+      const rawPoints = [...currentStrokeRef.current];
       gestureState.current.isDrawing = false;
       gestureState.current.drawingPageName = null;
       currentStrokeRef.current = [];
       
       if (rawPoints.length > 2) {
-          // Smooth & simplify points for clean rendering and low memory footprint
           const pagePoints = simplifyPoints(rawPoints, 0.06);
           const startPt = pagePoints[0];
           const endPt = pagePoints[pagePoints.length - 1];
@@ -1469,19 +1704,27 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               pagePoints.push({ ...startPt });
           }
           
+          const drawColor = defaultBgColor;
+
           const newStroke: PenStroke = { 
               points: pagePoints, 
-              color: defaultBgColor === 'black' ? 'black' : 'white', 
+              color: drawColor, 
               size: brushSize, 
               isEraser: false,
               isLasso: true 
           };
-          const updatedDrawings = { ...drawings, [pageName]: [...(drawings[pageName] || []), newStroke] };
+          const updatedDrawings = { ...drawingsRef.current, [pageName]: [...(drawingsRef.current[pageName] || []), newStroke] };
           
           drawingsRef.current = updatedDrawings;
           setDrawings(updatedDrawings);
-          addToHistory(placedTexts, updatedDrawings);
           
+          pasteDialogueAtPointsCenter(pageName, rawPoints, updatedDrawings);
+          redrawCanvas(pageName);
+      } else if (rawPoints.length > 0) {
+          pasteDialogueAtPointsCenter(pageName, rawPoints);
+          redrawCanvas(pageName);
+      } else {
+          setIsDrawingMode(false);
           redrawCanvas(pageName);
       }
   };
@@ -1506,13 +1749,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       
+      const getActualStrokeColor = (c: string) => {
+          if (c === 'black') return '#000000';
+          if (c === 'white' || c === 'transparent') return '#FFFFFF';
+          return c;
+      };
+
       // Batch Render completed drawings
       const numDrawings = pageDrawings.length;
       for (let d = 0; d < numDrawings; d++) {
           const stroke = pageDrawings[d];
           if (stroke.isLasso) {
               ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
-              ctx.fillStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF';
+              ctx.fillStyle = getActualStrokeColor(stroke.color);
               drawSmoothClosedPath(ctx, stroke.points, canvas.width, canvas.height);
               ctx.fill();
               continue;
@@ -1520,7 +1769,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           if (stroke.isRect && stroke.rect) {
               const r = stroke.rect;
               ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
-              ctx.fillStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF';
+              ctx.fillStyle = getActualStrokeColor(stroke.color);
               ctx.fillRect(
                   (r.x / 100) * canvas.width,
                   (r.y / 100) * canvas.height,
@@ -1540,7 +1789,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               ctx.globalCompositeOperation = 'destination-out'; 
           } else { 
               ctx.globalCompositeOperation = 'source-over'; 
-              ctx.strokeStyle = stroke.color === 'black' ? '#000000' : '#FFFFFF'; 
+              ctx.strokeStyle = getActualStrokeColor(stroke.color); 
           }
           ctx.moveTo((sPts[0].x / 100) * canvas.width, (sPts[0].y / 100) * canvas.height);
           for (let i = 1; i < sLen - 1; i++) {
@@ -1564,16 +1813,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const pLen = points.length;
           if (pLen < 2) return;
 
+          const currentActiveDrawColor = defaultBgColor;
+          const actualPreviewColor = getActualStrokeColor(currentActiveDrawColor);
+
           if (activeTool === 'lasso') {
               ctx.globalCompositeOperation = 'source-over';
               // Crisp smooth lasso fill preview
-              ctx.fillStyle = defaultBgColor === 'black' ? 'rgba(0, 0, 0, 0.95)' : 'rgba(255, 255, 255, 0.95)';
+              ctx.fillStyle = actualPreviewColor;
               drawSmoothClosedPath(ctx, points, canvas.width, canvas.height);
               ctx.fill();
 
               // Subtle guide line around active lasso path for ultra-crisp responsive visual feedback
               ctx.lineWidth = Math.max(1.5, (1.5 / 1000) * canvas.width);
-              ctx.strokeStyle = defaultBgColor === 'black' ? '#6366f1' : '#4f46e5';
+              ctx.strokeStyle = currentActiveDrawColor === 'black' ? '#6366f1' : '#4f46e5';
               ctx.stroke();
           } else {
               ctx.beginPath();
@@ -1585,7 +1837,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   ctx.globalCompositeOperation = 'destination-out'; 
               } else { 
                   ctx.globalCompositeOperation = 'source-over'; 
-                  ctx.strokeStyle = defaultBgColor === 'black' ? '#000000' : '#FFFFFF'; 
+                  ctx.strokeStyle = actualPreviewColor; 
               }
 
               const first = points[0];
@@ -2299,49 +2551,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const estimatedHeightPx = pixelFontSize * lhFactor * linesForCalc;
       const calculatedHeight = (estimatedHeightPx / rect.height) * 100;
 
-      if (isMagicWandMode) {
-        setIsProcessingWand(true);
-        try {
-            const bounds = await detectBubbleArea(images[pageName], xPercent, yPercent);
-            let finalX = bounds ? bounds.x : xPercent; 
-            let finalY = bounds ? bounds.y : yPercent; 
-            let finalWidth = bounds ? bounds.width * 0.85 : defaultWidth; 
-            let finalFontSize = bounds ? Math.max(1.5, Math.min(4, bounds.width * 0.15)) : baseSettings.fontSize;
-            let finalHeight = bounds ? bounds.height * 0.85 : defaultHeight;
-            
-            const newText: PlacedDialogue = { 
-                id: Math.random().toString(36).substr(2, 9), 
-                text: formatTextCase(textToPaste, defaultTextCase), 
-                lText: lTextToPaste,
-                x: finalX, 
-                y: finalY, 
-                fontSize: finalFontSize, 
-                scale: bounds ? 1.0 : defaultScale, 
-                width: finalWidth, 
-                height: finalHeight,
-                rotation: 0, 
-                shape: baseSettings.shape, 
-                textAlign: baseSettings.textAlign, 
-                strokeWidth: baseSettings.strokeWidth, 
-                backgroundColor: baseSettings.backgroundColor, 
-                textColor: baseSettings.textColor,
-                paddingX: baseSettings.paddingX, 
-                paddingY: baseSettings.paddingY, 
-                fontStyle: baseSettings.fontStyle, 
-                fontWeight: baseSettings.fontWeight, 
-                fontFamily: baseSettings.fontFamily, 
-                lineHeight: baseSettings.lineHeight 
-            };
-            const updatedTexts = { ...placedTexts, [pageName]: [...(placedTexts[pageName] || []), newText] };
-            setPlacedTexts(updatedTexts); 
-            addToHistory(updatedTexts, drawings); 
-            setSelectedTextId(newText.id); 
-            setSelectedPageName(pageName); 
-            setIsTextToolsMinimized(true); 
-            if (activePreset) setActivePresetId(activePreset.id);
-            if (autoAdvance) setCurrentScriptIndex(prev => prev + 1);
-        } catch (error) { console.error("Magic Wand failed", error); } finally { setIsProcessingWand(false); } return;
-      }
       clickTimeoutRef.current = setTimeout(() => {
           const newText: PlacedDialogue = { 
               id: Math.random().toString(36).substr(2, 9), 
@@ -2388,44 +2597,41 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const content = contentRef.current;
       if (!container || !content) return;
 
-      const currentScale = viewStateRef.current.scale;
-      
-      if (mode === 'webtoon') {
-          const containerRect = container.getBoundingClientRect();
-          const contentRect = content.getBoundingClientRect();
-          const distFromContentTop = (containerRect.top + containerRect.height / 2) - contentRect.top;
-          const unscaledY = currentScale > 0 ? distFromContentTop / currentScale : distFromContentTop;
+      const currentScale = viewStateRef.current.scale || scale || 1;
+      const containerRect = container.getBoundingClientRect();
+      const contentRect = content.getBoundingClientRect();
 
-          viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
-          setScale(1);
-          setTranslate({ x: 0, y: 0 });
-          content.style.transform = 'translate(0px, 0px) scale(1)';
+      // Distance from top of content to center of viewport in screen space
+      const distFromContentTop = (containerRect.height / 2) - (contentRect.top - containerRect.top);
 
-          const targetScrollTop = unscaledY - (containerRect.height / 2);
-          container.scrollTop = Math.max(0, targetScrollTop);
-      } else if (mode === 'manga') {
-          const containerRect = container.getBoundingClientRect();
-          const contentRect = content.getBoundingClientRect();
-          const distFromContentLeft = (containerRect.left + containerRect.width / 2) - contentRect.left;
-          const unscaledX = currentScale > 0 ? distFromContentLeft / currentScale : distFromContentLeft;
+      // Convert distance to unscaled content space
+      const unscaledDistFromTop = distFromContentTop / currentScale;
 
-          viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
-          setScale(1);
-          setTranslate({ x: 0, y: 0 });
-          content.style.transform = 'translate(0px, 0px) scale(1)';
+      // Target scroll top so unscaledDistFromTop sits exactly at center of viewport
+      const targetScrollTop = unscaledDistFromTop - (containerRect.height / 2);
+      const newScrollTop = Math.max(0, targetScrollTop);
 
-          const targetScrollLeft = unscaledX - (containerRect.width / 2);
-          container.scrollLeft = Math.max(0, targetScrollLeft);
-      } else {
-          viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 } };
-          setScale(1);
-          setTranslate({ x: 0, y: 0 });
-          content.style.transform = 'translate(0px, 0px) scale(1)';
-      }
+      content.style.transition = 'transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)';
+
+      // Reset scale to 1 and translate to (0,0) for perfect fit and no horizontal offset
+      viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 }, rotation: 0 };
+      setScale(1);
+      setTranslate({ x: 0, y: 0 });
+      setRotation(0);
+      content.style.transform = `translate3d(0px, 0px, 0px) scale(1) rotate(0deg)`;
+
+      // Set container scroll top immediately
+      container.scrollTop = newScrollTop;
+
+      setTimeout(() => {
+          if (contentRef.current) {
+              contentRef.current.style.transition = 'none';
+          }
+      }, 220);
   };
 
   const handleImageDoubleClick = (e: React.MouseEvent, pageName: string) => { 
-      if (isDrawingMode || isMagicWandMode) return; 
+      if (isDrawingMode) return; 
       if (clickTimeoutRef.current) { clearTimeout(clickTimeoutRef.current); clickTimeoutRef.current = null; } 
       const rect = e.currentTarget.getBoundingClientRect(); 
       const x = ((e.clientX - rect.left) / rect.width) * 100; 
@@ -2463,7 +2669,18 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
 
       setPlacedTexts(prev => { 
-          const pageTexts = prev[pageName] || [];
+          let targetPage = pageName;
+          if (!targetPage || !prev[targetPage]?.some(t => t.id === id)) {
+              for (const [p, texts] of Object.entries(prev)) {
+                  if ((texts as PlacedDialogue[]).some(t => t.id === id)) {
+                      targetPage = p;
+                      break;
+                  }
+              }
+          }
+          if (!targetPage) return prev;
+
+          const pageTexts = prev[targetPage] || [];
           const updatedPageTexts = pageTexts.map(t => {
               if (t.id === id) {
                   const updated = { ...t, ...updates };
@@ -2480,7 +2697,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               }
               return t;
           });
-          const newState = { ...prev, [pageName]: updatedPageTexts }; 
+          const newState = { ...prev, [targetPage]: updatedPageTexts }; 
           if (saveToHistory) {
               // Use functional update for drawings to ensure latest state
               setDrawings(currentDrawings => {
@@ -2969,9 +3186,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const handleWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultWidth(val); saveGlobalSettings({ width: val } as any); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { width: val }, false); } }; const handleScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); setDefaultScale(val); saveGlobalSettings({ scale: val } as any); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { scale: val }, false); } }; const handleFontSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, false); } };
 
   // Gesture Logic...
-  const gestureState = useRef({ isDragging: false, isPinching: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false });
+  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0 });
   const getDistance = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
   const getCenter = (p1: React.PointerEvent, p2: React.PointerEvent) => ({ x: (p1.clientX + p2.clientX) / 2, y: (p1.clientY + p2.clientY) / 2 });
+  const getAngle = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.atan2(p2.clientY - p1.clientY, p2.clientX - p1.clientX) * (180 / Math.PI);
   const activePointers = useRef<Map<number, React.PointerEvent>>(new Map());
 
   const handleTextDragEnd = React.useCallback(() => setIsGlobalDragging(false), []);
@@ -2983,6 +3201,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const newText = normalizeText(txt);
       setEditingTextValue(newText); 
       setIsEditingText(true); 
+  }, []);
+
+  const handleTextSelect = React.useCallback((id: string, pageName?: string) => {
+      setSelectedTextId(id);
+      if (pageName) {
+          setSelectedPageName(pageName);
+      } else {
+          const currentPlacedTexts = placedTextsRef.current;
+          for (const [pName, texts] of Object.entries(currentPlacedTexts)) {
+              if ((texts as PlacedDialogue[]).some(t => t.id === id)) {
+                  setSelectedPageName(pName);
+                  break;
+              }
+          }
+      }
   }, []);
 
   const handleTextDragStart = React.useCallback((e: React.PointerEvent, textId: string, pageName: string) => {
@@ -3006,7 +3239,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     const target = e.target as HTMLElement;
     activePointers.current.set(e.pointerId, e);
     const pointers = Array.from(activePointers.current.values()) as React.PointerEvent[];
-    const isZoomed = Math.abs(scale - 1) > 0.001;
+    const isZoomed = Math.abs(scale - 1) > 0.001 || Math.abs(rotation) > 0.5 || translate.x !== 0 || translate.y !== 0;
     target.setPointerCapture(e.pointerId);
 
     // Always store touch start for swipes
@@ -3016,7 +3249,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
 
     // Long Press Detection
-    if (pointers.length === 1 && !isDrawingMode && !isMagicWandMode && !isEyedropperMode) {
+    if (pointers.length === 1 && !isDrawingMode && !isEyedropperMode) {
         const pageEl = target.closest('[data-page-name]') as HTMLElement;
         if (pageEl && target.tagName === 'IMG') {
             const pageName = pageEl.getAttribute('data-page-name');
@@ -3073,19 +3306,28 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         }
     }
 
-    // FIX: 2-Finger Zoom in Drawing Mode (Interruption Logic)
+    // FIX: 2-Finger Zoom in Drawing Mode & Multi-Touch (Cancel text drag if 2+ fingers)
     if (pointers.length >= 2) {
-        // If we were drawing, CANCEL it immediately
+        gestureState.current.wasMultiTouch = true;
+        gestureState.current.potentialTextDrag = false;
+        gestureState.current.isDraggingText = false;
+        gestureState.current.draggingTextId = null;
+        setIsGlobalDragging(false);
+        // If we were drawing, CANCEL it immediately and restore canvas
         if (gestureState.current.isDrawing) {
+            const pageToRedraw = gestureState.current.drawingPageName;
             gestureState.current.isDrawing = false;
             gestureState.current.drawingPageName = null;
             currentStrokeRef.current = []; // Clear current stroke
+            if (pageToRedraw) {
+                redrawCanvas(pageToRedraw);
+            }
         }
         e.preventDefault();
     }
 
-    // DRAWING LOGIC (Start only if 1 finger)
-    if (isDrawingMode && pointers.length === 1) {
+    // DRAWING LOGIC (Start only if 1 finger AND not in a multi-touch session)
+    if (isDrawingMode && pointers.length === 1 && !gestureState.current.wasMultiTouch) {
         let pageEl = target.closest('[data-page-name]') as HTMLElement;
         if (pageEl) {
             const pageName = pageEl.getAttribute('data-page-name');
@@ -3110,8 +3352,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         ctx.arc(pixelX, pixelY, radius, 0, Math.PI * 2);
                         ctx.imageSmoothingEnabled = true; 
                         ctx.imageSmoothingQuality = 'high';
-                        if (activeTool === 'eraser') { ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000000'; ctx.fill(); } 
-                        else { ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = defaultBgColor === 'black' ? '#000000' : '#FFFFFF'; ctx.fill(); }
+                        if (activeTool === 'eraser') { 
+                            ctx.globalCompositeOperation = 'destination-out'; 
+                            ctx.fillStyle = '#000000'; 
+                            ctx.fill(); 
+                        } else if (activeTool === 'brush') { 
+                            ctx.globalCompositeOperation = 'source-over'; 
+                            ctx.fillStyle = defaultBgColor === 'black' ? '#000000' : (defaultBgColor === 'white' || defaultBgColor === 'transparent' ? '#FFFFFF' : defaultBgColor); 
+                            ctx.fill(); 
+                        }
+                        // Note: lasso tool does NOT draw a filled dot on pointerDown!
                     }
                 }
                 return; 
@@ -3119,9 +3369,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         }
     }
 
-    // REMOTE TEXT DRAG (Background Drag)
-    // If text is selected, and we click anywhere (except controls/drawing), start dragging that text.
-    if (selectedTextId && selectedPageName && !isDrawingMode && !gestureState.current.isResizingHandle && !gestureState.current.isRotating && !target.closest('.control-handle')) {
+    // REMOTE TEXT DRAG (Background Drag) - Only for single pointer
+    if (selectedTextId && selectedPageName && !isDrawingMode && pointers.length === 1 && !gestureState.current.wasMultiTouch && !gestureState.current.isResizingHandle && !gestureState.current.isRotating && !target.closest('.control-handle')) {
         const text = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
         if (text) {
             gestureState.current.potentialTextDrag = true;
@@ -3143,7 +3392,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       gestureState.current.isDragging = false; 
       gestureState.current.isDraggingText = false;
       gestureState.current.initialDistance = getDistance(pointers[0], pointers[1]); 
-      gestureState.current.initialScale = scale;
+      gestureState.current.initialScale = viewStateRef.current.scale;
       
       const center = getCenter(pointers[0], pointers[1]);
       
@@ -3155,8 +3404,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
          const contentLeft = contentRect.left - containerRect.left;
          const contentTop = contentRect.top - containerRect.top;
 
-         gestureState.current.pinchPointX = (centerX - contentLeft) / scale;
-         gestureState.current.pinchPointY = (centerY - contentTop) / scale;
+         gestureState.current.pinchPointX = (centerX - contentLeft) / (viewStateRef.current.scale || 1);
+         gestureState.current.pinchPointY = (centerY - contentTop) / (viewStateRef.current.scale || 1);
          gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
          gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
          gestureState.current.initialContentLeft = contentLeft;
@@ -3167,8 +3416,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
 
     } else if (pointers.length === 1 && !gestureState.current.isDraggingText) {
-        if (!isDrawingMode && !isMagicWandMode) {
-          if (mode === 'manga' || viewStateRef.current.scale > 1.001) {
+        if (!isDrawingMode) {
+          if (mode === 'manga' || Math.abs(viewStateRef.current.scale - 1.0) > 0.001) {
             gestureState.current.startX = pointers[0].clientX; 
             gestureState.current.startY = pointers[0].clientY;
             gestureState.current.isDragging = true; 
@@ -3275,7 +3524,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         return;
     }
 
-    // --- PINCH ZOOM UPDATE (Direct DOM) ---
+    // --- PINCH ZOOM UPDATE (Direct DOM with RAF Hardware Acceleration) ---
     if (gestureState.current.isPinching && pointers.length === 2) {
       e.preventDefault();
       
@@ -3283,7 +3532,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const currentCenter = getCenter(pointers[0], pointers[1]); 
       
       let newScale = gestureState.current.initialScale * (currentDistance / gestureState.current.initialDistance);
-      newScale = Math.max(1.0, newScale);
+      
+      // Unlimited zoom out in both Manga and Manhwa mode
+      newScale = Math.max(0.01, newScale);
       
       if (containerRef.current && contentRef.current) {
           const containerRect = containerRef.current.getBoundingClientRect();
@@ -3296,11 +3547,24 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const deltaX = targetLeft - (gestureState.current.initialContentLeft || 0);
           const deltaY = targetTop - (gestureState.current.initialContentTop || 0);
           
-          const newTx = newScale <= 1.001 ? 0 : gestureState.current.initialTranslateX + deltaX;
-          const newTy = newScale <= 1.001 ? 0 : gestureState.current.initialTranslateY + deltaY;
+          let newTx = gestureState.current.initialTranslateX + deltaX;
+          let newTy = gestureState.current.initialTranslateY + deltaY;
+
+          if (Math.abs(newScale - 1.0) <= 0.001) {
+              newTx = 0;
+              newTy = 0;
+          }
           
-          contentRef.current.style.transform = `translate(${newTx}px, ${newTy}px) scale(${newScale})`;
-          viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy } };
+          viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy }, rotation: 0 };
+
+          if (!transformRafIdRef.current) {
+              transformRafIdRef.current = requestAnimationFrame(() => {
+                  transformRafIdRef.current = null;
+                  if (contentRef.current) {
+                      contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
+                  }
+              });
+          }
       }
       
     } else if (gestureState.current.isDragging && pointers.length === 1) {
@@ -3312,15 +3576,26 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const newTx = gestureState.current.initialTranslateX + dx;
       const newTy = gestureState.current.initialTranslateY + dy;
       
-      if (contentRef.current) {
-          contentRef.current.style.transform = `translate(${newTx}px, ${newTy}px) scale(${currentScale})`;
+      viewStateRef.current = { scale: currentScale, translate: { x: newTx, y: newTy }, rotation: 0 };
+
+      if (!transformRafIdRef.current) {
+          transformRafIdRef.current = requestAnimationFrame(() => {
+              transformRafIdRef.current = null;
+              if (contentRef.current) {
+                  contentRef.current.style.transform = `translate3d(${newTx}px, ${newTy}px, 0px) scale(${currentScale})`;
+              }
+          });
       }
-      viewStateRef.current = { scale: currentScale, translate: { x: newTx, y: newTy } };
     }
   };
 
   const onPointerUp = async (e: React.PointerEvent) => {
     activePointers.current.delete(e.pointerId);
+
+    if (transformRafIdRef.current) {
+        cancelAnimationFrame(transformRafIdRef.current);
+        transformRafIdRef.current = null;
+    }
 
     if (gestureState.current.longPressTimer) {
         clearTimeout(gestureState.current.longPressTimer);
@@ -3337,20 +3612,38 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             handleLassoComplete(pageName);
             return;
         }
+        if (activeTool === 'eraser') {
+            const pagePoints = [...currentStrokeRef.current];
+            gestureState.current.isDrawing = false;
+            gestureState.current.drawingPageName = null;
+            currentStrokeRef.current = [];
+            if (pagePoints.length > 0) {
+                const newStroke: PenStroke = { points: pagePoints, color: defaultBgColor === 'transparent' ? 'white' : (defaultBgColor as 'white'|'black'), size: brushSize, isEraser: true };
+                const updatedDrawings = { ...drawings, [pageName]: [...(drawings[pageName] || []), newStroke] };
+                drawingsRef.current = updatedDrawings;
+                setDrawings(updatedDrawings);
+                addToHistory(placedTexts, updatedDrawings);
+                redrawCanvas(pageName);
+            }
+            return;
+        }
+
         const pagePoints = [...currentStrokeRef.current];
         gestureState.current.isDrawing = false;
         gestureState.current.drawingPageName = null;
         currentStrokeRef.current = [];
+        
         if (pagePoints.length > 0) {
-            const newStroke: PenStroke = { points: pagePoints, color: defaultBgColor === 'transparent' ? 'white' : (defaultBgColor as 'white'|'black'), size: brushSize, isEraser: activeTool === 'eraser' };
-            const updatedDrawings = { ...drawings, [pageName]: [...(drawings[pageName] || []), newStroke] };
-            
-            // FIX: Immediately update ref and redraw to prevent latency
+            const drawColor = defaultBgColor;
+
+            const newStroke: PenStroke = { points: pagePoints, color: drawColor, size: brushSize, isEraser: false };
+            const updatedDrawings = { ...drawingsRef.current, [pageName]: [...(drawingsRef.current[pageName] || []), newStroke] };
             drawingsRef.current = updatedDrawings;
             setDrawings(updatedDrawings);
-            addToHistory(placedTexts, updatedDrawings);
-            
-            // Force immediate canvas update with new data
+            pasteDialogueAtPointsCenter(pageName, pagePoints, updatedDrawings);
+            redrawCanvas(pageName);
+        } else {
+            setIsDrawingMode(false);
             redrawCanvas(pageName);
         }
         return;
@@ -3366,14 +3659,80 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     if (gestureState.current.isDraggingText && gestureState.current.draggingTextId && gestureState.current.draggingPageName) {
         const dx = e.clientX - gestureState.current.startX;
         const dy = e.clientY - gestureState.current.startY;
-        const pageEl = pageRefs.current[gestureState.current.draggingPageName];
+        const origPageName = gestureState.current.draggingPageName;
+        const origTextId = gestureState.current.draggingTextId;
+        const pageEl = pageRefs.current[origPageName];
         if (pageEl) {
              const effectiveScale = scale;
              const dxPercent = (dx / (pageEl.clientWidth * effectiveScale)) * 100;
              const dyPercent = (dy / (pageEl.clientHeight * effectiveScale)) * 100;
              const finalX = gestureState.current.initialTextX + dxPercent;
              const finalY = gestureState.current.initialTextY + dyPercent;
-             handleUpdateText(gestureState.current.draggingPageName, gestureState.current.draggingTextId, { x: finalX, y: finalY }, true);
+
+             if (mode === 'webtoon') {
+                 const pageIndex = allPages.indexOf(origPageName);
+                 if (pageIndex !== -1 && finalY > 100 && pageIndex < allPages.length - 1) {
+                     const pagesShift = Math.floor(finalY / 100);
+                     const targetPageIndex = Math.min(allPages.length - 1, pageIndex + pagesShift);
+                     const targetPageName = allPages[targetPageIndex];
+                     const newY = finalY - ((targetPageIndex - pageIndex) * 100);
+                     if (targetPageName !== origPageName) {
+                         setPlacedTexts(prev => {
+                             const origTexts = prev[origPageName] || [];
+                             const textObj = origTexts.find(t => t.id === origTextId);
+                             if (!textObj) return prev;
+                             const remainingOrig = origTexts.filter(t => t.id !== origTextId);
+                             const updatedText = { ...textObj, x: finalX, y: newY };
+                             const targetTexts = [...(prev[targetPageName] || []), updatedText];
+                             const newState = {
+                                 ...prev,
+                                 [origPageName]: remainingOrig,
+                                 [targetPageName]: targetTexts
+                             };
+                             setDrawings(curr => {
+                                 addToHistory(newState, curr);
+                                 return curr;
+                             });
+                             return newState;
+                         });
+                         setSelectedPageName(targetPageName);
+                     } else {
+                         handleUpdateText(origPageName, origTextId, { x: finalX, y: newY }, true);
+                     }
+                 } else if (pageIndex !== -1 && finalY < 0 && pageIndex > 0) {
+                     const pagesShift = Math.ceil(-finalY / 100);
+                     const targetPageIndex = Math.max(0, pageIndex - pagesShift);
+                     const targetPageName = allPages[targetPageIndex];
+                     const newY = finalY + ((pageIndex - targetPageIndex) * 100);
+                     if (targetPageName !== origPageName) {
+                         setPlacedTexts(prev => {
+                             const origTexts = prev[origPageName] || [];
+                             const textObj = origTexts.find(t => t.id === origTextId);
+                             if (!textObj) return prev;
+                             const remainingOrig = origTexts.filter(t => t.id !== origTextId);
+                             const updatedText = { ...textObj, x: finalX, y: newY };
+                             const targetTexts = [...(prev[targetPageName] || []), updatedText];
+                             const newState = {
+                                 ...prev,
+                                 [origPageName]: remainingOrig,
+                                 [targetPageName]: targetTexts
+                             };
+                             setDrawings(curr => {
+                                 addToHistory(newState, curr);
+                                 return curr;
+                             });
+                             return newState;
+                         });
+                         setSelectedPageName(targetPageName);
+                     } else {
+                         handleUpdateText(origPageName, origTextId, { x: finalX, y: newY }, true);
+                     }
+                 } else {
+                     handleUpdateText(origPageName, origTextId, { x: finalX, y: finalY }, true);
+                 }
+             } else {
+                 handleUpdateText(origPageName, origTextId, { x: finalX, y: finalY }, true);
+             }
         }
         gestureState.current.justFinishedDragging = true;
         setTimeout(() => { gestureState.current.justFinishedDragging = false; }, 100);
@@ -3391,13 +3750,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             // Sync React state with the ref values we calculated during move
             setScale(viewStateRef.current.scale);
             setTranslate(viewStateRef.current.translate);
+            setRotation(0);
         }
     }
     
     if (activePointers.current.size === 0) {
+        gestureState.current.wasMultiTouch = false;
         if (gestureState.current.isDragging) {
             gestureState.current.isDragging = false;
             setTranslate(viewStateRef.current.translate);
+            setRotation(0);
         }
     }
   };
@@ -3502,12 +3864,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   return (
     <div 
-        className={`fixed inset-0 bg-black overflow-hidden touch-none select-none z-50 font-sans ${isDrawingMode || isMagicWandMode ? 'cursor-crosshair' : ''}`}
+        className={`fixed inset-0 bg-black overflow-hidden touch-none select-none z-50 font-sans ${isDrawingMode ? 'cursor-crosshair' : ''}`}
         // FORCE TOUCH ACTION NONE FOR DRAWING OR TEXT DRAGGING
         style={{ touchAction: shouldLockScroll ? 'none' : 'auto' }}
     >
-      {isProcessingWand && (<div className="absolute inset-0 z-[6000] flex items-center justify-center bg-black/50 backdrop-blur-sm flex-col text-white gap-2"><Loader2 className="w-12 h-12 text-purple-500 animate-spin" /><span>Detecting Bubble...</span></div>)}
-
       {/* Top Toolbar */}
       <div className={`fixed top-4 left-4 right-4 z-[2000] flex justify-between items-start pointer-events-auto transition-opacity duration-200 ${isGlobalDragging ? 'opacity-0 pointer-events-none' : (isUiReduced ? 'opacity-25 hover:opacity-100 transition-opacity' : 'opacity-100')}`}>
           {/* Left: Undo/Redo */}
@@ -3537,16 +3897,45 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               {!selectedTextId && (
                   <div className="flex items-center gap-1.5 px-2 py-1 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-lg">
                       <button 
-                          onClick={() => { setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(!isMagicWandMode); setShowAdjustments(false); }} 
-                          className={`p-2 rounded-full transition-all active:scale-95 ${isMagicWandMode ? 'bg-white/30 text-white animate-pulse' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
-                          title="Magic Wand"
-                      >
-                          <Sparkles className="w-5 h-5" />
-                      </button>
-                      <button 
-                          onClick={() => { setIsMagicWandMode(false); setIsShapeMode(false); setIsDrawingMode(!isDrawingMode); setShowAdjustments(false); if(!isDrawingMode) setActiveTool('lasso'); }} 
+                          onPointerDown={() => {
+                              drawLongPressHandled.current = false;
+                              drawLongPressTimer.current = setTimeout(() => {
+                                  drawLongPressHandled.current = true;
+                                  setIsShapeMode(false);
+                                  setShowAdjustments(false);
+                                  setIsDrawingMode(true);
+                                  setActiveTool('lasso');
+                                  setShowDrawSettings(prev => !prev);
+                              }, 500);
+                          }}
+                          onPointerUp={() => {
+                              if (drawLongPressTimer.current) {
+                                  clearTimeout(drawLongPressTimer.current);
+                                  drawLongPressTimer.current = null;
+                              }
+                          }}
+                          onPointerLeave={() => {
+                              if (drawLongPressTimer.current) {
+                                  clearTimeout(drawLongPressTimer.current);
+                                  drawLongPressTimer.current = null;
+                              }
+                          }}
+                          onClick={(e) => {
+                              e.preventDefault();
+                              if (drawLongPressHandled.current) return;
+                              setIsShapeMode(false); 
+                              setShowAdjustments(false); 
+                              if (isDrawingMode) {
+                                  setIsDrawingMode(false);
+                                  setShowDrawSettings(false);
+                              } else {
+                                  setIsDrawingMode(true);
+                                  setActiveTool('lasso');
+                                  setShowDrawSettings(false);
+                              }
+                          }} 
                           className={`p-2 rounded-full transition-all active:scale-95 ${isDrawingMode ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
-                          title="Drawing Brush"
+                          title="Drawing Brush (Hold for settings)"
                       >
                           <PenTool className="w-5 h-5" />
                       </button>
@@ -3562,7 +3951,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               adjustmentLongPressHandled.current = false;
                               adjustmentLongPressTimer.current = setTimeout(() => {
                                   adjustmentLongPressHandled.current = true;
-                                  setIsDrawingMode(false); setIsShapeMode(false); setIsMagicWandMode(false); setShowAdjustments(true);
+                                  setIsDrawingMode(false); setIsShapeMode(false); setShowAdjustments(true);
                               }, 500);
                           }}
                           onPointerUp={() => {
@@ -4212,7 +4601,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
       <div 
         ref={containerRef} 
-        className={`w-full h-full relative bg-black ${mode === 'manga' ? 'flex items-center justify-center overflow-hidden' : 'overflow-y-auto overflow-x-hidden'}`} 
+        className={`w-full h-full relative bg-black ${mode === 'manga' ? 'flex items-center justify-center overflow-hidden' : 'overflow-y-auto overflow-x-visible'}`} 
         onScroll={handleScroll} 
         onPointerDown={onPointerDown} 
         onPointerMove={onPointerMove} 
@@ -4228,10 +4617,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             ref={contentRef} 
             className={`flex items-center justify-center ${mode === 'manga' ? 'h-full flex-row' : 'flex-col w-full min-h-full'}`} 
             style={{ 
-                transform: `translate(${translate.x}px, ${translate.y}px) scale(${scale})`,
+                transform: `translate3d(${translate.x}px, ${translate.y}px, 0px) scale(${scale}) rotate(${rotation}deg)`,
                 width: mode === 'manga' ? 'auto' : '100%',
                 height: mode === 'manga' ? '100%' : 'auto',
-                transformOrigin: '0 0'
+                transformOrigin: '0 0',
+                willChange: (scale !== 1 || translate.x !== 0 || translate.y !== 0) ? 'transform' : 'auto',
+                backfaceVisibility: 'hidden',
+                WebkitBackfaceVisibility: 'hidden'
             }}
         >
             <div className={`flex relative ${removePageGap ? 'gap-0' : 'gap-2'} ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
@@ -4245,19 +4637,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                             index={index}
                             removePageGap={removePageGap}
                             isScrambleModeOn={isScrambleModeOn}
-                        placedTexts={placedTexts[pageName]}
-                        onImageClick={handleImageClick}
+                            placedTexts={placedTexts[pageName]}
+                            prevPageTexts={index > 0 ? placedTexts[allPages[index - 1]] : undefined}
+                            nextPageTexts={index < allPages.length - 1 ? placedTexts[allPages[index + 1]] : undefined}
+                            prevPageName={index > 0 ? allPages[index - 1] : undefined}
+                            nextPageName={index < allPages.length - 1 ? allPages[index + 1] : undefined}
+                            onImageClick={handleImageClick}
                         onImageDoubleClick={handleImageDoubleClick}
                         setPageRef={setPageRef}
                         setCanvasRef={setCanvasRef}
                         onImageLoad={handleImageLoad}
-                        ghostsPrev={mode === 'webtoon' && index > 0 ? placedTexts[allPages[index - 1]]?.filter(t => t.y > 80) : []}
-                        ghostsNext={mode === 'webtoon' && index < allPages.length - 1 ? placedTexts[allPages[index + 1]]?.filter(t => t.y < 20) : []}
                         selectedTextId={selectedTextId}
                         isGlobalDragging={isGlobalDragging}
                         isResizingHandle={isResizingHandle}
                         isDrawingMode={isDrawingMode}
-                        onTextSelect={setSelectedTextId} 
+                        onTextSelect={handleTextSelect} 
                         onTextUpdate={handleUpdateText}
                         onTextDoubleClick={handleTextDoubleClick}
                         onTextDragStart={handleTextDragStart}
@@ -4290,7 +4684,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       {/* UI Sliders for Wrap and Size when text is selected */}
       
-      {scale > 1.01 && (
+      {(scale > 1.01 || scale < 0.99 || translate.x !== 0 || translate.y !== 0 || Math.abs(rotation) > 0.5) && (
         <div className={`fixed bottom-36 right-4 z-[2000] transition-opacity duration-200 ${isEditingText || isDrawingMode || isGlobalDragging ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
             <button 
                 onClick={handleZoomReset} 
@@ -4304,8 +4698,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
 
 
+      {/* Eyedropper active floating banner */}
+      {isEyedropperMode && (
+          <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[3000] bg-amber-500/90 text-slate-950 font-bold px-4 py-2 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 animate-bounce border border-amber-300 pointer-events-none">
+              <span>🎯</span>
+              <span className="text-xs">Page par kisi bhi point par click karke color pick karein</span>
+          </div>
+      )}
+
       {/* UPDATED Drawing Toolbar (Better UI) */}
-      {isDrawingMode && (
+      {isDrawingMode && showDrawSettings && (
           <>
             {isResizingBrush && activeTool !== 'lasso' && (
                 <div className="fixed inset-0 flex items-center justify-center pointer-events-none z-[3000]">
@@ -4319,7 +4721,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                     />
                 </div>
             )}
-            <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-2xl shadow-2xl z-[2500] w-[92%] max-w-md animate-in slide-in-from-bottom-5 duration-300">
+            <div className="fixed bottom-20 left-1/2 -translate-x-1/2 bg-slate-900/90 backdrop-blur-md border border-white/10 p-3 rounded-2xl shadow-2xl z-[2500] w-[92%] max-w-md animate-in slide-in-from-bottom-5 duration-300">
                 <div className="flex items-center justify-between gap-3">
                     {/* Tool Selection (Brush / Eraser / Lasso) */}
                     <div className="flex items-center gap-1 bg-slate-850 p-1 rounded-xl border border-white/5">
@@ -4371,16 +4773,42 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                     {/* Color Selector / Confirm button */}
                     <div className="flex items-center gap-2 shrink-0">
                         {(activeTool === 'brush' || activeTool === 'lasso') && (
-                            <button 
-                                onClick={handleBgColorToggle} 
-                                className={`w-9 h-9 rounded-full border-2 flex items-center justify-center shadow-lg transition-transform active:scale-95 ${defaultBgColor === 'white' ? 'bg-white border-slate-300' : 'bg-black border-slate-700'}`}
-                                title="Toggle Color"
-                            >
-                                <div className={`w-3.5 h-3.5 rounded-full ${defaultBgColor === 'white' ? 'bg-black' : 'bg-white'}`}></div>
-                            </button>
+                            <div className="flex items-center gap-1.5 bg-slate-850 p-1 rounded-xl border border-white/5">
+                                {/* White Button */}
+                                <button 
+                                    onClick={() => { setDefaultBgColor('white'); setIsEyedropperMode(false); }} 
+                                    className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${defaultBgColor === 'white' ? 'border-indigo-400 bg-white scale-105 shadow' : 'border-slate-600 bg-slate-200 hover:bg-white'}`}
+                                    title="White"
+                                >
+                                    <div className="w-2.5 h-2.5 rounded-full bg-slate-800" />
+                                </button>
+                                {/* Black Button */}
+                                <button 
+                                    onClick={() => { setDefaultBgColor('black'); setIsEyedropperMode(false); }} 
+                                    className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${defaultBgColor === 'black' ? 'border-indigo-400 bg-black scale-105 shadow' : 'border-slate-600 bg-slate-900 hover:bg-black'}`}
+                                    title="Black"
+                                >
+                                    <div className="w-2.5 h-2.5 rounded-full bg-white" />
+                                </button>
+                                {/* Auto / Eyedropper Button */}
+                                <button 
+                                    onClick={() => setIsEyedropperMode(!isEyedropperMode)} 
+                                    className={`px-2 py-1 rounded-lg border flex items-center gap-1 text-xs font-bold transition-all ${isEyedropperMode ? 'border-amber-400 bg-amber-500/20 text-amber-300 animate-pulse shadow-lg' : (defaultBgColor !== 'white' && defaultBgColor !== 'black' ? 'border-indigo-400 bg-indigo-500/20 text-indigo-300' : 'border-slate-600 text-slate-300 hover:text-white hover:bg-slate-700')}`}
+                                    title="Auto Color Picker (Click page to pick color)"
+                                >
+                                    <span>🎯</span>
+                                    <span className="text-[10px] uppercase">Auto</span>
+                                    {defaultBgColor !== 'white' && defaultBgColor !== 'black' && (
+                                        <div 
+                                            className="w-3 h-3 rounded-full border border-white/40 shadow-sm shrink-0" 
+                                            style={{ backgroundColor: defaultBgColor }}
+                                        />
+                                    )}
+                                </button>
+                            </div>
                         )}
                         <button 
-                            onClick={() => setIsDrawingMode(false)} 
+                            onClick={() => { setIsDrawingMode(false); setIsEyedropperMode(false); }} 
                             className="p-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-500 shadow-lg transition-all active:scale-95 flex items-center justify-center border border-indigo-400/20"
                             title="Done"
                         >
@@ -4806,7 +5234,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
 
       {/* Bottom Script Navigation */}
-      {!selectedTextId && !isDrawingMode && (
+      {!selectedTextId && (
           isScriptMinimized ? (
               <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[1900] pointer-events-auto transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
                   <div className="flex items-center gap-4 px-4 py-3 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-2xl text-white">

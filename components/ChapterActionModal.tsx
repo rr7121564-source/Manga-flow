@@ -93,35 +93,16 @@ export const ChapterActionModal: React.FC<ChapterActionModalProps> = ({
         </button>
 
         {/* Reading Options */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            onClick={() => {
-              onClose();
-              onOpenManga(chapter);
-            }}
-            className="p-3 bg-[#1E293B] hover:bg-slate-800 border border-slate-700 hover:border-indigo-500/50 rounded-xl flex items-center gap-3 transition-all text-left active:scale-[0.98]"
-          >
-            <span className="text-xl">📖</span>
-            <div className="flex flex-col min-w-0">
-              <span className="font-semibold text-xs text-white">Open as Manga</span>
-              <span className="text-[10px] text-slate-400">Page-by-page grid</span>
-            </div>
-          </button>
-
-          <button
-            onClick={() => {
-              onClose();
-              onOpenManhwa(chapter);
-            }}
-            className="p-3 bg-[#1E293B] hover:bg-slate-800 border border-slate-700 hover:border-purple-500/50 rounded-xl flex items-center gap-3 transition-all text-left active:scale-[0.98]"
-          >
-            <span className="text-xl">📜</span>
-            <div className="flex flex-col min-w-0">
-              <span className="font-semibold text-xs text-white">Open as Manhwa</span>
-              <span className="text-[10px] text-slate-400">Vertical webtoon</span>
-            </div>
-          </button>
-        </div>
+        <button
+          onClick={() => {
+            onClose();
+            onOpenManhwa(chapter);
+          }}
+          className="p-3.5 bg-gradient-to-r from-purple-900/60 to-indigo-900/60 hover:from-purple-900/90 hover:to-indigo-900/90 border border-purple-500/50 hover:border-purple-400 rounded-2xl flex items-center justify-center gap-3 transition-all text-center shadow-lg active:scale-[0.98]"
+        >
+          <span className="text-xl">📜</span>
+          <span className="font-bold text-sm text-white">Open Chapter (Manhwa Mode)</span>
+        </button>
 
         {/* Secondary Utility Actions */}
         <div className="flex flex-col gap-1.5 pt-1 border-t border-slate-800/80">

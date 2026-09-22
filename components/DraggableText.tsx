@@ -215,25 +215,28 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   }, [textData, offsetY]);
 
   const updateDOM = () => {
-    const { x, y, width, scale, rotation, paddingX, paddingY } = stateRef.current;
+    const { x, y, width, scale: textScale, rotation, paddingX, paddingY } = stateRef.current;
+    const rScale = (scale && scale > 0) ? scale : 1;
+    const totalEffectiveScale = Math.max(0.01, (textScale || 1) * rScale);
+    const invScale = 1 / totalEffectiveScale;
 
     if (elementRef.current) {
         elementRef.current.style.left = `${x}%`;
         elementRef.current.style.top = `${y + offsetY}%`;
         elementRef.current.style.width = `${width}%`;
         elementRef.current.style.height = 'auto';
-        elementRef.current.style.transform = `translate(-50%, -50%) scale(${scale}) rotate(${rotation}deg)`;
+        elementRef.current.style.transform = `translate(-50%, -50%) scale(${textScale}) rotate(${rotation}deg)`;
         
-        elementRef.current.setAttribute('data-scale', scale.toString());
+        elementRef.current.setAttribute('data-scale', textScale.toString());
         elementRef.current.setAttribute('data-rotation', rotation.toString());
         
         const handles = elementRef.current.querySelectorAll('.control-handle');
         handles.forEach((h) => {
-            (h as HTMLElement).style.transform = `scale(${1/scale})`;
+            (h as HTMLElement).style.transform = `scale(${invScale})`;
         });
 
         if (angleLabelRef.current) {
-             angleLabelRef.current.style.transform = `translate(-50%, -50px) scale(${1/scale}) rotate(${-rotation}deg)`;
+             angleLabelRef.current.style.transform = `translate(-50%, -50px) scale(${invScale}) rotate(${-rotation}deg)`;
         }
 
         const bgShape = elementRef.current.querySelector('.background-shape') as HTMLElement;
@@ -249,7 +252,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
             bgShape.style.bottom = `-${totalPadY}px`;
             
             if (bgShape.classList.contains('has-outline')) {
-                bgShape.style.boxShadow = `0 0 0 ${2/scale}px #2563eb`; 
+                bgShape.style.boxShadow = `0 0 0 ${2 * invScale}px #2563eb`; 
             } else {
                 bgShape.style.boxShadow = 'none';
             }
@@ -265,7 +268,35 @@ export const DraggableText = React.memo<DraggableTextProps>(({
             el.style.left = `${x}%`;
             el.style.top = `${y + peerOffsetY}%`;
             el.style.width = `${width}%`;
-            el.style.transform = `translate(-50%, -50%) scale(${scale}) rotate(${rotation}deg)`;
+            el.style.height = 'auto';
+            el.style.transform = `translate(-50%, -50%) scale(${textScale}) rotate(${rotation}deg)`;
+            el.setAttribute('data-scale', textScale.toString());
+            el.setAttribute('data-rotation', rotation.toString());
+
+            const peerBgShape = el.querySelector('.background-shape') as HTMLElement;
+            if (peerBgShape) {
+                const peerPageWidth = el.parentElement?.clientWidth || pageWidth;
+                const basePadding = peerPageWidth * 0.005;
+                const paddingUnit = peerPageWidth * 0.001;
+                const totalPadX = basePadding + (paddingX * paddingUnit);
+                const totalPadY = basePadding + (paddingY * paddingUnit);
+                
+                peerBgShape.style.left = `-${totalPadX}px`;
+                peerBgShape.style.right = `-${totalPadX}px`;
+                peerBgShape.style.top = `-${totalPadY}px`;
+                peerBgShape.style.bottom = `-${totalPadY}px`;
+
+                if (peerBgShape.classList.contains('has-outline')) {
+                    peerBgShape.style.boxShadow = `0 0 0 ${2 * invScale}px #2563eb`; 
+                } else {
+                    peerBgShape.style.boxShadow = 'none';
+                }
+            }
+
+            const peerHandles = el.querySelectorAll('.control-handle');
+            peerHandles.forEach((h) => {
+                (h as HTMLElement).style.transform = `scale(${invScale})`;
+            });
         });
     }
   };
@@ -274,7 +305,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   const isRightEdge = stateRef.current.x > 80;
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (isGhost || isDrawingMode || e.button !== 0) return;
+    if (isDrawingMode || e.button !== 0 || !e.isPrimary) return;
     
     e.preventDefault(); 
     onSelect(textData.id, pageName); 
@@ -348,14 +379,13 @@ export const DraggableText = React.memo<DraggableTextProps>(({
       if (type === 'resizing_width') {
           const dxPercent = (dx / pageWidth) * 100;
           const adjustedDelta = dxPercent / stateRef.current.scale;
-          let effectiveDelta = isRightEdge ? -adjustedDelta : adjustedDelta;
           
-          stateRef.current.width = Math.max(5, Math.min(90, interactionRef.current.initialWidth + effectiveDelta));
+          stateRef.current.width = Math.max(5, Math.min(90, interactionRef.current.initialWidth + adjustedDelta));
           updateDOM();
       } 
       else if (type === 'resizing_scale') {
           const sensitivity = 0.01;
-          const scaleDelta = isRightEdge ? (-dx + dy) * sensitivity : (dx + dy) * sensitivity;
+          const scaleDelta = (dx + dy) * sensitivity;
           stateRef.current.scale = Math.max(0.5, Math.min(5.0, interactionRef.current.initialScale + scaleDelta));
           updateDOM();
       }
@@ -457,7 +487,9 @@ export const DraggableText = React.memo<DraggableTextProps>(({
   const lhMap = textData.lineHeight || 0;
   const cssLineHeight = 1.2 + (lhMap * 0.1);
 
-  const invScale = 1 / (stateRef.current.scale || 1);
+  const rScale = (scale && scale > 0) ? scale : 1;
+  const totalEffectiveScale = Math.max(0.01, (stateRef.current.scale || 1) * rScale);
+  const invScale = 1 / totalEffectiveScale;
   const handleStyle = { transform: `scale(${invScale})` };
   const outlineWidth = 2 * invScale;
 
@@ -469,17 +501,20 @@ export const DraggableText = React.memo<DraggableTextProps>(({
       data-page-name={pageName}
       data-rotation={stateRef.current.rotation}
       data-scale={stateRef.current.scale}
-      className={`draggable-text absolute z-10 select-none flex items-center justify-center ${(isGhost || isDrawingMode) ? 'pointer-events-none' : ''}`}
+      className={`draggable-text absolute z-10 select-none flex items-center justify-center ${isDrawingMode ? 'pointer-events-none' : ''}`}
       style={{
         left: `${stateRef.current.x}%`,
         top: `${stateRef.current.y + offsetY}%`,
         width: `${stateRef.current.width}%`,
         height: `${stateRef.current.height}%`,
+        minWidth: '0px',
+        maxWidth: '100%',
         minHeight: '1em', // Ensure there's some height
         transform: `translate(-50%, -50%) scale(${stateRef.current.scale}) rotate(${stateRef.current.rotation}deg)`,
         transformOrigin: 'center center',
         cursor: interactionRef.current.type === 'idle' ? 'move' : 'none',
         touchAction: 'none',
+        overflow: 'visible',
         willChange: interactionRef.current.type !== 'idle' ? 'left, top, transform' : 'auto',
       }}
       onPointerDown={handlePointerDown}
@@ -504,6 +539,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                         borderRadius: textData.shape === 'ellipse' ? '50%' : (textData.shape === 'rounded' ? '16px' : '4px'),
                         zIndex: 0,
                         boxShadow: showControls ? `0 0 0 ${outlineWidth}px #2563eb` : 'none',
+                        overflow: 'visible',
                     }}
                 >
                      {isCustomSvgShape && (
@@ -526,7 +562,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                      {showControls && (
                 <>
                     <div 
-                        className={`control-handle absolute ${isRightEdge ? 'left-[-36px]' : 'right-[-36px]'} top-1/2 -translate-y-1/2 w-7 h-7 bg-blue-600 rounded-full flex items-center justify-center shadow-lg cursor-ew-resize z-50 text-white border border-white hover:bg-blue-500 hover:scale-110 transition-transform`}
+                        className="control-handle absolute right-[-36px] top-1/2 -translate-y-1/2 w-7 h-7 bg-blue-600 rounded-full flex items-center justify-center shadow-lg cursor-ew-resize z-50 text-white border border-white hover:bg-blue-500 hover:scale-110 transition-transform"
                         style={handleStyle}
                         onPointerDown={(e) => handleResizeStart(e, 'resizing_width')}
                     >
@@ -534,7 +570,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                     </div>
 
                     <div 
-                        className={`control-handle absolute ${isRightEdge ? 'left-[-32px] cursor-sw-resize' : 'right-[-32px] cursor-nwse-resize'} bottom-[-32px] w-7 h-7 bg-purple-600 rounded-full flex items-center justify-center shadow-lg z-50 text-white border border-white hover:bg-purple-500 hover:scale-110 transition-transform`}
+                        className="control-handle absolute right-[-32px] bottom-[-32px] w-7 h-7 bg-purple-600 rounded-full flex items-center justify-center shadow-lg z-50 text-white border border-white hover:bg-purple-500 hover:scale-110 transition-transform cursor-nwse-resize"
                         style={handleStyle}
                         onPointerDown={(e) => handleResizeStart(e, 'resizing_scale')}
                     >
@@ -569,11 +605,13 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 position: 'relative',
                 zIndex: 1,
                 width: '100%',
+                minWidth: 0,
+                maxWidth: '100%',
                 fontFamily: textData.fontFamily ? `"${textData.fontFamily}"` : '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
                 fontSize: `${Math.max(1, pixelFontSize)}px`, 
                 lineHeight: cssLineHeight,
                 whiteSpace: 'pre-wrap', 
-                overflowWrap: 'break-word',
+                overflowWrap: 'anywhere',
                 wordBreak: 'break-word',
                 textAlign: textData.textAlign || 'center',
                 fontStyle: textData.fontStyle || 'normal',
@@ -583,6 +621,11 @@ export const DraggableText = React.memo<DraggableTextProps>(({
             <div style={{ 
                 pointerEvents: 'none',
                 color: textColor,
+                width: '100%',
+                minWidth: 0,
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-word',
+                whiteSpace: 'pre-wrap',
                 textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
             }}>
                 {isScrambleModeOn ? scrambleDialogueText(textData.text) : textData.text}

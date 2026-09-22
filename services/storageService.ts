@@ -16,8 +16,13 @@ export interface NavState {
 
 export const clearAllDataOnStart = () => {
     try {
+        // Preserve user settings & presets across app restarts, clear transient keys only
+        const savedSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+        const savedFavFonts = localStorage.getItem(STORAGE_KEYS.FAV_FONTS);
         localStorage.clear();
         sessionStorage.clear();
+        if (savedSettings) localStorage.setItem(STORAGE_KEYS.SETTINGS, savedSettings);
+        if (savedFavFonts) localStorage.setItem(STORAGE_KEYS.FAV_FONTS, savedFavFonts);
     } catch (e) {
         console.error("Failed to clear browser storage", e);
     }
