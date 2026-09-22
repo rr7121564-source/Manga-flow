@@ -628,7 +628,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 whiteSpace: 'pre-wrap',
                 textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
             }}>
-                {isScrambleModeOn ? scrambleDialogueText(textData.text) : textData.text}
+                {isScrambleModeOn ? getMaskedText(textData.text, textData.lText, scriptLines) : textData.text}
             </div>
         </div>
     </div>

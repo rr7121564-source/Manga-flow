@@ -1891,50 +1891,36 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   // --- Scroll Logic ---
   const handleScroll = () => {
-      if (containerRef.current && containerRef.current.style.overflow === 'hidden') return;
-      if (viewStateRef.current.scale > 1.05) return;
       if (!containerRef.current) return;
+      if (containerRef.current.style.overflow === 'hidden') return;
+      // In Manga mode, only one page is displayed and it is navigated manually, not via onScroll
+      if (mode === 'manga') return;
+      // Do not recalculate pages or fire scroll progress during pinch zoom, dragging or when zoomed
+      if (gestureState.current.isPinching || gestureState.current.isDragging || activePointers.current.size > 1) return;
+      if (Math.abs(viewStateRef.current.scale - 1) > 0.02) return;
+      if (Math.abs(viewStateRef.current.translate.y) > 5) return;
       
       const container = containerRef.current;
-      
-      if (mode === 'manga') {
-          const containerRect = container.getBoundingClientRect();
-          let foundIndex = -1;
-          
-          allPages.forEach((pageName, idx) => {
-              const el = pageRefs.current[pageName];
-              if (el) {
-                  const rect = el.getBoundingClientRect();
-                  const elCenter = rect.left + rect.width / 2;
-                  const containerCenter = containerRect.left + containerRect.width / 2;
-                  if (Math.abs(elCenter - containerCenter) < containerRect.width / 2) { foundIndex = idx; }
-              }
-          });
-          if (foundIndex !== -1 && foundIndex !== currentPageIndex) {
-              setCurrentPageIndex(foundIndex);
+      const containerTop = container.scrollTop;
+      const containerHeight = container.clientHeight;
+      const center = containerTop + (containerHeight / 3); 
+      let foundIndex = -1;
+      let closestDist = Infinity;
+      allPages.forEach((pageName, idx) => {
+          const el = pageRefs.current[pageName];
+          if (el) {
+              const { offsetTop } = el;
+              if (center >= offsetTop && center <= offsetTop + el.offsetHeight) foundIndex = idx;
+              const dist = Math.abs(containerTop - offsetTop);
+              if (dist < closestDist) { closestDist = dist; if (foundIndex === -1) foundIndex = idx; }
           }
-      } else {
-          const containerTop = container.scrollTop;
-          const containerHeight = container.clientHeight;
-          const center = containerTop + (containerHeight / 3); 
-          let foundIndex = -1;
-          let closestDist = Infinity;
-          allPages.forEach((pageName, idx) => {
-              const el = pageRefs.current[pageName];
-              if (el) {
-                  const { offsetTop } = el;
-                  if (center >= offsetTop && center <= offsetTop + el.offsetHeight) foundIndex = idx;
-                  const dist = Math.abs(containerTop - offsetTop);
-                  if (dist < closestDist) { closestDist = dist; if (foundIndex === -1) foundIndex = idx; }
-              }
-          });
-          if (foundIndex !== -1) {
-              if (foundIndex !== currentPageIndex) setCurrentPageIndex(foundIndex);
-              const el = pageRefs.current[allPages[foundIndex]];
-              if (el) {
-                  const offsetY = mode === 'webtoon' ? (containerTop - el.offsetTop) / el.offsetHeight : 0;
-                  saveChapterProgress(chapter.id, allPages[foundIndex], Math.max(0, offsetY), mode);
-              }
+      });
+      if (foundIndex !== -1) {
+          if (foundIndex !== currentPageIndex) setCurrentPageIndex(foundIndex);
+          const el = pageRefs.current[allPages[foundIndex]];
+          if (el) {
+              const offsetY = mode === 'webtoon' ? (containerTop - el.offsetTop) / el.offsetHeight : 0;
+              saveChapterProgress(chapter.id, allPages[foundIndex], Math.max(0, offsetY), mode);
           }
       }
   };
@@ -2597,6 +2583,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const content = contentRef.current;
       if (!container || !content) return;
 
+      if (mode === 'manga') {
+          content.style.transition = 'transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)';
+          viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 }, rotation: 0 };
+          setScale(1);
+          setTranslate({ x: 0, y: 0 });
+          setRotation(0);
+          content.style.transform = `translate3d(0px, 0px, 0px) scale(1) rotate(0deg)`;
+          setTimeout(() => {
+              if (contentRef.current) {
+                  contentRef.current.style.transition = 'none';
+              }
+          }, 220);
+          return;
+      }
+
       const currentScale = viewStateRef.current.scale || scale || 1;
       const containerRect = container.getBoundingClientRect();
       const contentRect = content.getBoundingClientRect();
@@ -2611,7 +2612,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const targetScrollTop = unscaledDistFromTop - (containerRect.height / 2);
       const newScrollTop = Math.max(0, targetScrollTop);
 
-      content.style.transition = 'transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)';
+      content.style.transition = 'none';
 
       // Reset scale to 1 and translate to (0,0) for perfect fit and no horizontal offset
       viewStateRef.current = { scale: 1, translate: { x: 0, y: 0 }, rotation: 0 };
@@ -2622,12 +2623,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       // Set container scroll top immediately
       container.scrollTop = newScrollTop;
-
-      setTimeout(() => {
-          if (contentRef.current) {
-              contentRef.current.style.transition = 'none';
-          }
-      }, 220);
   };
 
   const handleImageDoubleClick = (e: React.MouseEvent, pageName: string) => { 
@@ -3388,6 +3383,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
     // --- PINCH ZOOM START ---
     if (pointers.length === 2) {
+      if (containerRef.current) {
+          containerRef.current.style.touchAction = 'none';
+      }
+      try {
+          (e.target as HTMLElement).setPointerCapture(e.pointerId);
+      } catch {}
+
       gestureState.current.isPinching = true; 
       gestureState.current.isDragging = false; 
       gestureState.current.isDraggingText = false;
@@ -3433,7 +3435,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     activePointers.current.set(e.pointerId, e);
     const pointers = Array.from(activePointers.current.values()) as React.PointerEvent[];
 
-    if (gestureState.current.isPinching || gestureState.current.isDragging) {
+    if (gestureState.current.isPinching || gestureState.current.isDragging || pointers.length >= 2) {
         e.preventDefault();
     }
 
@@ -3550,11 +3552,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           let newTx = gestureState.current.initialTranslateX + deltaX;
           let newTy = gestureState.current.initialTranslateY + deltaY;
 
-          if (Math.abs(newScale - 1.0) <= 0.001) {
-              newTx = 0;
-              newTy = 0;
-          }
-          
           viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy }, rotation: 0 };
 
           if (!transformRafIdRef.current) {
@@ -3751,6 +3748,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             setScale(viewStateRef.current.scale);
             setTranslate(viewStateRef.current.translate);
             setRotation(0);
+
+            // Smooth transition for remaining finger if any
+            if (activePointers.current.size === 1) {
+                const remainingPointer = Array.from(activePointers.current.values())[0] as React.PointerEvent;
+                if (remainingPointer) {
+                    gestureState.current.startX = remainingPointer.clientX;
+                    gestureState.current.startY = remainingPointer.clientY;
+                    gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
+                    gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
+                    if (Math.abs(viewStateRef.current.scale - 1) > 0.01 || mode === 'manga') {
+                        gestureState.current.isDragging = true;
+                    }
+                }
+            }
         }
     }
     
@@ -3760,6 +3771,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             gestureState.current.isDragging = false;
             setTranslate(viewStateRef.current.translate);
             setRotation(0);
+        }
+        if (containerRef.current && mode !== 'manga') {
+            const isStillZoomed = Math.abs(viewStateRef.current.scale - 1) > 0.01 || Math.abs(viewStateRef.current.translate.x) > 1 || Math.abs(viewStateRef.current.translate.y) > 1;
+            containerRef.current.style.touchAction = (isStillZoomed || shouldLockScroll) ? 'none' : 'pan-y';
         }
     }
   };
@@ -3812,7 +3827,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       );
   }
 
-  const isZoomed = Math.abs(scale - 1) > 0.001; 
+  const isZoomed = Math.abs(scale - 1) > 0.001 || Math.abs(translate.x) > 1 || Math.abs(translate.y) > 1; 
 
   const getPageFilterString = (pageName: string, index: number) => {
       if (!isFiltersActive) return '';
@@ -3832,7 +3847,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       return filterParts.join(' ');
   };
 
-  const setPageRef = (name: string, el: HTMLDivElement | null) => { if(el) pageRefs.current[name] = el; };
+  const setPageRef = (name: string, el: HTMLDivElement | null) => { 
+      if (el) {
+          pageRefs.current[name] = el; 
+      } else {
+          delete pageRefs.current[name];
+      }
+  };
   const setCanvasRef = (name: string, el: HTMLCanvasElement | null) => { 
       if (el) {
           if (canvasRefs.current[name] !== el) {
@@ -4608,20 +4629,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         onPointerUp={onPointerUp} 
         onPointerCancel={onPointerUp} 
         style={{ 
-            touchAction: mode === 'manga' ? 'none' : (shouldLockScroll ? 'none' : (isZoomed || isGlobalDragging) ? 'none' : 'pan-y'),
+            touchAction: mode === 'manga' ? 'none' : (shouldLockScroll || isZoomed || isGlobalDragging) ? 'none' : 'pan-y',
             overscrollBehavior: 'none',
             overflowAnchor: 'none'
         }}
       >
         <div 
             ref={contentRef} 
-            className={`flex items-center justify-center ${mode === 'manga' ? 'h-full flex-row' : 'flex-col w-full min-h-full'}`} 
+            className={`flex items-center ${mode === 'manga' ? 'h-full flex-row justify-center' : 'flex-col w-full min-h-full justify-start'}`} 
             style={{ 
                 transform: `translate3d(${translate.x}px, ${translate.y}px, 0px) scale(${scale}) rotate(${rotation}deg)`,
                 width: mode === 'manga' ? 'auto' : '100%',
                 height: mode === 'manga' ? '100%' : 'auto',
                 transformOrigin: '0 0',
-                willChange: (scale !== 1 || translate.x !== 0 || translate.y !== 0) ? 'transform' : 'auto',
+                willChange: 'transform',
                 backfaceVisibility: 'hidden',
                 WebkitBackfaceVisibility: 'hidden'
             }}
