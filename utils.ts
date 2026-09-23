@@ -626,9 +626,9 @@ export const parseScript = (text: string): ScriptLine[] => {
   // 2. Prefix Stripper: Remove "Dialogue 1:", "1.", "1 :", etc. from the start of the line
   const prefixRegex = /^(?:Dialogue\s*(\d+)\s*[:.]\s*|(\d+)\s*[:.]\s*)/i;
 
-  // 3. Regexes for L line (Original / Literal) and TL line (Translated / Main)
-  const lPrefixRegex = /^(?:L\s*[_]?\d+\s*[:._=-]?|L\s*[:._=-])\s*(.+)$/i;
-  const tlPrefixRegex = /^(?:TL\s*[_]?\d+\s*[:._=-]?|TL\s*[:._=-]?)\s*(.+)$/i;
+  // 3. Regexes for L line (Original / Literal / Raw) and TL line (Translated / Target)
+  const lPrefixRegex = /^(?:(?:L|RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL|O)\s*[_]?\d*\s*[:._=-]?)\s*(.+)$/i;
+  const tlPrefixRegex = /^(?:(?:TL|TR|TRANS|TRANSLATE|TRANSLATION|TARGET|HINDI|HINGLISH|T)\s*[_]?\d*\s*[:._=-]?)\s*(.+)$/i;
 
   const pendingLMap = new Map<string, string>();
 
@@ -641,10 +641,10 @@ export const parseScript = (text: string): ScriptLine[] => {
     if (trimmed.startsWith('---')) return;
     if (/^\(No dialogue\)$/i.test(trimmed) || /^No dialogue/i.test(trimmed)) return;
 
-    // Check for L line prefix (e.g., L1 : ALRIGHT..., L: ALRIGHT...)
+    // Check for L line prefix (e.g., L1 : ALRIGHT..., RAW: ALRIGHT..., ORIGINAL 1: ALRIGHT...)
     const lMatch = trimmed.match(lPrefixRegex);
     if (lMatch) {
-      const numMatch = trimmed.match(/^L\s*[_]?(\d+)/i);
+      const numMatch = trimmed.match(/^(?:L|RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL|O)\s*[_]?(\d+)/i);
       const numKey = numMatch ? numMatch[1] : 'latest';
       const lContent = normalizeText(lMatch[1].trim());
       pendingLMap.set(numKey, lContent);
@@ -652,14 +652,14 @@ export const parseScript = (text: string): ScriptLine[] => {
       return;
     }
 
-    // Check for TL line prefix (e.g., TL1 : THEEK HAI..., TL: THEEK HAI...)
+    // Check for TL line prefix (e.g., TL1 : THEEK HAI..., TRANSLATION 1: THEEK HAI...)
     const tlMatch = trimmed.match(tlPrefixRegex);
     if (tlMatch) {
-      const numMatch = trimmed.match(/^TL\s*[_]?(\d+)/i);
+      const numMatch = trimmed.match(/^(?:TL|TR|TRANS|TRANSLATE|TRANSLATION|TARGET|HINDI|HINGLISH|T)\s*[_]?(\d+)/i);
       const numKey = numMatch ? numMatch[1] : 'latest';
       const tlContent = normalizeText(tlMatch[1].trim());
 
-      const associatedLText = pendingLMap.get(numKey) || pendingLMap.get('latest');
+      const associatedLText = (numKey !== 'latest' ? pendingLMap.get(numKey) : undefined) || pendingLMap.get('latest');
       if (numKey && numKey !== 'latest') {
         pendingLMap.delete(numKey);
       }
@@ -692,14 +692,29 @@ export const parseScript = (text: string): ScriptLine[] => {
     }
 
     if (trimmed) {
-      const unusedLText = pendingLMap.get('latest');
-      if (unusedLText) {
-        pendingLMap.delete('latest');
+      // Check if trimmed itself has inline original and translation (e.g. "Original // Translated", "Original | Translated")
+      let inlineLText: string | undefined = undefined;
+      let finalText = trimmed;
+
+      const inlineSplit = trimmed.match(/^(.+?)\s*(?:\/\/|\||->|=>)\s*(.+)$/);
+      if (inlineSplit && inlineSplit[1].trim() && inlineSplit[2].trim()) {
+        inlineLText = normalizeText(inlineSplit[1].trim());
+        finalText = inlineSplit[2].trim();
       }
+
+      const bracketTl = trimmed.match(/^(.+?)\s*[\(\[]\s*(?:TL|TR|Trans|Translation|Translate|Hindi|Hinglish|Target)\s*[:.\-]?\s*(.+?)[\)\]]$/i);
+      if (bracketTl && bracketTl[1].trim() && bracketTl[2].trim()) {
+        inlineLText = normalizeText(bracketTl[1].trim());
+        finalText = bracketTl[2].trim();
+      }
+
+      const unusedLText = inlineLText || pendingLMap.get(index) || pendingLMap.get('latest');
+      if (pendingLMap.has(index)) pendingLMap.delete(index);
+      pendingLMap.delete('latest');
 
       dialogues.push({
         index,
-        text: normalizeText(trimmed),
+        text: normalizeText(finalText),
         ...(unusedLText ? { lText: unusedLText } : {})
       });
     }
@@ -803,34 +818,66 @@ export const parseJsonDialogueScript = (
     textsList.forEach((t: any) => {
       if (!t || typeof t !== 'object') return;
 
-      // Prioritize 'tr' (translated text) over 'translation', 'src', 'source_text', 'text'
+      // Prioritize translated text for 'rawText'
       const rawText = (t.tr !== undefined && t.tr !== null && String(t.tr).trim() !== '')
         ? String(t.tr).trim()
         : ((t.translation !== undefined && t.translation !== null && String(t.translation).trim() !== '')
             ? String(t.translation).trim()
-            : ((t.src !== undefined && t.src !== null && String(t.src).trim() !== '')
-                ? String(t.src).trim()
-                : ((t.source_text !== undefined && t.source_text !== null && String(t.source_text).trim() !== '')
-                    ? String(t.source_text).trim()
-                    : (t.text !== undefined && t.text !== null ? String(t.text).trim() : ''))));
+            : ((t.translated !== undefined && t.translated !== null && String(t.translated).trim() !== '')
+                ? String(t.translated).trim()
+                : ((t.target !== undefined && t.target !== null && String(t.target).trim() !== '')
+                    ? String(t.target).trim()
+                    : ((t.target_text !== undefined && t.target_text !== null && String(t.target_text).trim() !== '')
+                        ? String(t.target_text).trim()
+                        : ((t.hi !== undefined && t.hi !== null && String(t.hi).trim() !== '')
+                            ? String(t.hi).trim()
+                            : ((t.src !== undefined && t.src !== null && String(t.src).trim() !== '')
+                                ? String(t.src).trim()
+                                : ((t.source_text !== undefined && t.source_text !== null && String(t.source_text).trim() !== '')
+                                    ? String(t.source_text).trim()
+                                    : (t.text !== undefined && t.text !== null ? String(t.text).trim() : ''))))))));
 
       if (!rawText) return;
 
-      const cleanedText = normalizeText(rawText);
+      let cleanedText = normalizeText(rawText);
 
       // Extract original / literal L text if present
-      const rawLText = (t.src !== undefined && t.src !== null && String(t.src).trim() !== '' && String(t.src).trim() !== rawText)
+      const candidateL = (t.src !== undefined && t.src !== null && String(t.src).trim() !== '' && String(t.src).trim() !== rawText)
         ? String(t.src).trim()
-        : ((t.source_text !== undefined && t.source_text !== null && String(t.source_text).trim() !== '' && String(t.source_text).trim() !== rawText)
-            ? String(t.source_text).trim()
-            : ((t.L !== undefined && t.L !== null && String(t.L).trim() !== '')
-                ? String(t.L).trim()
-                : ((t.lText !== undefined && t.lText !== null && String(t.lText).trim() !== '')
-                    ? String(t.lText).trim()
-                    : ((t.original !== undefined && t.original !== null && String(t.original).trim() !== '')
-                        ? String(t.original).trim()
-                        : ''))));
-      const cleanedLText = rawLText ? normalizeText(rawLText) : undefined;
+        : ((t.source !== undefined && t.source !== null && String(t.source).trim() !== '' && String(t.source).trim() !== rawText)
+            ? String(t.source).trim()
+            : ((t.source_text !== undefined && t.source_text !== null && String(t.source_text).trim() !== '' && String(t.source_text).trim() !== rawText)
+                ? String(t.source_text).trim()
+                : ((t.L !== undefined && t.L !== null && String(t.L).trim() !== '')
+                    ? String(t.L).trim()
+                    : ((t.lText !== undefined && t.lText !== null && String(t.lText).trim() !== '')
+                        ? String(t.lText).trim()
+                        : ((t.original !== undefined && t.original !== null && String(t.original).trim() !== '')
+                            ? String(t.original).trim()
+                            : ((t.original_text !== undefined && t.original_text !== null && String(t.original_text).trim() !== '')
+                                ? String(t.original_text).trim()
+                                : ((t.raw !== undefined && t.raw !== null && String(t.raw).trim() !== '')
+                                    ? String(t.raw).trim()
+                                    : ((t.raw_text !== undefined && t.raw_text !== null && String(t.raw_text).trim() !== '')
+                                        ? String(t.raw_text).trim()
+                                        : ((t.ocr !== undefined && t.ocr !== null && String(t.ocr).trim() !== '')
+                                            ? String(t.ocr).trim()
+                                            : ((t.en !== undefined && t.en !== null && String(t.en).trim() !== '' && String(t.en).trim() !== rawText)
+                                                ? String(t.en).trim()
+                                                : ((t.text !== undefined && t.text !== null && String(t.text).trim() !== '' && String(t.text).trim() !== rawText)
+                                                    ? String(t.text).trim()
+                                                    : '')))))))))));
+
+      let cleanedLText = candidateL ? normalizeText(candidateL) : undefined;
+
+      // Also check if cleanedText has inline separation (e.g. "Original // Translated" or "Original | Translated")
+      if (!cleanedLText) {
+        const inlineSplit = cleanedText.match(/^(.+?)\s*(?:\/\/|\||->|=>)\s*(.+)$/);
+        if (inlineSplit && inlineSplit[1].trim() && inlineSplit[2].trim()) {
+          cleanedLText = normalizeText(inlineSplit[1].trim());
+          cleanedText = normalizeText(inlineSplit[2].trim());
+        }
+      }
 
       scriptLines.push({
         index: (lineCounter++).toString(),
@@ -1115,9 +1162,26 @@ export const parsePositionalTextScript = (
 
 
 
+        // Extract potential original/literal text from inline formatting
+        let extractedLText: string | undefined = undefined;
+        let finalDialogueText = dialogueText;
+
+        const inlineSplit = dialogueText.match(/^(.+?)\s*(?:\/\/|\||->|=>)\s*(.+)$/);
+        if (inlineSplit && inlineSplit[1].trim() && inlineSplit[2].trim()) {
+          extractedLText = normalizeText(inlineSplit[1].trim());
+          finalDialogueText = inlineSplit[2].trim();
+        }
+
+        const bracketTl = dialogueText.match(/^(.+?)\s*[\(\[]\s*(?:TL|TR|Trans|Translation|Translate|Hindi|Hinglish|Target)\s*[:.\-]?\s*(.+?)[\)\]]$/i);
+        if (bracketTl && bracketTl[1].trim() && bracketTl[2].trim()) {
+          extractedLText = normalizeText(bracketTl[1].trim());
+          finalDialogueText = bracketTl[2].trim();
+        }
+
         const dialogueItem: PlacedDialogue = {
           id: `p${currentPage}_d${lineCounter}_${Math.random().toString(36).substring(2, 7)}`,
-          text: dialogueText,
+          text: finalDialogueText,
+          lText: extractedLText,
           x: Number(xPercent.toFixed(3)),
           y: Number(yPercent.toFixed(3)),
           fontSize: options?.defaultFontSize ?? 2.2,
@@ -1145,7 +1209,8 @@ export const parsePositionalTextScript = (
 
         scriptLines.push({
           index: lineCounter.toString(),
-          text: normalizeText(dialogueText)
+          text: normalizeText(finalDialogueText),
+          ...(extractedLText ? { lText: extractedLText } : {})
         });
 
         lineCounter++;
@@ -1276,84 +1341,179 @@ export const mapDrawingsToPages = (
 
 /**
  * Scramble dialogue text for privacy/mask mode:
- * Keeps the first word and last word of each line intact.
- * For middle words, shuffles/rearranges their letters ("aage piche ho jaaye").
+ * Shuffles/randomizes the letters of words in the translated dialogue
+ * while preserving spacing, line breaks, and boundary punctuation.
+ * Deterministic (seeded) so that text does not flicker or shift across re-renders.
  */
+const deterministicShuffle = (chars: string[], seed: number): string => {
+  const result = [...chars];
+  let s = seed + 31;
+  for (let i = result.length - 1; i > 0; i--) {
+    s = (s * 9301 + 49297) % 233280;
+    const j = Math.floor((s / 233280) * (i + 1));
+    const temp = result[i];
+    result[i] = result[j];
+    result[j] = temp;
+  }
+  return result.join('');
+};
+
+export const scrambleWord = (word: string, seed: number = 0): string => {
+  if (!word || word.length <= 1) return word;
+
+  // Separate leading punctuation, core word, and trailing punctuation
+  const match = word.match(/^([^\p{L}\p{N}]*)([\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*)([^\p{L}\p{N}]*)$/u);
+  if (!match) {
+    const chars = Array.from(word);
+    if (chars.length <= 1) return word;
+    return deterministicShuffle(chars, seed);
+  }
+
+  const leading = match[1];
+  const core = match[2];
+  const trailing = match[3];
+
+  const chars = Array.from(core);
+  if (chars.length <= 1) {
+    return word;
+  }
+
+  if (chars.length === 2) {
+    return `${leading}${chars[1]}${chars[0]}${trailing}`;
+  }
+
+  const shuffled = deterministicShuffle(chars, seed);
+  // Ensure it doesn't match original if chars are not all identical
+  if (shuffled === core && chars.some(c => c !== chars[0])) {
+    const swapped = [...chars];
+    const temp = swapped[0];
+    swapped[0] = swapped[swapped.length - 1];
+    swapped[swapped.length - 1] = temp;
+    return `${leading}${swapped.join('')}${trailing}`;
+  }
+
+  return `${leading}${shuffled}${trailing}`;
+};
+
 export const scrambleDialogueText = (text: string): string => {
   if (!text) return text;
 
   const lines = text.split(/\r?\n/);
-  return lines.map(line => {
-    const trimmed = line.trim();
-    if (!trimmed) return line;
+  return lines.map((line, lineIdx) => {
+    if (!line.trim()) return line;
 
-    const words = trimmed.split(/\s+/);
-    if (words.length <= 2) {
-      return line;
-    }
-
-    const firstWord = words[0];
-    const lastWord = words[words.length - 1];
-
-    const middleScrambled = words.slice(1, words.length - 1).map((word, wordIdx) => {
-      const chars = Array.from(word);
-      if (chars.length <= 1) return word;
-
-      const shuffled = [...chars];
-      for (let i = shuffled.length - 1; i > 0; i--) {
-        const j = (i * 7 + wordIdx * 13 + 3) % (i + 1);
-        const temp = shuffled[i];
-        shuffled[i] = shuffled[j];
-        shuffled[j] = temp;
-      }
-
-      if (shuffled.join('') === word && chars.length > 1) {
-        const temp = shuffled[0];
-        shuffled[0] = shuffled[1];
-        shuffled[1] = temp;
-      }
-
-      return shuffled.join('');
-    });
-
-    return [firstWord, ...middleScrambled, lastWord].join(' ');
+    // Split preserving whitespace tokens
+    const tokens = line.split(/(\s+)/);
+    let wordCounter = 0;
+    return tokens.map(token => {
+      if (/^\s+$/.test(token)) return token;
+      const seed = (lineIdx * 100) + (wordCounter * 17) + (token.length * 7);
+      wordCounter++;
+      return scrambleWord(token, seed);
+    }).join('');
   }).join('\n');
 };
 
 /**
- * Gets the masked text for a dialogue:
- * If an L line (literal/original dialogue) is available (via lText prop or matching scriptLine),
- * it displays the L line dialogue when Mask Mode is ON.
- * Otherwise falls back to word scrambling.
+ * Gets the masked text for placed dialogues on the canvas:
+ * Always displays the translated dialogue with letters randomized/scrambled.
  */
 export const getMaskedText = (
   text: string, 
-  lText?: string, 
-  scriptLines?: ScriptLine[]
+  _lText?: string, 
+  _scriptLines?: ScriptLine[]
 ): string => {
   if (!text) return text;
+  return scrambleDialogueText(text);
+};
 
-  // 1. Explicit lText provided directly
-  if (lText && lText.trim()) {
-    return lText;
+/**
+ * Gets the without-translate (literal/original) dialogue for script list / current pill:
+ * 1. If lText is available, returns lText.
+ * 2. If a fallbackList (e.g. from an OCR or original script) is provided, uses that line.
+ * 3. If line.text has inline original/translation formatting (//, |, ->, [TL:]), extracts original part.
+ * 4. Otherwise falls back to line.text.
+ */
+export const getWithoutTranslateText = (
+  line?: { text?: string; lText?: string } | null,
+  fallbackList?: Array<{ text?: string; lText?: string } | string> | null,
+  index?: number
+): string => {
+  if (!line) return '';
+
+  // 1. Prioritize explicit lText
+  if (line.lText && line.lText.trim()) {
+    return line.lText.trim();
   }
 
-  // 2. Lookup matching script line if scriptLines array is supplied
-  if (scriptLines && scriptLines.length > 0) {
-    const trimmed = text.trim();
-    const norm = normalizeText(trimmed).toLowerCase();
-
-    const matched = scriptLines.find(line => {
-      if (!line || !line.lText || !line.lText.trim()) return false;
-      const lineTrimmed = line.text.trim();
-      return lineTrimmed === trimmed || normalizeText(lineTrimmed).toLowerCase() === norm;
-    });
-
-    if (matched && matched.lText) {
-      return matched.lText;
+  // 2. Check fallback list (e.g., from an alternate original/OCR/raw script for the chapter)
+  if (fallbackList && index !== undefined && index >= 0 && index < fallbackList.length) {
+    const fallbackItem = fallbackList[index];
+    if (typeof fallbackItem === 'string' && fallbackItem.trim()) {
+      return fallbackItem.trim();
+    } else if (fallbackItem && typeof fallbackItem === 'object') {
+      if (fallbackItem.lText && fallbackItem.lText.trim()) {
+        return fallbackItem.lText.trim();
+      }
+      if (fallbackItem.text && fallbackItem.text.trim()) {
+        return fallbackItem.text.trim();
+      }
     }
   }
 
-  // 3. Fallback: scramble words
-  return scrambleDialogueText(text);
+  const rawText = line.text || '';
+  if (!rawText.trim()) return '';
+
+  // 3. Extract original / untranslated text from inline formats
+  // Pattern: "Original (TL: Translated)" or "Original [TL: Translated]"
+  const bracketTlMatch = rawText.match(/^(.+?)\s*[\(\[]\s*(?:TL|TR|Trans|Translation|Translate|Hindi|Hinglish|Target)\s*[:.\-]?\s*(.+?)[\)\]]$/i);
+  if (bracketTlMatch && bracketTlMatch[1].trim()) {
+    return bracketTlMatch[1].trim();
+  }
+
+  // Pattern: "L: ... | TL: ..." or "Original: ... | Translation: ..."
+  const lTlMatch = rawText.match(/(?:^|\s)(?:L|Original|Orig|Raw|Src|Source|Eng)\s*[:.\-]\s*(.+?)\s*(?:\||\/\/|\/|->|=>|\bTL:|\bTR:|\bTrans:|\bTranslation:)\s*(?:TL|TR|Trans|Translation|Translate|Hindi|Target)?\s*[:.\-]?\s*(.+)$/i);
+  if (lTlMatch && lTlMatch[1].trim()) {
+    return lTlMatch[1].trim();
+  }
+
+  // Pattern: "Original text // Translated text"
+  if (rawText.includes(' // ')) {
+    const parts = rawText.split(' // ');
+    if (parts[0] && parts[0].trim()) return parts[0].trim();
+  }
+
+  // Pattern: "Original text || Translated text"
+  if (rawText.includes(' || ')) {
+    const parts = rawText.split(' || ');
+    if (parts[0] && parts[0].trim()) return parts[0].trim();
+  }
+
+  // Pattern: "Original text | Translated text" (with at least 2 chars on each side)
+  if (rawText.includes(' | ')) {
+    const parts = rawText.split(' | ');
+    if (parts.length === 2 && parts[0].trim().length > 1 && parts[1].trim().length > 1) {
+      return parts[0].trim();
+    }
+  }
+
+  // Pattern: "Original text -> Translated text"
+  if (rawText.includes(' -> ')) {
+    const parts = rawText.split(' -> ');
+    if (parts[0] && parts[0].trim()) return parts[0].trim();
+  }
+
+  // Pattern: "Original text => Translated text"
+  if (rawText.includes(' => ')) {
+    const parts = rawText.split(' => ');
+    if (parts[0] && parts[0].trim()) return parts[0].trim();
+  }
+
+  // Pattern: "Original text \t Translated text"
+  if (rawText.includes('\t')) {
+    const parts = rawText.split('\t').map(s => s.trim()).filter(Boolean);
+    if (parts.length >= 2) return parts[0];
+  }
+
+  return rawText;
 };

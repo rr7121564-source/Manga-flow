@@ -3,7 +3,7 @@ import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
-import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText } from '../utils';
+import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText } from '../utils';
 import { DraggableText } from './DraggableText';
 import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
@@ -334,7 +334,9 @@ const PageItem = React.memo(({
         prev.mode === next.mode &&
         prev.scale === next.scale &&
         prev.filterString === next.filterString &&
-        prev.removePageGap === next.removePageGap
+        prev.removePageGap === next.removePageGap &&
+        prev.isScrambleModeOn === next.isScrambleModeOn &&
+        prev.scriptLines === next.scriptLines
     );
 });
 
@@ -902,7 +904,45 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
   });
 
+  // Available Scripts Batch Dialogues Delete Modal State
+  const [batchDeleteScriptName, setBatchDeleteScriptName] = useState<string | null>(null);
+  const [selectedBatchIndices, setSelectedBatchIndices] = useState<Set<number>>(new Set());
+  const [batchDialoguesSearch, setBatchDialoguesSearch] = useState<string>('');
+  const scriptItemLongPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const scriptItemLongPressHandledRef = useRef<boolean>(false);
+
+  const openBatchDeleteModal = (scriptName: string) => {
+    setBatchDeleteScriptName(scriptName);
+    setSelectedBatchIndices(new Set());
+    setBatchDialoguesSearch('');
+    setShowScriptSelector(false);
+  };
+
+  const handleToggleSelectDialogue = (index: number) => {
+    setSelectedBatchIndices(prev => {
+      const next = new Set(prev);
+      if (next.has(index)) {
+        next.delete(index);
+      } else {
+        next.add(index);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllBatch = (allIndices: number[]) => {
+    if (selectedBatchIndices.size === allIndices.length) {
+      setSelectedBatchIndices(new Set());
+    } else {
+      setSelectedBatchIndices(new Set(allIndices));
+    }
+  };
+
   const [scriptDeleteConfirmIndex, setScriptDeleteConfirmIndex] = useState<number | null>(null);
+  const [deleteDialogIsEditing, setDeleteDialogIsEditing] = useState<boolean>(false);
+  const [deleteDialogEditText, setDeleteDialogEditText] = useState<string>('');
+  const [batchEditingIndex, setBatchEditingIndex] = useState<number | null>(null);
+  const [batchEditingText, setBatchEditingText] = useState<string>('');
   const scriptLongPressTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const handleDeleteScriptLine = (indexToDelete: number) => {
@@ -912,6 +952,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setCurrentScriptIndex(Math.max(0, newScript.length - 1));
     }
     setScriptDeleteConfirmIndex(null);
+    setDeleteDialogIsEditing(false);
     setShowImportToast("Dialogue line deleted");
     setTimeout(() => setShowImportToast(null), 2000);
   };
@@ -1167,6 +1208,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [isEditingText, setIsEditingText] = useState(false);
   const [editingTextValue, setEditingTextValue] = useState('');
   const [editingScriptIndex, setEditingScriptIndex] = useState<number | null>(null);
+  const [editingScriptTargetName, setEditingScriptTargetName] = useState<string | null>(null);
   const [editWordMode, setEditWordMode] = useState(false);
   const [editDeleteMode, setEditDeleteMode] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
@@ -1952,6 +1994,54 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setCurrentRawScriptText(rawText);
       // Persist the selected script to the chapter data
       onUpdateChapter(chapter.id, { script: content, scriptFileName: name, rawText });
+  };
+
+  const handleExecuteBatchDelete = () => {
+      if (!batchDeleteScriptName || selectedBatchIndices.size === 0) return;
+      
+      const targetScript = chapter.availableScripts?.find(s => s.name === batchDeleteScriptName);
+      const existingLines: ScriptLine[] = (batchDeleteScriptName === currentScriptChapterId && scriptLines.length > 0)
+        ? scriptLines
+        : (targetScript?.content || []);
+      
+      const countToDelete = selectedBatchIndices.size;
+      const remainingLines = existingLines.filter((_, idx) => !selectedBatchIndices.has(idx));
+      
+      // 1. Update availableScripts in chapter
+      const updatedAvailableScripts = (chapter.availableScripts || []).map(s => {
+        if (s.name === batchDeleteScriptName) {
+          return {
+            ...s,
+            content: remainingLines
+          };
+        }
+        return s;
+      });
+      
+      // 2. If it's the currently active script in the reader, update live reader state
+      if (batchDeleteScriptName === currentScriptChapterId) {
+        updateScriptWithHistory(remainingLines);
+        if (currentScriptIndex >= remainingLines.length) {
+          setCurrentScriptIndex(Math.max(0, remainingLines.length - 1));
+        }
+      }
+      
+      // 3. Update chapter
+      const chapterUpdates: Partial<MangaChapter> = {
+        availableScripts: updatedAvailableScripts,
+      };
+      if (batchDeleteScriptName === currentScriptChapterId) {
+        chapterUpdates.script = remainingLines;
+      }
+      onUpdateChapter(chapter.id, chapterUpdates);
+      
+      // 4. Show toast notification
+      setShowImportToast(`Deleted ${countToDelete} dialogue${countToDelete > 1 ? 's' : ''}`);
+      setTimeout(() => setShowImportToast(null), 2500);
+      
+      // 5. Automatic close window
+      setBatchDeleteScriptName(null);
+      setSelectedBatchIndices(new Set());
   };
   const handleMergeUp = (e: React.MouseEvent, index: number) => { e.stopPropagation(); if (index <= 0) return; const newScript = [...scriptLines]; newScript[index - 1] = { ...newScript[index - 1], text: `${newScript[index - 1].text} ${newScript[index].text}` }; newScript.splice(index, 1); updateScriptWithHistory(newScript); if (currentScriptIndex >= index) setCurrentScriptIndex(Math.max(0, currentScriptIndex - 1)); };
   const handleMergeDown = (e: React.MouseEvent, index: number) => { e.stopPropagation(); if (index >= scriptLines.length - 1) return; const newScript = [...scriptLines]; newScript[index] = { ...newScript[index], text: `${newScript[index].text} ${newScript[index + 1].text}` }; newScript.splice(index + 1, 1); updateScriptWithHistory(newScript); };
@@ -2771,17 +2861,38 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   const saveEditedText = () => { 
       if (editingScriptIndex !== null) { 
-          const oldDialogueText = scriptLines[editingScriptIndex]?.text;
-          const newScript = [...scriptLines]; 
-          newScript[editingScriptIndex] = { ...newScript[editingScriptIndex], text: editingTextValue }; 
-          updateScriptWithHistory(newScript); 
+          const targetScriptName = editingScriptTargetName || currentScriptChapterId;
 
-          if (oldDialogueText && oldDialogueText !== editingTextValue) {
-              updatePlacedTextsWithDialogueChange(oldDialogueText, editingTextValue);
+          if (targetScriptName && chapter.availableScripts) {
+              const updatedAvailable = (chapter.availableScripts || []).map(s => {
+                  if (s.name === targetScriptName) {
+                      const newContent = [...(s.content || [])];
+                      if (newContent[editingScriptIndex]) {
+                          newContent[editingScriptIndex] = { ...newContent[editingScriptIndex], text: editingTextValue };
+                      }
+                      return { ...s, content: newContent };
+                  }
+                  return s;
+              });
+              onUpdateChapter(chapter.id, { availableScripts: updatedAvailable });
+          }
+
+          if (targetScriptName === currentScriptChapterId || !editingScriptTargetName) {
+              const oldDialogueText = scriptLines[editingScriptIndex]?.text;
+              const newScript = [...scriptLines]; 
+              newScript[editingScriptIndex] = { ...newScript[editingScriptIndex], text: editingTextValue }; 
+              updateScriptWithHistory(newScript); 
+
+              if (oldDialogueText && oldDialogueText !== editingTextValue) {
+                  updatePlacedTextsWithDialogueChange(oldDialogueText, editingTextValue);
+              }
           }
 
           setEditingScriptIndex(null); 
+          setEditingScriptTargetName(null);
           setIsEditingText(false); 
+          setShowImportToast("Dialogue updated successfully");
+          setTimeout(() => setShowImportToast(null), 2000);
           return; 
       } 
       
@@ -2866,6 +2977,56 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           setPendingTextPosition(null); 
       } 
       setIsEditingText(false); 
+  };
+
+  const handleSaveEditFromDeleteDialog = () => {
+      if (scriptDeleteConfirmIndex === null) return;
+      const oldDialogueText = scriptLines[scriptDeleteConfirmIndex]?.text;
+      const newScript = [...scriptLines];
+      newScript[scriptDeleteConfirmIndex] = {
+          ...newScript[scriptDeleteConfirmIndex],
+          text: deleteDialogEditText
+      };
+      updateScriptWithHistory(newScript);
+      if (oldDialogueText && oldDialogueText !== deleteDialogEditText) {
+          updatePlacedTextsWithDialogueChange(oldDialogueText, deleteDialogEditText);
+      }
+      setScriptDeleteConfirmIndex(null);
+      setDeleteDialogIsEditing(false);
+      setShowImportToast("Dialogue updated successfully");
+      setTimeout(() => setShowImportToast(null), 2000);
+  };
+
+  const handleSaveBatchInlineEdit = (idxToSave: number) => {
+      if (!batchDeleteScriptName) return;
+
+      const updatedAvailable = (chapter.availableScripts || []).map(s => {
+          if (s.name === batchDeleteScriptName) {
+              const newContent = [...(s.content || [])];
+              if (newContent[idxToSave]) {
+                  newContent[idxToSave] = { ...newContent[idxToSave], text: batchEditingText };
+              }
+              return { ...s, content: newContent };
+          }
+          return s;
+      });
+
+      if (batchDeleteScriptName === currentScriptChapterId) {
+          const oldDialogueText = scriptLines[idxToSave]?.text;
+          const newScript = [...scriptLines];
+          if (newScript[idxToSave]) {
+              newScript[idxToSave] = { ...newScript[idxToSave], text: batchEditingText };
+              updateScriptWithHistory(newScript);
+              if (oldDialogueText && oldDialogueText !== batchEditingText) {
+                  updatePlacedTextsWithDialogueChange(oldDialogueText, batchEditingText);
+              }
+          }
+      }
+
+      onUpdateChapter(chapter.id, { availableScripts: updatedAvailable });
+      setBatchEditingIndex(null);
+      setShowImportToast("Dialogue updated successfully");
+      setTimeout(() => setShowImportToast(null), 2000);
   };
   useEffect(() => {
       if (/[\u0900-\u097F]/.test(editingTextValue)) {
@@ -3961,6 +4122,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <PenTool className="w-5 h-5" />
                       </button>
                       <button 
+                          onClick={(e) => {
+                              e.preventDefault();
+                              toggleScrambleMode();
+                          }} 
+                          className={`p-2 rounded-full transition-all active:scale-95 flex items-center justify-center ${isScrambleModeOn ? 'bg-purple-600 text-white shadow-md shadow-purple-600/40 ring-1 ring-purple-400' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                          title={isScrambleModeOn ? "Mask Mode ON (Click to turn OFF)" : "Mask Mode OFF (Click to turn ON)"}
+                      >
+                          <span className="text-base leading-none select-none">🎭</span>
+                      </button>
+                      <button 
                           onClick={() => setRemovePageGap(!removePageGap)} 
                           className={`p-2 rounded-full transition-all active:scale-95 ${removePageGap ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
                           title="Toggle Page Gap"
@@ -4388,9 +4559,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           key={shape.id}
                                           onClick={() => {
                                               // Paste logic
-                                              let textToPaste = "TEXT"; let autoAdvance = false;
+                                              let textToPaste = "TEXT"; let autoAdvance = false; let lTextToPaste: string | undefined = undefined;
                                               if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { 
                                                   textToPaste = scriptLines[scriptIndexRef.current].text; 
+                                                  lTextToPaste = scriptLines[scriptIndexRef.current].lText;
                                                   autoAdvance = true; 
                                               }
                                               
@@ -4428,6 +4600,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               const newText: PlacedDialogue = {
                                                   id: newId,
                                                   text: formatTextCase(textToPaste, defaultTextCase),
+                                                  lText: lTextToPaste,
                                                   x: shape.x,
                                                   y: shape.y,
                                                   fontSize: calculatedFontSize,
@@ -4547,7 +4720,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               </span>
                               {isScriptMinimized && (
                                   <span className="text-white font-bold text-sm truncate opacity-90 italic">
-                                      "{scriptLines[currentScriptIndex]?.text || "END"}"
+                                      "{isScrambleModeOn ? (getWithoutTranslateText(scriptLines[currentScriptIndex]) || "END") : (scriptLines[currentScriptIndex]?.text || "END")}"
                                   </span>
                               )}
                           </div>
@@ -4591,7 +4764,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               {idx + 1}
                                           </div>
                                           <div className="flex-1 font-medium leading-relaxed">
-                                              {isScrambleModeOn ? getMaskedText(line.text, line.lText, scriptLines) : line.text}
+                                              {isScrambleModeOn ? getWithoutTranslateText(line) : line.text}
                                           </div>
                                       </div>
                                   );
@@ -5266,7 +5439,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   onClick={() => setScriptMinimized(false)}
                               >
                                   {isScrambleModeOn 
-                                      ? getMaskedText(scriptLines[currentScriptIndex]?.text || "END OF SCRIPT", scriptLines[currentScriptIndex]?.lText, scriptLines) 
+                                      ? (getWithoutTranslateText(scriptLines[currentScriptIndex]) || "END OF SCRIPT") 
                                       : (scriptLines[currentScriptIndex]?.text || "END OF SCRIPT")}
                               </div>
                           </>
@@ -5312,23 +5485,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           </button>
 
                           <div className="flex items-center gap-2 shrink-0">
-                              {/* Scramble Toggle Switch (Left of Find & Replace) */}
-                              <button 
-                                  type="button"
-                                  onClick={toggleScrambleMode}
-                                  className={`px-3 py-1.5 rounded-full font-bold text-xs flex items-center gap-1.5 transition-all select-none active:scale-95 border ${
-                                    isScrambleModeOn 
-                                      ? 'bg-purple-600 border-purple-400 text-white shadow-lg shadow-purple-600/40' 
-                                      : 'bg-slate-800/90 hover:bg-slate-800 border-slate-700/80 text-slate-300'
-                                  }`}
-                                  title={isScrambleModeOn ? "Mask Mode ON: Middle words scrambled" : "Mask Mode OFF: Showing original words"}
-                              >
-                                  <span>Mask</span>
-                                  <div className={`w-7 h-4 rounded-full p-0.5 transition-colors ${isScrambleModeOn ? 'bg-white/30' : 'bg-slate-700'}`}>
-                                      <div className={`w-3 h-3 rounded-full bg-white transition-transform ${isScrambleModeOn ? 'translate-x-3' : 'translate-x-0'}`} />
-                                  </div>
-                              </button>
-
                               <button 
                                   onClick={() => setShowFindReplaceModal(true)}
                                   className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-full shadow-lg shadow-indigo-600/30 flex items-center gap-1.5 transition-all active:scale-95 shrink-0"
@@ -5342,18 +5498,61 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           {showScriptSelector && (
                               <div className="absolute top-full left-0 right-0 bg-slate-950 border-b border-slate-800 shadow-2xl max-h-[25vh] overflow-y-auto z-[2100] flex flex-col p-2 gap-1 divide-y divide-slate-800/40 animate-in fade-in duration-150">
                                   {chapter.availableScripts && chapter.availableScripts.length > 0 ? (
-                                      <div className="py-1 px-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">Available Scripts ({chapter.availableScripts.length})</div>
+                                      <div className="py-1 px-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between">
+                                          <span>Available Scripts ({chapter.availableScripts.length})</span>
+                                          <span className="text-[9px] text-slate-400 font-normal">Long press to manage</span>
+                                      </div>
                                   ) : null}
                                   {chapter.availableScripts && chapter.availableScripts.map((s, idx) => {
                                       const isCurrent = s.name === currentScriptChapterId;
                                       return (
                                           <button 
                                               key={idx}
-                                              onClick={() => handleSelectScript(s.content, s.name)}
-                                              className={`w-full text-left px-4 py-2.5 rounded-xl text-xs flex justify-between items-center transition-all ${isCurrent ? 'bg-indigo-600/20 text-indigo-400 font-semibold' : 'text-slate-300 hover:bg-slate-900'}`}
+                                              onPointerDown={() => {
+                                                  scriptItemLongPressHandledRef.current = false;
+                                                  scriptItemLongPressTimerRef.current = setTimeout(() => {
+                                                      scriptItemLongPressHandledRef.current = true;
+                                                      openBatchDeleteModal(s.name);
+                                                  }, 450);
+                                              }}
+                                              onPointerUp={() => {
+                                                  if (scriptItemLongPressTimerRef.current) {
+                                                      clearTimeout(scriptItemLongPressTimerRef.current);
+                                                      scriptItemLongPressTimerRef.current = null;
+                                                  }
+                                              }}
+                                              onPointerLeave={() => {
+                                                  if (scriptItemLongPressTimerRef.current) {
+                                                      clearTimeout(scriptItemLongPressTimerRef.current);
+                                                      scriptItemLongPressTimerRef.current = null;
+                                                  }
+                                              }}
+                                              onContextMenu={(e) => {
+                                                  e.preventDefault();
+                                                  e.stopPropagation();
+                                                  openBatchDeleteModal(s.name);
+                                              }}
+                                              onClick={() => {
+                                                  if (scriptItemLongPressHandledRef.current) return;
+                                                  handleSelectScript(s.content, s.name);
+                                              }}
+                                              className={`w-full text-left px-4 py-2.5 rounded-xl text-xs flex justify-between items-center transition-all select-none ${isCurrent ? 'bg-indigo-600/20 text-indigo-400 font-semibold' : 'text-slate-300 hover:bg-slate-900'}`}
+                                              title="Tap to select • Long press to manage dialogues"
                                           >
-                                              <span className="truncate max-w-[80%]">📄 {s.name.endsWith('.txt') ? s.name.substring(0, s.name.lastIndexOf('.')) : s.name}</span>
-                                              <span className="text-[10px] opacity-60 font-mono">{s.content.length} lines</span>
+                                              <span className="truncate max-w-[70%]">📄 {s.name.endsWith('.txt') ? s.name.substring(0, s.name.lastIndexOf('.')) : s.name}</span>
+                                              <div className="flex items-center gap-2">
+                                                  <span className="text-[10px] opacity-60 font-mono">{s.content.length} lines</span>
+                                                  <span 
+                                                      onClick={(e) => {
+                                                          e.stopPropagation();
+                                                          openBatchDeleteModal(s.name);
+                                                      }}
+                                                      className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 transition-colors text-xs"
+                                                      title="Manage dialogues"
+                                                  >
+                                                      ⚙️
+                                                  </span>
+                                              </div>
                                           </button>
                                       );
                                   })}
@@ -5408,7 +5607,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                       {idx + 1}
                                   </div>
                                   <div className="flex-1 leading-relaxed">
-                                      {isScrambleModeOn ? getMaskedText(line.text, line.lText, scriptLines) : line.text}
+                                      {isScrambleModeOn ? getWithoutTranslateText(line) : line.text}
                                   </div>
                                   <button
                                     type="button"
@@ -5617,26 +5816,267 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         </div>
       )}
 
+      {/* Script Dialogues Multi-Select & Batch Delete Window */}
+      {batchDeleteScriptName && (() => {
+          const targetScript = chapter.availableScripts?.find(s => s.name === batchDeleteScriptName);
+          const allLines: ScriptLine[] = (batchDeleteScriptName === currentScriptChapterId && scriptLines.length > 0)
+              ? scriptLines
+              : (targetScript?.content || []);
+          
+          const filteredIndices = allLines.map((line, idx) => ({ line, idx })).filter(({ line }) => {
+              if (!batchDialoguesSearch.trim()) return true;
+              const q = batchDialoguesSearch.toLowerCase();
+              return line.text.toLowerCase().includes(q) || (line.lText && line.lText.toLowerCase().includes(q));
+          });
+
+          const isAllSelected = allLines.length > 0 && selectedBatchIndices.size === allLines.length;
+
+          return (
+            <div 
+              className="fixed inset-0 z-[9600] flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
+              onClick={() => setBatchDeleteScriptName(null)}
+            >
+              <div 
+                className="w-full max-w-lg bg-[#0F172A] border border-slate-700/80 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] animate-in zoom-in-95 duration-200"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {/* Header */}
+                <div className="p-4 sm:p-5 border-b border-slate-800 bg-[#111827] flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xl">📄</span>
+                      <h3 className="text-white text-base font-bold truncate">
+                        {batchDeleteScriptName.endsWith('.txt') ? batchDeleteScriptName.substring(0, batchDeleteScriptName.lastIndexOf('.')) : batchDeleteScriptName}
+                      </h3>
+                      {batchDeleteScriptName === currentScriptChapterId && (
+                        <span className="text-[10px] bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 px-2 py-0.5 rounded-full font-semibold shrink-0">
+                          Active
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1">
+                      {allLines.length} Total Dialogues • <span className="text-indigo-400 font-semibold">{selectedBatchIndices.size} selected</span>
+                    </p>
+                  </div>
+                  <button 
+                    onClick={() => setBatchDeleteScriptName(null)}
+                    className="w-9 h-9 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-base"
+                    title="Close"
+                  >
+                    ✖️
+                  </button>
+                </div>
+
+                {/* Search & Bulk Select Controls Bar */}
+                <div className="p-3 border-b border-slate-800/80 bg-slate-900/60 flex items-center gap-2">
+                  <div className="relative flex-1 flex items-center">
+                    <span className="absolute left-3 text-sm text-slate-500">🔍</span>
+                    <input 
+                      type="text"
+                      value={batchDialoguesSearch}
+                      onChange={(e) => setBatchDialoguesSearch(e.target.value)}
+                      placeholder="Search dialogues in this script..."
+                      className="w-full bg-slate-800/90 border border-slate-700 text-white text-xs rounded-xl pl-8 pr-3 py-2 focus:outline-none focus:border-indigo-500 placeholder-slate-500"
+                    />
+                    {batchDialoguesSearch && (
+                      <button 
+                        onClick={() => setBatchDialoguesSearch('')}
+                        className="absolute right-2.5 text-xs text-slate-400 hover:text-white"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                  <button 
+                    onClick={() => handleSelectAllBatch(allLines.map((_, i) => i))}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold transition-all shrink-0 border ${
+                      isAllSelected 
+                        ? 'bg-indigo-600 border-indigo-400 text-white' 
+                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {isAllSelected ? 'Deselect All' : 'Select All'}
+                  </button>
+                </div>
+
+                {/* Dialogues List */}
+                <div className="overflow-y-auto flex-1 p-3 sm:p-4 divide-y divide-slate-800/50 no-scrollbar">
+                  {filteredIndices.length > 0 ? (
+                    filteredIndices.map(({ line, idx }) => {
+                      const isSelected = selectedBatchIndices.has(idx);
+                      const isPlaced = Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text));
+                      return (
+                        <div 
+                          key={idx}
+                          id={`batch-dialogue-item-${idx}`}
+                          onClick={() => handleToggleSelectDialogue(idx)}
+                          className={`py-3 px-3 rounded-2xl flex items-start gap-3.5 cursor-pointer transition-all border my-1 select-none scroll-mt-3 ${
+                            isSelected 
+                              ? 'bg-indigo-600/15 border-indigo-500/50 shadow-sm' 
+                              : 'bg-slate-850/40 border-transparent hover:bg-slate-800/60'
+                          }`}
+                        >
+                          {/* Checkbox */}
+                          <div className="pt-0.5 shrink-0">
+                            <div className={`w-5 h-5 rounded-lg flex items-center justify-center border transition-all ${
+                              isSelected 
+                                ? 'bg-indigo-600 border-indigo-400 text-white font-bold text-xs shadow-md' 
+                                : 'border-slate-600 bg-slate-800 hover:border-slate-500'
+                            }`}>
+                              {isSelected && <span>✓</span>}
+                            </div>
+                          </div>
+
+                          {/* Index Badge */}
+                          <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-mono shrink-0 font-bold ${
+                            isSelected 
+                              ? 'bg-indigo-600 text-white' 
+                              : 'bg-slate-800 text-slate-400'
+                          }`}>
+                            {idx + 1}
+                          </div>
+
+                          {/* Dialogue Content */}
+                          <div className="flex-1 min-w-0">
+                            <div className={`text-xs leading-relaxed break-words font-medium ${isSelected ? 'text-white' : 'text-slate-200'}`}>
+                              {line.text}
+                            </div>
+                            {line.lText && (
+                              <div className="text-[11px] text-slate-400 mt-1 italic break-words">
+                                Original: {line.lText}
+                              </div>
+                            )}
+                            {isPlaced && (
+                              <span className="inline-block mt-1 text-[9px] bg-emerald-950 text-emerald-300 border border-emerald-800/50 px-1.5 py-0.5 rounded font-mono">
+                                Placed on canvas
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Quick Edit in Text Tool */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingScriptIndex(idx);
+                              setEditingScriptTargetName(batchDeleteScriptName);
+                              setEditingTextValue(normalizeText(line.text));
+                              setIsEditingText(true);
+                            }}
+                            className="p-2 rounded-xl text-slate-400 hover:text-indigo-400 hover:bg-indigo-500/10 active:scale-95 transition-all shrink-0 self-center"
+                            title="Edit Dialogue in Text Tools"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="py-12 flex flex-col items-center justify-center text-slate-500 text-xs gap-2">
+                      <span className="text-3xl">📭</span>
+                      <span>{batchDialoguesSearch ? 'No matching dialogues found' : 'No dialogues available in this script'}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Footer Action Bar */}
+                <div className="p-4 border-t border-slate-800 bg-[#111827] flex items-center justify-between gap-3">
+                  <div className="text-xs text-slate-400">
+                    <span className="text-white font-bold">{selectedBatchIndices.size}</span> selected of {allLines.length}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button 
+                      onClick={() => setBatchDeleteScriptName(null)}
+                      className="px-4 py-2 rounded-xl text-xs font-bold text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 transition-all active:scale-95"
+                    >
+                      Cancel
+                    </button>
+                    <button 
+                      disabled={selectedBatchIndices.size === 0}
+                      onClick={handleExecuteBatchDelete}
+                      className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all shadow-lg active:scale-95 ${
+                        selectedBatchIndices.size > 0 
+                          ? 'bg-red-600 hover:bg-red-500 text-white shadow-red-600/30' 
+                          : 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700/50'
+                      }`}
+                    >
+                      <span>🗑️</span>
+                      <span>Delete ({selectedBatchIndices.size})</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+      })()}
+
       {scriptDeleteConfirmIndex !== null && (
-        <div className="fixed inset-0 z-[8000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 w-full max-w-sm shadow-2xl flex flex-col items-center text-center animate-in zoom-in-95">
+        <div className="fixed inset-0 z-[8000] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto animate-in fade-in transition-all duration-200">
+          <div className="bg-[#111827] border border-slate-700/80 rounded-3xl p-5 sm:p-6 w-full max-w-sm sm:max-w-md shadow-2xl flex flex-col items-center animate-in zoom-in-95 duration-200">
             <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/20 text-red-400 flex items-center justify-center mb-4">
               <Trash2 className="w-6 h-6" />
             </div>
-            <h3 className="text-white font-bold text-base mb-1">Delete Dialogue #{scriptDeleteConfirmIndex + 1}?</h3>
-            <p className="text-slate-400 text-xs mb-6 px-2 line-clamp-2 italic">
-              "{scriptLines[scriptDeleteConfirmIndex]?.text}"
-            </p>
-            <div className="flex items-center gap-3 w-full">
+            <h3 className="text-white font-bold text-base mb-1 text-center">
+              Delete Dialogue #{scriptDeleteConfirmIndex + 1}?
+            </h3>
+            <div className="w-full bg-[#0F172A] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left relative">
+              <p className="text-slate-300 text-xs leading-relaxed italic break-words line-clamp-4 pr-7">
+                "{scriptLines[scriptDeleteConfirmIndex]?.text}"
+              </p>
+              {scriptLines[scriptDeleteConfirmIndex]?.lText && (
+                <p className="text-[11px] text-slate-500 mt-2 border-t border-slate-800/80 pt-1.5 break-words">
+                  Original: {scriptLines[scriptDeleteConfirmIndex]?.lText}
+                </p>
+              )}
               <button
-                onClick={() => setScriptDeleteConfirmIndex(null)}
-                className="flex-1 py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-xs transition-all active:scale-95"
+                type="button"
+                onClick={() => {
+                  const idx = scriptDeleteConfirmIndex;
+                  setScriptDeleteConfirmIndex(null);
+                  setDeleteDialogIsEditing(false);
+                  setEditingScriptIndex(idx);
+                  setEditingScriptTargetName(currentScriptChapterId);
+                  setEditingTextValue(normalizeText(scriptLines[idx]?.text || ''));
+                  setIsEditingText(true);
+                }}
+                className="absolute top-2.5 right-2.5 p-1.5 rounded-lg text-slate-400 hover:text-indigo-400 hover:bg-slate-800 transition-all"
+                title="Edit Dialogue in Text Tools"
+              >
+                <Edit2 className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2.5 w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  setScriptDeleteConfirmIndex(null);
+                  setDeleteDialogIsEditing(false);
+                }}
+                className="flex-1 min-h-[44px] py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-xs transition-all active:scale-95 flex items-center justify-center"
               >
                 Cancel
               </button>
               <button
+                type="button"
+                onClick={() => {
+                  const idx = scriptDeleteConfirmIndex;
+                  setScriptDeleteConfirmIndex(null);
+                  setDeleteDialogIsEditing(false);
+                  setEditingScriptIndex(idx);
+                  setEditingScriptTargetName(currentScriptChapterId);
+                  setEditingTextValue(normalizeText(scriptLines[idx]?.text || ''));
+                  setIsEditingText(true);
+                }}
+                className="flex-1 min-h-[44px] py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-lg shadow-indigo-600/30 transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                title="Edit Dialogue in Text Tools"
+              >
+                <Edit2 className="w-3.5 h-3.5" />
+                <span>Edit</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handleDeleteScriptLine(scriptDeleteConfirmIndex)}
-                className="flex-1 py-2.5 rounded-2xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs shadow-lg shadow-red-600/30 transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[44px] py-2.5 rounded-2xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs shadow-lg shadow-red-600/30 transition-all active:scale-95 flex items-center justify-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Delete</span>
@@ -5647,8 +6087,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
 
       {isEditingText && (
-        <div className="fixed inset-0 z-[7000] bg-black/75 flex items-center justify-center p-4 backdrop-blur-md animate-in fade-in">
-          <div className="bg-slate-900 rounded-[28px] w-full max-w-md p-6 shadow-2xl border border-slate-800 flex flex-col animate-in zoom-in-95 duration-200">
+        <div className="fixed inset-0 z-[9999] bg-black/75 flex items-center justify-center p-3 sm:p-4 backdrop-blur-md animate-in fade-in overflow-y-auto">
+          <div className="bg-slate-900 rounded-[28px] w-full max-w-md p-5 sm:p-6 shadow-2xl border border-slate-800 flex flex-col animate-in zoom-in-95 duration-200 my-auto">
             <div className="flex items-center justify-between gap-4 mb-4 bg-slate-950/40 p-3 rounded-2xl border border-slate-800/60">
                 <span className="text-slate-300 font-extrabold text-xs ml-0.5 select-none uppercase tracking-wider shrink-0">Text Tools</span>
                 <div className="flex items-center gap-2 flex-nowrap justify-end shrink-0">
@@ -5727,7 +6167,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               />
             </div>
             <div className="flex gap-3 justify-end">
-                <button onClick={() => { setIsEditingText(false); setPendingTextPosition(null); setEditingScriptIndex(null); }} className="px-5 py-2.5 text-sm font-semibold text-slate-400 hover:text-white hover:bg-slate-800/50 rounded-xl transition-all active:scale-95">Cancel</button>
+                <button onClick={() => { setIsEditingText(false); setPendingTextPosition(null); setEditingScriptIndex(null); setEditingScriptTargetName(null); }} className="px-5 py-2.5 text-sm font-semibold text-slate-400 hover:text-white hover:bg-slate-800/50 rounded-xl transition-all active:scale-95">Cancel</button>
                 <button onClick={saveEditedText} className="px-7 py-2.5 bg-indigo-600 text-white text-sm font-bold rounded-xl hover:bg-indigo-500 transition-all shadow-lg shadow-indigo-600/20 active:scale-95">Save</button>
             </div>
           </div>
