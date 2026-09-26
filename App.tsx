@@ -47,17 +47,15 @@ const App: React.FC = () => {
     }
   }, [chapters, isLoaded, viewState, selectedChapter, readingMode]);
 
-  const updateChapter = (id: string, data: Partial<MangaChapter>) => {
+  const updateChapter = React.useCallback((id: string, data: Partial<MangaChapter>) => {
     setChapters(prev => {
         const next = prev.map(c => c.id === id ? { ...c, ...data } : c);
         return next;
     });
     
     // Also update selectedChapter if it matches, so UI updates immediately
-    if (selectedChapter && selectedChapter.id === id) {
-        setSelectedChapter(prev => prev ? { ...prev, ...data } : null);
-    }
-  };
+    setSelectedChapter(prev => (prev && prev.id === id) ? { ...prev, ...data } : prev);
+  }, []);
 
   // --- Navigation Handlers ---
 

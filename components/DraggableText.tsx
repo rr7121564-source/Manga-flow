@@ -535,7 +535,9 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                         left: `-${totalPadX}px`,
                         right: `-${totalPadX}px`,
                         backgroundColor: isCustomSvgShape ? 'transparent' : bgColor,
-                        border: !isCustomSvgShape && strokeWidthPx > 0 && !isTransparent ? `${strokeWidthPx}px solid ${strokeColor}` : 'none',
+                        border: (textData.isBubbleShape || textData.serialNumber !== undefined)
+                          ? '1.5px solid #6366f1'
+                          : (!isCustomSvgShape && strokeWidthPx > 0 && !isTransparent ? `${strokeWidthPx}px solid ${strokeColor}` : 'none'),
                         borderRadius: textData.shape === 'ellipse' ? '50%' : (textData.shape === 'rounded' ? '16px' : '4px'),
                         zIndex: 0,
                         boxShadow: showControls ? `0 0 0 ${outlineWidth}px #2563eb` : 'none',
@@ -630,6 +632,21 @@ export const DraggableText = React.memo<DraggableTextProps>(({
             }}>
                 {isScrambleModeOn ? scrambleDialogueText(textData.text) : textData.text}
             </div>
+
+            {/* Serial Number Badge in Center */}
+            {textData.serialNumber !== undefined && (
+                <div 
+                    className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex items-center justify-center font-extrabold font-mono text-white bg-indigo-600/90 border border-indigo-300 rounded-full shadow-lg pointer-events-none select-none"
+                    style={{
+                        padding: '2px 8px',
+                        fontSize: '11px',
+                        lineHeight: '1.2',
+                        boxShadow: '0 2px 8px rgba(99, 102, 241, 0.6)'
+                    }}
+                >
+                    #{textData.serialNumber}
+                </div>
+            )}
         </div>
     </div>
   );

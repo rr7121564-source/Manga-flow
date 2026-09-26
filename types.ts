@@ -35,6 +35,19 @@ export interface MangaChapter {
   history?: HistoryState[]; // Persist Undo Stack
   historyIndex?: number; // Persist Undo Position
   isExported?: boolean; // Flag to indicate if chapter has been exported/downloaded
+  bubbleSelections?: Record<string, BubbleSelection[]>; // pageName -> bubble selections
+}
+
+export interface BubbleSelection {
+  id: string;
+  number: number;
+  x: number; // percentage center X
+  y: number; // percentage center Y
+  width: number; // percentage width
+  height: number; // percentage height
+  pageName: string;
+  svgPath?: string; // Exact detected bubble contour SVG path in percentage coordinates (0-100)
+  contourPoints?: { x: number; y: number }[]; // Array of percentage points
 }
 
 export interface PenStroke {

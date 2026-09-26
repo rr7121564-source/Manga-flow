@@ -4,6 +4,10 @@ export interface BubbleBounds {
   y: number; // Center Y %
   width: number; // Width %
   height: number; // Height %
+  polygonPoints?: { x: number; y: number }[];
+  sampledColor?: string; // Exact RGB color sampled at tap location
+  isDark?: boolean;
+  autoTextColor?: string; // '#000000' or '#FFFFFF'
 }
 
 // --- MAGIC WAND (Auto Selection) ---
@@ -35,39 +39,99 @@ export const detectBubbleArea = async (
       const imageData = ctx.getImageData(0, 0, w, h);
       const data = imageData.data;
 
-      const startX = Math.floor((clickXPercent / 100) * w);
-      const startY = Math.floor((clickYPercent / 100) * h);
+      let startX = Math.floor((clickXPercent / 100) * w);
+      let startY = Math.floor((clickYPercent / 100) * h);
 
-      let minX = w, maxX = 0, minY = h, maxY = 0;
-      
-      const stack = [[startX, startY]];
-      const visited = new Set<string>();
       const width = w;
       const height = h;
+
+      // Sample starting pixel RGB
+      let startIdx = (startY * width + startX) * 4;
+      let sR = data[startIdx];
+      let sG = data[startIdx + 1];
+      let sB = data[startIdx + 2];
+
+      const getBrightness = (r: number, g: number, b: number) => (r * 299 + g * 587 + b * 114) / 1000;
+
+      // Check if pixel is likely bubble background or if we tapped directly on a dark character in a light bubble
+      const isLikelyLetter = (r: number, g: number, b: number) => {
+        // If high contrast against surrounding background
+        return getBrightness(r, g, b) < 90;
+      };
+
+      if (isLikelyLetter(sR, sG, sB)) {
+        // Spiral search up to 25px around tap point to find bubble background
+        let found = false;
+        for (let r = 1; r <= 25; r += 2) {
+          for (let dx = -r; dx <= r; dx += r) {
+            for (let dy = -r; dy <= r; dy += r) {
+              const testX = Math.max(0, Math.min(w - 1, startX + dx));
+              const testY = Math.max(0, Math.min(h - 1, startY + dy));
+              const tIdx = (testY * width + testX) * 4;
+              const tr = data[tIdx];
+              const tg = data[tIdx + 1];
+              const tb = data[tIdx + 2];
+              if (!isLikelyLetter(tr, tg, tb)) {
+                startX = testX;
+                startY = testY;
+                sR = tr;
+                sG = tg;
+                sB = tb;
+                found = true;
+                break;
+              }
+            }
+            if (found) break;
+          }
+          if (found) break;
+        }
+      }
+
+      // Sample average color in 5x5 box around start pixel for super stable background color detection
+      let sumR = 0, sumG = 0, sumB = 0, sampleCount = 0;
+      for (let sy = -2; sy <= 2; sy++) {
+        for (let sx = -2; sx <= 2; sx++) {
+          const px = Math.max(0, Math.min(w - 1, startX + sx));
+          const py = Math.max(0, Math.min(h - 1, startY + sy));
+          const pIdx = (py * width + px) * 4;
+          sumR += data[pIdx];
+          sumG += data[pIdx + 1];
+          sumB += data[pIdx + 2];
+          sampleCount++;
+        }
+      }
+
+      const avgR = Math.round(sumR / sampleCount);
+      const avgG = Math.round(sumG / sampleCount);
+      const avgB = Math.round(sumB / sampleCount);
+      const brightness = getBrightness(avgR, avgG, avgB);
+      const isDark = brightness < 128;
+
+      const sampledColor = `rgb(${avgR}, ${avgG}, ${avgB})`;
+      const autoTextColor = isDark ? '#FFFFFF' : '#000000';
 
       const isBubbleColor = (x: number, y: number) => {
         const index = (y * width + x) * 4;
         const r = data[index];
         const g = data[index + 1];
         const b = data[index + 2];
-        const brightness = (r + g + b) / 3;
-        return brightness > 180; 
+        const dist = Math.abs(r - avgR) + Math.abs(g - avgG) + Math.abs(b - avgB);
+        return dist < 85 || (brightness > 180 && getBrightness(r, g, b) > 165);
       };
 
-      if (!isBubbleColor(startX, startY)) {
-        resolve(null);
-        return;
-      }
+      let minX = w, maxX = 0, minY = h, maxY = 0;
+      const stack = [[startX, startY]];
+      const visited = new Set<number>();
 
       let pixelCount = 0;
       const maxPixels = w * h * 0.5;
 
       while (stack.length > 0) {
         const [cx, cy] = stack.pop()!;
-        const key = `${cx},${cy}`;
+        const indexKey = cy * width + cx;
 
-        if (visited.has(key)) continue;
-        visited.add(key);
+        if (visited.has(indexKey)) continue;
+        visited.add(indexKey);
 
         if (cx < minX) minX = cx;
         if (cx > maxX) maxX = cx;
@@ -81,7 +145,8 @@ export const detectBubbleArea = async (
 
         for (const [nx, ny] of neighbors) {
           if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-             if (!visited.has(`${nx},${ny}`) && isBubbleColor(nx, ny)) {
+             const nIdx = ny * width + nx;
+             if (!visited.has(nIdx) && isBubbleColor(nx, ny)) {
                 stack.push([nx, ny]);
              }
           }
@@ -98,11 +163,57 @@ export const detectBubbleArea = async (
       const centerX = minX + (pixelWidth / 2);
       const centerY = minY + (pixelHeight / 2);
 
+      // Radial Contour Tracing (48 directions) to get 100% exact matching contracted bubble shape
+      const numAngles = 48;
+      const polygonPoints: { x: number; y: number }[] = [];
+
+      for (let i = 0; i < numAngles; i++) {
+        const angle = (i / numAngles) * 2 * Math.PI;
+        const dirX = Math.cos(angle);
+        const dirY = Math.sin(angle);
+
+        // Raycast from center outwards
+        let lastInX = centerX;
+        let lastInY = centerY;
+        const maxStep = Math.max(pixelWidth, pixelHeight);
+
+        for (let step = 1; step <= maxStep; step += 1.5) {
+          const testX = Math.round(centerX + dirX * step);
+          const testY = Math.round(centerY + dirY * step);
+
+          if (testX < 0 || testX >= width || testY < 0 || testY >= height) break;
+
+          const key = testY * width + testX;
+          if (visited.has(key)) {
+            lastInX = testX;
+            lastInY = testY;
+          } else {
+            break; // Hit the bubble border!
+          }
+        }
+
+        // Contract 8% inward from outer border so the white fill stays slightly smaller than the outer bubble line
+        const rMax = Math.sqrt(Math.pow(lastInX - centerX, 2) + Math.pow(lastInY - centerY, 2));
+        const rInset = Math.max(0, rMax * 0.92 - 2); // 92% distance, minus 2px safety margin
+
+        const insetX = centerX + dirX * rInset;
+        const insetY = centerY + dirY * rInset;
+
+        polygonPoints.push({
+          x: Math.max(0, Math.min(100, (insetX / w) * 100)),
+          y: Math.max(0, Math.min(100, (insetY / h) * 100))
+        });
+      }
+
       const result: BubbleBounds = {
         x: (centerX / w) * 100,
         y: (centerY / h) * 100,
         width: (pixelWidth / w) * 100,
-        height: (pixelHeight / h) * 100
+        height: (pixelHeight / h) * 100,
+        polygonPoints,
+        sampledColor,
+        isDark,
+        autoTextColor
       };
 
       resolve(result);

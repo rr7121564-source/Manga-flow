@@ -46,12 +46,90 @@ export const sortPageNames = (filenames: string[]): string[] => {
 
 export const cleanSfxText = (text: string): string => {
   if (!text) return '';
-  const cleaned = text.replace(/\[\s*SFX\b[^\]]*\]/gi, '');
+
+  let cleaned = text
+    // 1. Bracketed SFX: [SFX...], (SFX...), {SFX...}, <SFX...>, *SFX...*
+    .replace(/\[\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\b[^\]]*\]/gi, '')
+    .replace(/\(\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\b[^\)]*\)/gi, '')
+    .replace(/\{\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\b[^\}]*\}/gi, '')
+    .replace(/\<\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\b[^\>]*\>/gi, '')
+    .replace(/\*\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\b[^\*]*\*/gi, '');
+
+  // 2. Lines starting with SFX: or SFX - or SFX . or SFX _
+  if (/^\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\s*[:.\-_–—\s]/i.test(cleaned)) {
+    cleaned = '';
+  }
+
+  // 3. Isolated SFX tag or label
+  if (/^\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\s*$/i.test(cleaned)) {
+    cleaned = '';
+  }
+
   return cleaned.replace(/\s+/g, ' ').trim();
+};
+
+export const isSfxText = (text: string): boolean => {
+  if (!text) return true;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+
+  // Prefix check (e.g. SFX: Boom, SFX - Crash, [SFX: ...])
+  if (/^\s*(?:\[|\(|\{|<|\*)?\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\b/i.test(trimmed)) {
+    if (/^\s*(?:SFX|SOUND\s*EFFECT|SOUNDFX|SOUND\s*FX)\s*[:.\-_–—\s]/i.test(trimmed)) {
+      return true;
+    }
+  }
+
+  const cleaned = cleanSfxText(trimmed);
+  // If after cleaning SFX nothing is left or only punctuation/symbols
+  if (!cleaned || cleaned.length === 0 || /^[\s.,!?:;'"\-–—~`_()[\]{}*#@^/\\|]+$/.test(cleaned)) {
+    return true;
+  }
+
+  return false;
+};
+
+export const filterAndRenumberScriptLines = (lines: ScriptLine[]): ScriptLine[] => {
+  if (!lines || !Array.isArray(lines)) return [];
+  const result: ScriptLine[] = [];
+  let counter = 1;
+
+  for (const line of lines) {
+    if (!line) continue;
+    const rawText = line.text || '';
+    if (isSfxText(rawText)) {
+      continue;
+    }
+
+    const cleanedText = cleanSfxText(rawText);
+    if (!cleanedText || cleanedText.length === 0 || /^[\s.,!?:;'"\-–—~`_()[\]{}*#@^/\\|]+$/.test(cleanedText)) {
+      continue;
+    }
+
+    let cleanedLText: string | undefined = undefined;
+    if (line.lText) {
+      if (!isSfxText(line.lText)) {
+        const lClean = cleanSfxText(line.lText);
+        if (lClean && lClean.length > 0 && !/^[\s.,!?:;'"\-–—~`_()[\]{}*#@^/\\|]+$/.test(lClean)) {
+          cleanedLText = lClean;
+        }
+      }
+    }
+
+    result.push({
+      ...line,
+      index: (counter++).toString(),
+      text: cleanedText,
+      ...(cleanedLText ? { lText: cleanedLText } : (line.lText ? { lText: undefined } : {}))
+    });
+  }
+
+  return result;
 };
 
 export const normalizeText = (text: string): string => {
   if (!text) return '';
+  if (isSfxText(text)) return '';
   const sfxCleaned = cleanSfxText(text);
   if (!sfxCleaned) return '';
   const cleanText = convertHomoglyphs(sfxCleaned);
@@ -558,11 +636,14 @@ export const parseAssScript = (text: string): ScriptLine[] => {
     if (inEventsSection || /^Dialogue\s*:/i.test(trimmed)) {
       if (/^Dialogue\s*:/i.test(trimmed) || /^(?:L\d+[.:]\s*)?Dialogue/i.test(trimmed)) {
         const text = extractAssDialogueText(trimmed);
-        if (text) {
-          dialogues.push({
-            index: (dialogues.length + 1).toString(),
-            text
-          });
+        if (text && !isSfxText(text)) {
+          const cleaned = cleanSfxText(text);
+          if (cleaned) {
+            dialogues.push({
+              index: (dialogues.length + 1).toString(),
+              text: cleaned
+            });
+          }
         }
       }
     }
@@ -574,17 +655,20 @@ export const parseAssScript = (text: string): ScriptLine[] => {
       const trimmed = rawLine.trim();
       if (/^Dialogue\s*:/i.test(trimmed) || /^(?:L\d+[.:]\s*)?Dialogue/i.test(trimmed)) {
         const text = extractAssDialogueText(trimmed);
-        if (text) {
-          dialogues.push({
-            index: (dialogues.length + 1).toString(),
-            text
-          });
+        if (text && !isSfxText(text)) {
+          const cleaned = cleanSfxText(text);
+          if (cleaned) {
+            dialogues.push({
+              index: (dialogues.length + 1).toString(),
+              text: cleaned
+            });
+          }
         }
       }
     }
   }
 
-  return dialogues;
+  return filterAndRenumberScriptLines(dialogues);
 };
 
 export const parseSrtSubtitles = (text: string): ScriptLine[] => {
@@ -606,19 +690,22 @@ export const parseSrtSubtitles = (text: string): ScriptLine[] => {
     }
 
     const dialogueText = lines.slice(textStartIndex).join(' ').replace(/<[^>]*>/g, '').trim();
-    if (dialogueText) {
+    if (dialogueText && !isSfxText(dialogueText)) {
       // Skip title block like "Chapter : 11"
       if (/^Chapter\s*:\s*\d+/i.test(dialogueText)) {
         return;
       }
-      dialogues.push({
-        index: (dialogues.length + 1).toString(),
-        text: dialogueText
-      });
+      const cleaned = cleanSfxText(dialogueText);
+      if (cleaned) {
+        dialogues.push({
+          index: (dialogues.length + 1).toString(),
+          text: cleaned
+        });
+      }
     }
   });
 
-  return dialogues;
+  return filterAndRenumberScriptLines(dialogues);
 };
 
 // --- Script Parsing Logic (Cleaner) ---
@@ -648,15 +735,20 @@ export const parseScript = (text: string): ScriptLine[] => {
     if (metadataRegex.test(trimmed)) return;
     if (trimmed.startsWith('---')) return;
     if (/^\(No dialogue\)$/i.test(trimmed) || /^No dialogue/i.test(trimmed)) return;
+    if (isSfxText(trimmed)) return;
 
     // Check for L line prefix (e.g., L1 : ALRIGHT..., RAW: ALRIGHT..., ORIGINAL 1: ALRIGHT...)
     const lMatch = trimmed.match(lPrefixRegex);
     if (lMatch) {
       const numMatch = trimmed.match(/^(?:L|RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL|O)\s*[_]?(\d+)/i);
       const numKey = numMatch ? numMatch[1] : 'latest';
-      const lContent = normalizeText(lMatch[1].trim());
-      pendingLMap.set(numKey, lContent);
-      pendingLMap.set('latest', lContent);
+      if (!isSfxText(lMatch[1])) {
+        const lContent = normalizeText(lMatch[1].trim());
+        if (lContent) {
+          pendingLMap.set(numKey, lContent);
+          pendingLMap.set('latest', lContent);
+        }
+      }
       return;
     }
 
@@ -665,7 +757,17 @@ export const parseScript = (text: string): ScriptLine[] => {
     if (tlMatch) {
       const numMatch = trimmed.match(/^(?:TL|TR|TRANS|TRANSLATE|TRANSLATION|TARGET|HINDI|HINGLISH|T)\s*[_]?(\d+)/i);
       const numKey = numMatch ? numMatch[1] : 'latest';
+      if (isSfxText(tlMatch[1])) {
+        if (numKey && numKey !== 'latest') pendingLMap.delete(numKey);
+        pendingLMap.delete('latest');
+        return;
+      }
       const tlContent = normalizeText(tlMatch[1].trim());
+      if (!tlContent || isSfxText(tlContent)) {
+        if (numKey && numKey !== 'latest') pendingLMap.delete(numKey);
+        pendingLMap.delete('latest');
+        return;
+      }
 
       const associatedLText = (numKey !== 'latest' ? pendingLMap.get(numKey) : undefined) || pendingLMap.get('latest');
       if (numKey && numKey !== 'latest') {
@@ -685,10 +787,13 @@ export const parseScript = (text: string): ScriptLine[] => {
     // Check for ASS / Subtitle format prefix: e.g. "L1. Dialogue: 10,0:00:09.49,0:00:11.51,Default,,0,0,0,,Text"
     if (/^(?:L\d+[.:]\s*)?Dialogue(?:\s*\d+)?\s*:/i.test(trimmed)) {
       const assText = extractAssDialogueText(trimmed);
-      if (assText) {
-        dialogues.push({ index: (dialogues.length + 1).toString(), text: assText });
-        return;
+      if (assText && !isSfxText(assText)) {
+        const cleaned = cleanSfxText(assText);
+        if (cleaned) {
+          dialogues.push({ index: (dialogues.length + 1).toString(), text: cleaned });
+        }
       }
+      return;
     }
 
     // Try to extract the number from standard Dialogue 1: prefix
@@ -699,7 +804,7 @@ export const parseScript = (text: string): ScriptLine[] => {
       trimmed = trimmed.replace(prefixRegex, '').trim();
     }
 
-    if (trimmed) {
+    if (trimmed && !isSfxText(trimmed)) {
       // Check if trimmed itself has inline original and translation (e.g. "Original // Translated", "Original | Translated")
       let inlineLText: string | undefined = undefined;
       let finalText = trimmed;
@@ -721,7 +826,7 @@ export const parseScript = (text: string): ScriptLine[] => {
       pendingLMap.delete('latest');
 
       const cleanedNormText = normalizeText(finalText);
-      if (cleanedNormText) {
+      if (cleanedNormText && !isSfxText(cleanedNormText)) {
         dialogues.push({
           index: (dialogues.length + 1).toString(),
           text: cleanedNormText,
@@ -731,7 +836,7 @@ export const parseScript = (text: string): ScriptLine[] => {
     }
   });
 
-  return dialogues;
+  return filterAndRenumberScriptLines(dialogues);
 };
 
 // --- JSON Dialogue Script Parser & Auto-Placement ---
@@ -849,8 +954,10 @@ export const parseJsonDialogueScript = (
                                     : (t.text !== undefined && t.text !== null ? String(t.text).trim() : ''))))))));
 
       if (!rawText) return;
+      if (isSfxText(rawText)) return;
 
       let cleanedText = normalizeText(rawText);
+      if (!cleanedText || isSfxText(cleanedText)) return;
 
       // Extract original / literal L text if present
       const candidateL = (t.src !== undefined && t.src !== null && String(t.src).trim() !== '' && String(t.src).trim() !== rawText)
@@ -889,6 +996,8 @@ export const parseJsonDialogueScript = (
           cleanedText = normalizeText(inlineSplit[2].trim());
         }
       }
+
+      if (isSfxText(cleanedText)) return;
 
       scriptLines.push({
         index: (lineCounter++).toString(),
@@ -1062,7 +1171,7 @@ export const parseJsonDialogueScript = (
     }
   });
 
-  return { scriptLines, placedTextsMap, drawingsMap };
+  return { scriptLines: filterAndRenumberScriptLines(scriptLines), placedTextsMap, drawingsMap };
 };
 
 export interface ScriptParseOptions {
@@ -1151,7 +1260,7 @@ export const parsePositionalTextScript = (
       const cy = parseFloat(dialogueMatch[2]);
       const dialogueText = dialogueMatch[3].trim();
 
-      if (dialogueText) {
+      if (dialogueText && !isSfxText(dialogueText)) {
         if (cx > currentPageW) {
           currentPageW = Math.ceil(cx * 1.3);
         }
@@ -1171,8 +1280,6 @@ export const parsePositionalTextScript = (
         const maskX = cx - maskW / 2;
         const maskY = cy - maskH / 2;
 
-
-
         // Extract potential original/literal text from inline formatting
         let extractedLText: string | undefined = undefined;
         let finalDialogueText = dialogueText;
@@ -1189,9 +1296,14 @@ export const parsePositionalTextScript = (
           finalDialogueText = bracketTl[2].trim();
         }
 
+        const cleanedDialogueText = cleanSfxText(finalDialogueText);
+        if (!cleanedDialogueText || isSfxText(cleanedDialogueText)) {
+          return;
+        }
+
         const dialogueItem: PlacedDialogue = {
           id: `p${currentPage}_d${lineCounter}_${Math.random().toString(36).substring(2, 7)}`,
-          text: finalDialogueText,
+          text: cleanedDialogueText,
           lText: extractedLText,
           x: Number(xPercent.toFixed(3)),
           y: Number(yPercent.toFixed(3)),
@@ -1220,7 +1332,7 @@ export const parsePositionalTextScript = (
 
         scriptLines.push({
           index: lineCounter.toString(),
-          text: normalizeText(finalDialogueText),
+          text: normalizeText(cleanedDialogueText),
           ...(extractedLText ? { lText: extractedLText } : {})
         });
 
@@ -1229,7 +1341,7 @@ export const parsePositionalTextScript = (
     }
   });
 
-  return { scriptLines, placedTextsMap, drawingsMap };
+  return { scriptLines: filterAndRenumberScriptLines(scriptLines), placedTextsMap, drawingsMap };
 };
 
 export const parseScriptContent = (
@@ -1246,7 +1358,10 @@ export const parseScriptContent = (
       const parsedJson = JSON.parse(cleanText);
       const jsonResult = parseJsonDialogueScript(parsedJson, options);
       if (jsonResult.scriptLines.length > 0 || Object.keys(jsonResult.placedTextsMap).length > 0) {
-        return jsonResult;
+        return {
+          ...jsonResult,
+          scriptLines: filterAndRenumberScriptLines(jsonResult.scriptLines)
+        };
       }
     } catch (e) {
       console.warn("Script text appeared to be JSON but failed to parse:", e);
@@ -1257,7 +1372,7 @@ export const parseScriptContent = (
   if (/^\[Script Info\]|\[Events\]|^\s*(?:L\d+[.:]\s*)?Dialogue(?:\s*\d+)?\s*:/im.test(cleanText)) {
     const assLines = parseAssScript(cleanText);
     if (assLines.length > 0) {
-      return { scriptLines: assLines, placedTextsMap: {}, drawingsMap: {} };
+      return { scriptLines: filterAndRenumberScriptLines(assLines), placedTextsMap: {}, drawingsMap: {} };
     }
   }
 
@@ -1265,7 +1380,7 @@ export const parseScriptContent = (
   if (/\d{2}:\d{2}:\d{2}[\,\.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[\,\.]\d{3}/.test(cleanText)) {
     const srtLines = parseSrtSubtitles(cleanText);
     if (srtLines.length > 0) {
-      return { scriptLines: srtLines, placedTextsMap: {}, drawingsMap: {} };
+      return { scriptLines: filterAndRenumberScriptLines(srtLines), placedTextsMap: {}, drawingsMap: {} };
     }
   }
 
@@ -1273,13 +1388,16 @@ export const parseScriptContent = (
   if (/Pos\s*[\[\(]|\[\s*\d+\s*[\,;]\s*\d+\s*\]|\bPage\s*[:\d]/i.test(cleanText)) {
     const posResult = parsePositionalTextScript(cleanText, options);
     if (Object.keys(posResult.placedTextsMap).length > 0 || posResult.scriptLines.length > 0) {
-      return posResult;
+      return {
+        ...posResult,
+        scriptLines: filterAndRenumberScriptLines(posResult.scriptLines)
+      };
     }
   }
 
   // Fallback to plain text script parsing
   const scriptLines = parseScript(text);
-  return { scriptLines, placedTextsMap: {}, drawingsMap: {} };
+  return { scriptLines: filterAndRenumberScriptLines(scriptLines), placedTextsMap: {}, drawingsMap: {} };
 };
 
 export const mapPlacedTextsToPages = (

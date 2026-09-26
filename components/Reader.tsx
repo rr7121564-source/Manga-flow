@@ -3,7 +3,7 @@ import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
-import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText } from '../utils';
+import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines } from '../utils';
 import { getAiSettings, saveAiSettings } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
 import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
@@ -818,7 +818,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [images, setImages] = useState<Record<string, string>>({});
   
   // Script
-  const [scriptLines, setScriptLines] = useState<ScriptLine[]>(chapter.script || []);
+  const [scriptLines, setScriptLines] = useState<ScriptLine[]>(() => filterAndRenumberScriptLines(chapter.script || []));
   const [currentScriptChapterId, setCurrentScriptChapterId] = useState<string>(chapter.scriptFileName || chapter.id);
   const [currentRawScriptText, setCurrentRawScriptText] = useState<string>(chapter.rawText || (chapter.availableScripts?.find(s => s.name === (chapter.scriptFileName || chapter.id))?.rawText) || '');
   const [showScriptSelector, setShowScriptSelector] = useState(false);
@@ -827,7 +827,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fontInputRef = useRef<HTMLInputElement>(null);
 
-  const [scriptHistory, setScriptHistory] = useState<ScriptLine[][]>([chapter.script || []]);
+  const [scriptHistory, setScriptHistory] = useState<ScriptLine[][]>(() => [filterAndRenumberScriptLines(chapter.script || [])]);
   const [scriptHistoryIndex, setScriptHistoryIndex] = useState(0);
 
   // Content State
@@ -947,7 +947,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const scriptLongPressTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const handleDeleteScriptLine = (indexToDelete: number) => {
-    const newScript = scriptLines.filter((_, idx) => idx !== indexToDelete);
+    const remaining = scriptLines.filter((_, idx) => idx !== indexToDelete);
+    const newScript = filterAndRenumberScriptLines(remaining);
     updateScriptWithHistory(newScript);
     if (currentScriptIndex >= newScript.length) {
       setCurrentScriptIndex(Math.max(0, newScript.length - 1));
@@ -1321,10 +1322,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const imagesRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
-      setScriptLines(chapter.script || []);
+      const clean = filterAndRenumberScriptLines(chapter.script || []);
+      setScriptLines(clean);
       setCurrentScriptChapterId(chapter.scriptFileName || chapter.id);
       setCurrentRawScriptText(chapter.rawText || (chapter.availableScripts?.find(s => s.name === (chapter.scriptFileName || chapter.id))?.rawText) || '');
-  }, [chapter.id, chapter.scriptFileName, chapter.rawText]);
+  }, [chapter.id, chapter.scriptFileName, chapter.rawText, chapter.script]);
 
   const prevPageIndexRef = useRef<number | undefined>(currentPageIndex);
   const prevModeRef = useRef<string>(mode);
@@ -1667,6 +1669,30 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       return result;
   };
 
+  // Helper to get clean dialogue to paste and advance past any empty/SFX line
+  const getNextCleanDialogueToPaste = () => {
+    let validIndex = scriptIndexRef.current;
+    while (validIndex < scriptLines.length) {
+      const line = scriptLines[validIndex];
+      const cleaned = cleanSfxText(line?.text || '');
+      if (cleaned && !isSfxText(cleaned)) {
+        return {
+          found: true,
+          index: validIndex,
+          text: cleaned,
+          lText: line.lText ? cleanSfxText(line.lText) : undefined
+        };
+      }
+      validIndex++;
+    }
+    return {
+      found: false,
+      index: scriptLines.length,
+      text: "TEXT",
+      lText: undefined
+    };
+  };
+
   const pasteDialogueAtPointsCenter = (
       pageName: string, 
       points: {x: number, y: number}[],
@@ -1690,11 +1716,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       let textToPaste = "TEXT";
       let autoAdvance = false;
       let lTextToPaste: string | undefined = undefined;
+      let usedScriptIndex = scriptIndexRef.current;
 
-      if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) {
-          textToPaste = scriptLines[scriptIndexRef.current].text;
-          lTextToPaste = scriptLines[scriptIndexRef.current].lText;
+      const nextItem = getNextCleanDialogueToPaste();
+      if (nextItem.found) {
+          textToPaste = nextItem.text;
+          lTextToPaste = nextItem.lText;
           autoAdvance = true;
+          usedScriptIndex = nextItem.index;
+          scriptIndexRef.current = nextItem.index;
       }
 
       const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
@@ -1765,7 +1795,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setSelectedPageName(pageName);
       setIsTextToolsMinimized(true);
       if (activePreset) setActivePresetId(activePreset.id);
-      if (autoAdvance) setCurrentScriptIndex(prev => Math.min(prev + 1, scriptLines.length));
+      if (autoAdvance) {
+          setCurrentScriptIndex(prev => {
+              let nextIdx = Math.max(prev, usedScriptIndex) + 1;
+              while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
+                  nextIdx++;
+              }
+              return Math.min(nextIdx, scriptLines.length);
+          });
+      }
 
       setIsDrawingMode(false);
       redrawCanvas(pageName);
@@ -2024,19 +2062,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   }, []);
   const handleUndo = () => { if (historyIndex > 0) { const newIndex = historyIndex - 1; setHistoryIndex(newIndex); setPlacedTexts(history[newIndex].texts); setDrawings(history[newIndex].drawings); setSelectedTextId(null); } };
   const handleRedo = () => { if (historyIndex < history.length - 1) { const newIndex = historyIndex + 1; setHistoryIndex(newIndex); setPlacedTexts(history[newIndex].texts); setDrawings(history[newIndex].drawings); setSelectedTextId(null); } };
-  const updateScriptWithHistory = (newScript: ScriptLine[]) => { const newHistory = scriptHistory.slice(0, scriptHistoryIndex + 1); newHistory.push(newScript); setScriptHistory(newHistory); setScriptHistoryIndex(newHistory.length - 1); setScriptLines(newScript); onUpdateChapter(chapter.id, { script: newScript }); };
+  const updateScriptWithHistory = (newScript: ScriptLine[]) => { const cleanedScript = filterAndRenumberScriptLines(newScript); const newHistory = scriptHistory.slice(0, scriptHistoryIndex + 1); newHistory.push(cleanedScript); setScriptHistory(newHistory); setScriptHistoryIndex(newHistory.length - 1); setScriptLines(cleanedScript); onUpdateChapter(chapter.id, { script: cleanedScript }); };
   const handleScriptUndo = () => { if (scriptHistoryIndex > 0) { const newIndex = scriptHistoryIndex - 1; setScriptHistoryIndex(newIndex); setScriptLines(scriptHistory[newIndex]); onUpdateChapter(chapter.id, { script: scriptHistory[newIndex] }); } };
   const handleScriptRedo = () => { if (scriptHistoryIndex < scriptHistory.length - 1) { const newIndex = scriptHistoryIndex + 1; setScriptHistoryIndex(newIndex); setScriptLines(scriptHistory[newIndex]); onUpdateChapter(chapter.id, { script: scriptHistory[newIndex] }); } };
 
   const handleSelectScript = (content: ScriptLine[], name: string) => {
-      setScriptLines(content);
+      const cleanContent = filterAndRenumberScriptLines(content);
+      setScriptLines(cleanContent);
       setCurrentScriptChapterId(name);
       setShowScriptSelector(false);
       const selectedScriptObj = chapter.availableScripts?.find(s => s.name === name);
       const rawText = selectedScriptObj?.rawText || '';
       setCurrentRawScriptText(rawText);
+      setCurrentScriptIndex(0);
       // Persist the selected script to the chapter data
-      onUpdateChapter(chapter.id, { script: content, scriptFileName: name, rawText });
+      onUpdateChapter(chapter.id, { script: cleanContent, scriptFileName: name, rawText });
   };
 
   const handleExecuteBatchDelete = () => {
@@ -2046,16 +2086,18 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const existingLines: ScriptLine[] = (batchDeleteScriptName === currentScriptChapterId && scriptLines.length > 0)
         ? scriptLines
         : (targetScript?.content || []);
+      const cleanExisting = filterAndRenumberScriptLines(existingLines);
       
       const countToDelete = selectedBatchIndices.size;
-      const remainingLines = existingLines.filter((_, idx) => !selectedBatchIndices.has(idx));
+      const remainingLines = cleanExisting.filter((_, idx) => !selectedBatchIndices.has(idx));
+      const renumberedLines = filterAndRenumberScriptLines(remainingLines);
       
       // 1. Update availableScripts in chapter
       const updatedAvailableScripts = (chapter.availableScripts || []).map(s => {
         if (s.name === batchDeleteScriptName) {
           return {
             ...s,
-            content: remainingLines
+            content: renumberedLines
           };
         }
         return s;
@@ -2063,9 +2105,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       
       // 2. If it's the currently active script in the reader, update live reader state
       if (batchDeleteScriptName === currentScriptChapterId) {
-        updateScriptWithHistory(remainingLines);
-        if (currentScriptIndex >= remainingLines.length) {
-          setCurrentScriptIndex(Math.max(0, remainingLines.length - 1));
+        updateScriptWithHistory(renumberedLines);
+        if (currentScriptIndex >= renumberedLines.length) {
+          setCurrentScriptIndex(Math.max(0, renumberedLines.length - 1));
         }
       }
       
@@ -2074,7 +2116,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         availableScripts: updatedAvailableScripts,
       };
       if (batchDeleteScriptName === currentScriptChapterId) {
-        chapterUpdates.script = remainingLines;
+        chapterUpdates.script = renumberedLines;
       }
       onUpdateChapter(chapter.id, chapterUpdates);
       
@@ -2158,7 +2200,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     const file = e.target.files?.[0]; 
     if (!file) return; 
     const text = await file.text(); 
-    const { scriptLines } = parseScriptContent(text, { 
+    const { scriptLines: parsedLines } = parseScriptContent(text, { 
       defaultFontFamily,
       defaultFontSize,
       defaultTextColor,
@@ -2172,6 +2214,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       defaultPaddingY,
       defaultLineHeight
     }); 
+    const scriptLines = filterAndRenumberScriptLines(parsedLines);
     setScriptHistory([scriptLines]); 
     setScriptHistoryIndex(0); 
     setScriptLines(scriptLines); // Update local state immediately
@@ -2524,10 +2567,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               
               if (isAutoPasteEnabled) {
                   let textToPaste = "TEXT"; let autoAdvance = false; let lTextToPaste: string | undefined = undefined;
-                  if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { 
-                      textToPaste = scriptLines[scriptIndexRef.current].text; 
-                      lTextToPaste = scriptLines[scriptIndexRef.current].lText;
+                  let usedScriptIndex = scriptIndexRef.current;
+                  const nextItem = getNextCleanDialogueToPaste();
+                  if (nextItem.found) { 
+                      textToPaste = nextItem.text; 
+                      lTextToPaste = nextItem.lText;
                       autoAdvance = true; 
+                      usedScriptIndex = nextItem.index;
+                      scriptIndexRef.current = nextItem.index;
                   }
                   
                   const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
@@ -2605,7 +2652,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   
                   setIsTextToolsMinimized(true); 
                   if (activePreset) setActivePresetId(activePreset.id);
-                  if (autoAdvance) setCurrentScriptIndex(prev => Math.min(prev + 1, scriptLines.length));
+                  if (autoAdvance) {
+                      setCurrentScriptIndex(prev => {
+                          let nextIdx = Math.max(prev, usedScriptIndex) + 1;
+                          while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
+                              nextIdx++;
+                          }
+                          return Math.min(nextIdx, scriptLines.length);
+                      });
+                  }
               }
               return;
           }
@@ -2627,10 +2682,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
 
       let textToPaste = "TEXT"; let autoAdvance = false; let lTextToPaste: string | undefined = undefined;
-      if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { 
-          textToPaste = scriptLines[scriptIndexRef.current].text; 
-          lTextToPaste = scriptLines[scriptIndexRef.current].lText;
+      let usedScriptIndex = scriptIndexRef.current;
+      const nextItem = getNextCleanDialogueToPaste();
+      if (nextItem.found) { 
+          textToPaste = nextItem.text; 
+          lTextToPaste = nextItem.lText;
           autoAdvance = true; 
+          usedScriptIndex = nextItem.index;
+          scriptIndexRef.current = nextItem.index;
       }
       
       const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
@@ -2701,7 +2760,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           setSelectedPageName(pageName); 
           setIsTextToolsMinimized(true); 
           if (activePreset) setActivePresetId(activePreset.id);
-          if (autoAdvance) setCurrentScriptIndex(prev => prev + 1);
+          if (autoAdvance) {
+              setCurrentScriptIndex(prev => {
+                  let nextIdx = Math.max(prev, usedScriptIndex) + 1;
+                  while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
+                      nextIdx++;
+                  }
+                  return Math.min(nextIdx, scriptLines.length);
+              });
+          }
           clickTimeoutRef.current = null;
       }, 250); 
   };
@@ -4603,10 +4670,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           onClick={() => {
                                               // Paste logic
                                               let textToPaste = "TEXT"; let autoAdvance = false; let lTextToPaste: string | undefined = undefined;
-                                              if (scriptLines.length > 0 && scriptIndexRef.current < scriptLines.length) { 
-                                                  textToPaste = scriptLines[scriptIndexRef.current].text; 
-                                                  lTextToPaste = scriptLines[scriptIndexRef.current].lText;
+                                              let usedScriptIndex = scriptIndexRef.current;
+                                              const nextItem = getNextCleanDialogueToPaste();
+                                              if (nextItem.found) { 
+                                                  textToPaste = nextItem.text; 
+                                                  lTextToPaste = nextItem.lText;
                                                   autoAdvance = true; 
+                                                  usedScriptIndex = nextItem.index;
+                                                  scriptIndexRef.current = nextItem.index;
                                               }
                                               
                                               const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
@@ -4676,7 +4747,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               setPlacedTexts(updatedTexts); 
                                               addToHistory(updatedTexts, drawings);
                                               
-                                              if (autoAdvance) setCurrentScriptIndex(prev => Math.min(prev + 1, scriptLines.length));
+                                              if (autoAdvance) {
+                                                  setCurrentScriptIndex(prev => {
+                                                      let nextIdx = Math.max(prev, usedScriptIndex) + 1;
+                                                      while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
+                                                          nextIdx++;
+                                                      }
+                                                      return Math.min(nextIdx, scriptLines.length);
+                                                  });
+                                              }
                                           }}
                                           className={`group relative aspect-square rounded-2xl border-2 overflow-hidden cursor-pointer transition-all shadow-xl ${isFilled ? 'border-green-500/50 bg-green-500/5' : 'border-gray-800 bg-gray-900 hover:border-blue-500'}`}
                                       >
@@ -4763,7 +4842,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               </span>
                               {isScriptMinimized && (
                                   <span className="text-white font-bold text-sm truncate opacity-90 italic">
-                                      "{isScrambleModeOn ? (getWithoutTranslateText(scriptLines[currentScriptIndex]) || "END") : (scriptLines[currentScriptIndex]?.text || "END")}"
+                                      "{(() => {
+                                          if (currentScriptIndex >= scriptLines.length) return "END";
+                                          const currentLine = scriptLines[currentScriptIndex];
+                                          if (!currentLine) return "END";
+                                          if (isScrambleModeOn) {
+                                              return getWithoutTranslateText(currentLine) || currentLine.text || "END";
+                                          }
+                                          return currentLine.text || "END";
+                                      })()}"
                                   </span>
                               )}
                           </div>
@@ -5483,9 +5570,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   className="max-w-[250px] md:max-w-[400px] truncate font-bold text-sm text-center cursor-pointer"
                                   onClick={() => setScriptMinimized(false)}
                               >
-                                  {isScrambleModeOn 
-                                      ? (getWithoutTranslateText(scriptLines[currentScriptIndex]) || "END OF SCRIPT") 
-                                      : (scriptLines[currentScriptIndex]?.text || "END OF SCRIPT")}
+                                  {(() => {
+                                      if (currentScriptIndex >= scriptLines.length) return "END OF SCRIPT";
+                                      const currentLine = scriptLines[currentScriptIndex];
+                                      if (!currentLine) return "END OF SCRIPT";
+                                      if (isScrambleModeOn) {
+                                          return getWithoutTranslateText(currentLine) || currentLine.text || "END OF SCRIPT";
+                                      }
+                                      return currentLine.text || "END OF SCRIPT";
+                                  })()}
                               </div>
                           </>
                       ) : (
@@ -5869,7 +5962,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const rawLines: ScriptLine[] = (batchDeleteScriptName === currentScriptChapterId && scriptLines.length > 0)
               ? scriptLines
               : (targetScript?.content || []);
-          const allLines: ScriptLine[] = rawLines.filter(line => line && line.text && cleanSfxText(line.text).length > 0);
+          const allLines: ScriptLine[] = filterAndRenumberScriptLines(rawLines);
           
           const filteredIndices = allLines.map((line, idx) => ({ line, idx })).filter(({ line }) => {
               if (!batchDialoguesSearch.trim()) return true;
