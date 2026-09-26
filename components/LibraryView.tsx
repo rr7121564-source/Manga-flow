@@ -169,11 +169,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => getAiSettings());
   const [importApiKey, setImportApiKey] = useState<string>(() => (getAiSettings().apiKeys[0] || ''));
+  const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
+  const [inputKeyValue, setInputKeyValue] = useState<string>(() => (getAiSettings().apiKeys[0] || ''));
+  const [showKeyText, setShowKeyText] = useState(false);
+  const [keySaveSuccess, setKeySaveSuccess] = useState(false);
   const [actionModalChapter, setActionModalChapter] = useState<MangaChapter | null>(null);
 
   const handleImportApiKeyChange = (keyVal: string) => {
-    setImportApiKey(keyVal);
     const trimmed = keyVal.trim();
+    setImportApiKey(trimmed);
     const updatedKeys = trimmed ? [trimmed] : [];
     const updatedSettings = { ...getAiSettings(), apiKeys: updatedKeys };
     saveAiSettings(updatedSettings);
@@ -607,8 +611,33 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
       <div className="bg-black/60 backdrop-blur-md p-6 rounded-2xl shadow-2xl mb-6 border border-white/20">
         <div className="flex justify-between items-center mb-4">
             <h1 className="text-2xl sm:text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight">
-            MangaFlow Studio
+              MangaFlow Studio
             </h1>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setInputKeyValue(importApiKey);
+                setShowKeyText(false);
+                setKeySaveSuccess(false);
+                setIsApiKeyModalOpen(true);
+              }}
+              className={`relative flex items-center justify-center w-8 h-8 rounded-lg border transition-all active:scale-95 shadow-sm ${
+                importApiKey.trim()
+                  ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-300 shadow-amber-500/10'
+                  : 'bg-slate-800/80 border-slate-700/80 hover:bg-slate-700/80 text-gray-400'
+              }`}
+              title={importApiKey.trim() ? "Gemini API Key (Saved)" : "Configure Gemini API Key"}
+              aria-label="Gemini API Key Settings"
+            >
+              <span className="text-sm select-none leading-none">🔑</span>
+              {importApiKey.trim() && (
+                <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
+              )}
+            </button>
         </div>
         <div 
           onClick={() => fileInputRef.current?.click()}
@@ -625,43 +654,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             accept=".zip,.txt,.json,.ass,.srt" 
             onChange={handleFileUpload} 
           />
-        </div>
-
-        {/* Gemini API Key Field in Import Window */}
-        <div className="mt-4 pt-4 border-t border-white/10 flex flex-col gap-1.5" onClick={(e) => e.stopPropagation()}>
-          <div className="flex items-center justify-between text-xs font-semibold text-gray-300">
-            <span className="flex items-center gap-1.5">
-              <span>🔑</span>
-              <span>Gemini API Key</span>
-              {importApiKey.trim() ? (
-                <span className="text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-full font-mono">
-                  Saved
-                </span>
-              ) : (
-                <span className="text-[10px] text-gray-500 font-normal">
-                  (Optional - for AI Hinglish translate)
-                </span>
-              )}
-            </span>
-          </div>
-          <div className="relative flex items-center">
-            <input 
-              type="password"
-              value={importApiKey}
-              onChange={(e) => handleImportApiKeyChange(e.target.value)}
-              placeholder="Enter Gemini API key for AI Hinglish Translate (AIzaSy...)"
-              className="w-full bg-slate-900/80 border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono transition-all"
-            />
-            {importApiKey && (
-              <button 
-                onClick={() => handleImportApiKeyChange('')}
-                className="absolute right-3 text-slate-400 hover:text-white text-xs"
-                title="Clear Key"
-              >
-                ✕
-              </button>
-            )}
-          </div>
         </div>
       </div>
 
@@ -804,6 +796,129 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
         }}
         onRetry={handleRetryTranslation}
       />
+
+      {/* Dedicated Gemini API Key Modal */}
+      {isApiKeyModalOpen && (
+        <div 
+          className="fixed inset-0 z-[10000] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+          onClick={() => setIsApiKeyModalOpen(false)}
+        >
+          <div 
+            className="bg-[#111827] border border-slate-700/80 rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-800 mb-4">
+              <div className="flex items-center gap-2.5">
+                <span className="text-2xl select-none">🔑</span>
+                <div>
+                  <h3 className="text-lg font-bold text-white leading-tight">Gemini API Key</h3>
+                  <p className="text-xs text-slate-400">OCR & AI Hinglish Translation</p>
+                </div>
+              </div>
+              <button 
+                type="button"
+                onClick={() => setIsApiKeyModalOpen(false)}
+                className="w-10 h-10 min-w-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-sm font-bold active:scale-95"
+                title="Close"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Persistence Guarantee Note */}
+            <div className="bg-[#1E293B]/80 border border-slate-700/60 rounded-xl p-3 mb-4 text-xs text-slate-300 flex items-start gap-2.5">
+              <span className="text-base select-none mt-0.5">🔒</span>
+              <div className="leading-relaxed">
+                Key aapke device me securely save rehti hai. App restart ya page refresh hone par <strong className="text-white">kabhi remove nahi hogi</strong>, jab tak aap khud Remove button par click na karein.
+              </div>
+            </div>
+
+            {/* Current Status Badge */}
+            <div className="flex items-center justify-between mb-3 text-xs">
+              <span className="text-slate-400 font-medium">Storage Status:</span>
+              {importApiKey.trim() ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold font-mono text-[11px]">
+                  <span>✅</span> Key Saved & Protected
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 font-semibold font-mono text-[11px]">
+                  <span>⚠️</span> No Key Configured
+                </span>
+              )}
+            </div>
+
+            {/* Input Field with Show/Hide toggle */}
+            <div className="mb-4">
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                API Key (starts with AIzaSy...)
+              </label>
+              <div className="relative flex items-center">
+                <input 
+                  type={showKeyText ? "text" : "password"}
+                  value={inputKeyValue}
+                  onChange={(e) => {
+                    setInputKeyValue(e.target.value);
+                    setKeySaveSuccess(false);
+                  }}
+                  placeholder="Paste your Gemini API key here..."
+                  className="w-full bg-[#0F172A] border border-slate-700 rounded-xl pl-3.5 pr-14 py-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono transition-all"
+                  autoComplete="off"
+                  spellCheck="false"
+                />
+                {inputKeyValue && (
+                  <button
+                    type="button"
+                    onClick={() => setShowKeyText(!showKeyText)}
+                    className="absolute right-2.5 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-white text-sm select-none"
+                    title={showKeyText ? "Hide Key" : "Show Key"}
+                  >
+                    {showKeyText ? "🙈" : "👁️"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Save success feedback message */}
+            {keySaveSuccess && (
+              <div className="mb-4 p-2.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs flex items-center gap-2">
+                <span>✅</span> Key permanently save ho gayi hai! App restart hone par remove nahi hogi.
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="flex gap-2.5 pt-2 border-t border-slate-800">
+              {importApiKey.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleImportApiKeyChange('');
+                    setInputKeyValue('');
+                    setKeySaveSuccess(false);
+                  }}
+                  className="min-h-[48px] px-4 bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 hover:text-red-300 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                  title="Remove Key permanently"
+                >
+                  <span>🗑️</span> Remove Key
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  handleImportApiKeyChange(inputKeyValue);
+                  setKeySaveSuccess(true);
+                  setTimeout(() => {
+                    setIsApiKeyModalOpen(false);
+                  }, 650);
+                }}
+                className="flex-1 min-h-[48px] px-4 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white rounded-xl text-xs font-semibold shadow-lg shadow-indigo-600/30 transition-all flex items-center justify-center gap-1.5"
+              >
+                <span>💾</span> Save Key
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

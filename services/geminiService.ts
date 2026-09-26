@@ -94,16 +94,27 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
 };
 
 const STORAGE_KEY_AI_SETTINGS = 'mangaFlow_aiSettings';
+const STORAGE_KEY_API_KEY = 'mangaFlow_geminiApiKey';
 
 export const getAiSettings = (): AiSettings => {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_AI_SETTINGS);
-    if (!raw) return DEFAULT_AI_SETTINGS;
-    const parsed = JSON.parse(raw);
+    const standaloneKey = localStorage.getItem(STORAGE_KEY_API_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    let keys: string[] = Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [];
+    
+    // Ensure standalone stored key is retained across sessions
+    if (standaloneKey && standaloneKey.trim()) {
+      const cleanKey = standaloneKey.trim();
+      if (!keys.includes(cleanKey)) {
+        keys = [cleanKey, ...keys];
+      }
+    }
+
     return {
       ...DEFAULT_AI_SETTINGS,
       ...parsed,
-      apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : []
+      apiKeys: keys
     };
   } catch (err) {
     console.error('Failed to parse AI settings, using default', err);
@@ -114,6 +125,11 @@ export const getAiSettings = (): AiSettings => {
 export const saveAiSettings = (settings: AiSettings): void => {
   try {
     localStorage.setItem(STORAGE_KEY_AI_SETTINGS, JSON.stringify(settings));
+    if (settings.apiKeys && settings.apiKeys.length > 0) {
+      localStorage.setItem(STORAGE_KEY_API_KEY, settings.apiKeys[0].trim());
+    } else {
+      localStorage.removeItem(STORAGE_KEY_API_KEY);
+    }
   } catch (err) {
     console.error('Failed to save AI settings', err);
   }
@@ -594,168 +610,3 @@ function parseSimpleScriptLines(text: string): ScriptLine[] {
 
   return result;
 }
-
-export const aiCleanAndFixChapterScript = async (
-  scriptLines: ScriptLine[],
-  settings: AiSettings,
-  chapterName?: string,
-  targetModel: string = 'gemini-3.5-flash-lite',
-  chapterFile?: File
-): Promise<ScriptLine[]> => {
-  const validKeys = settings.apiKeys.map(k => k.trim()).filter(Boolean);
-  if (validKeys.length === 0) {
-    throw new Error('No Gemini API Key found. Please add at least 1 API key in AI OCR Settings or Import window.');
-  }
-
-  if (!scriptLines || scriptLines.length === 0) {
-    throw new Error('Script is empty. Please select or import a script to scan and fix.');
-  }
-
-  const apiKey = validKeys[0];
-  const ai = new GoogleGenAI({ apiKey });
-
-  // 1. Extract sample chapter page images for visual character & speaker identification if chapter file is provided
-  const imageParts: any[] = [];
-  if (chapterFile) {
-    try {
-      const pageFiles = await getZipFileNames(chapterFile);
-      if (pageFiles.length > 0) {
-        const sortedPages = sortPageNames(pageFiles);
-        const totalPgs = sortedPages.length;
-        const sampleIndices = new Set<number>();
-        
-        if (totalPgs <= 6) {
-          for (let i = 0; i < totalPgs; i++) sampleIndices.add(i);
-        } else {
-          sampleIndices.add(0);
-          sampleIndices.add(Math.floor(totalPgs * 0.2));
-          sampleIndices.add(Math.floor(totalPgs * 0.4));
-          sampleIndices.add(Math.floor(totalPgs * 0.6));
-          sampleIndices.add(Math.floor(totalPgs * 0.8));
-          sampleIndices.add(totalPgs - 1);
-        }
-
-        const samplePages = Array.from(sampleIndices).map(idx => sortedPages[idx]);
-
-        for (let i = 0; i < samplePages.length; i++) {
-          const pName = samplePages[i];
-          const imgData = await getZipImageBase64(chapterFile, pName);
-          if (imgData) {
-            imageParts.push({ text: `--- CHAPTER PAGE VISUAL REFERENCE (${pName}) ---` });
-            imageParts.push({
-              inlineData: {
-                mimeType: imgData.mimeType,
-                data: imgData.base64
-              }
-            });
-          }
-        }
-      }
-    } catch (err) {
-      console.warn("Could not load chapter images for AI script scan:", err);
-    }
-  }
-
-  const rawTextDump = scriptLines.map((l, i) => `Dialogue ${i + 1}: ${l.text}${l.lText ? ` [Original/Raw: ${l.lText}]` : ''}`).join('\n');
-
-  const promptText = `You are an Elite Manga/Comic Story Director, Character Analyst, and Localization Editor.
-Chapter Context: "${chapterName || 'Manga Chapter'}".
-Target Style: Natural Hinglish (Hindi in Roman script) or English as provided.
-
-YOUR MISSION:
-Perform a deep story & character scan of this chapter. Understand WHAT IS HAPPENING IN THE STORY, WHO IS SPEAKING EACH DIALOGUE, WHAT THEIR GENDER IS, WHO THEY ARE SPEAKING TO, AND WHAT THAT LISTENER'S GENDER IS. Then, edit and rewrite the script dialogues to fix all gender mistakes, correct out-of-order dialogue positions, split merged lines, remove non-typesetting trash, and re-number serial numbers sequentially.
-
-EXECUTE THIS 4-STEP ANALYSIS IN YOUR MIND:
-
-STEP 1: CHAPTER PLOT & CHARACTER DISCOVERY
-- What is happening in this scene/chapter story?
-- Who are all the characters appearing in the images/dialogues? Identify each character's Name/Role and Gender (Male / Female / Group).
-
-STEP 2: SPEAKER & LISTENER GENDER MATCHING (WHO IS SPEAKING TO WHOM)
-For EVERY single dialogue line in chronological sequence:
-- Identify WHO IS SPEAKING (Speaker Name + Speaker Gender: Male or Female).
-- Identify WHO IS RECEIVING / BEING SPOKEN TO (Listener Name + Listener Gender: Male or Female).
-
-STEP 3: DIALOGUE EDITING & GRAMMAR/GENDER CORRECTION
-Edit every dialogue line so that verbs, pronouns, possessives, and Hinglish gender inflections match BOTH the Speaker's Gender AND Listener's Gender 100% accurately:
-- MALE SPEAKER (Hinglish): "main aa raha hoon", "main karoonga", "main gaya tha", "mera kaam", "main soch raha tha".
-- FEMALE SPEAKER (Hinglish): "main aa rahi hoon", "main karoongi", "main gayi thi", "meri baat", "main soch rahi thi".
-- ADDRESSING MALE LISTENER: "tum kaise ho?", "kya hua bhai?", "aao", "tumhe kya hua?".
-- ADDRESSING FEMALE LISTENER: "tum kaisi ho?", "suno", "tumhaari wajah se", "ladki".
-- POSITION / ORDER FIX: If dialogues are swapped, inverted, or out of reading order (aage-piche), re-order them so the dialogue flow matches natural chronological comic reading order.
-- SPLIT MERGED DIALOGUES: If 2 dialogues from different speakers or bubbles got merged into 1 line, split them into two separate dialogue items.
-- REMOVE TRASH: Delete SFX tags (e.g. [SFX: ...]), OCR noise, page numbers, watermark notes, or non-dialogue garbage.
-
-STEP 4: SEQUENTIAL SERIAL NUMBERING
-- Re-number the final dialogue items serially starting strictly from 1 to N ("1", "2", "3", ...).
-
-STRICT OUTPUT FORMAT REQUIREMENT:
-Return ONLY a valid JSON array of objects. Do NOT include markdown commentary or codeblock wrappers outside the JSON:
-[
-  {
-    "index": "1",
-    "text": "Corrected dialogue text 1",
-    "lText": "Original/raw text 1 (optional)"
-  },
-  {
-    "index": "2",
-    "text": "Corrected dialogue text 2"
-  }
-]
-
-INPUT DIALOGUE LINES TO SCAN & EDIT:
-${rawTextDump}`;
-
-  const candidateModels = [
-    targetModel,
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-3.8-flash'
-  ];
-
-  let lastError: any = null;
-
-  for (const model of candidateModels) {
-    try {
-      await waitForKeyDelay(apiKey, 1500);
-      const response = await ai.models.generateContent({
-        model,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: promptText },
-              ...imageParts
-            ]
-          }
-        ]
-      });
-
-      const responseText = response.text || '';
-      const jsonMatch = responseText.match(/\[\s*\{[\s\S]*\}\s*\]/);
-      const jsonStr = jsonMatch ? jsonMatch[0] : responseText.trim();
-      
-      const parsedArr = JSON.parse(jsonStr);
-
-      if (Array.isArray(parsedArr) && parsedArr.length > 0) {
-        const cleanedResult: ScriptLine[] = parsedArr
-          .filter((item: any) => item && typeof item.text === 'string' && item.text.trim())
-          .map((item: any, idx: number) => ({
-            index: (idx + 1).toString(),
-            text: normalizeText(item.text),
-            ...(item.lText ? { lText: normalizeText(item.lText) } : {})
-          }));
-
-        if (cleanedResult.length > 0) {
-          return cleanedResult;
-        }
-      }
-    } catch (err: any) {
-      console.warn(`AI deep script scan failed with model ${model}:`, err);
-      lastError = err;
-    }
-  }
-
-  throw new Error(`AI Chapter Scan failed: ${lastError?.message || 'Could not parse response from Gemini'}`);
-};
