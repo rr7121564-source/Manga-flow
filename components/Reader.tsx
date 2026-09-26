@@ -3,7 +3,8 @@ import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
-import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText } from '../utils';
+import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText } from '../utils';
+import { getAiSettings, saveAiSettings } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
 import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
@@ -1217,6 +1218,48 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       if (!editingTextValue.trim()) return;
       setIsTranslating(true);
       try {
+          const aiSettings = getAiSettings();
+          const apiKey = aiSettings.apiKeys.map(k => k.trim()).find(Boolean);
+
+          if (apiKey) {
+              const prompt = `Translate the following manga/manhwa dialogue text into natural Hinglish (Hindi written in Roman/Latin script). Return ONLY the translated Hinglish text without quote marks, comments, or extra explanation.\n\nText: "${editingTextValue}"`;
+
+              let translatedText = '';
+              try {
+                  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                          contents: [{ parts: [{ text: prompt }] }]
+                      })
+                  });
+                  let data = await res.json();
+                  translatedText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+                  if (!translatedText && (data?.error || !res.ok)) {
+                      console.warn("gemini-3.5-flash-lite response error, trying gemini-2.5-flash fallback...", data);
+                      const fallbackRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                              contents: [{ parts: [{ text: prompt }] }]
+                          })
+                      });
+                      const fallbackData = await fallbackRes.json();
+                      translatedText = fallbackData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                  }
+              } catch (geminiErr) {
+                  console.error("Gemini API call failed", geminiErr);
+              }
+
+              if (translatedText && translatedText.trim()) {
+                  const cleaned = translatedText.trim().replace(/^["']|["']$/g, '');
+                  setEditingTextValue(cleaned);
+                  setIsTranslating(false);
+                  return;
+              }
+          }
+
           const response = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(editingTextValue)}&langpair=Autodetect|hi`);
           const data = await response.json();
           if (data && data.responseData && data.responseData.translatedText) {
@@ -4745,6 +4788,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       {!isScriptMinimized && (
                           <div className="overflow-y-auto h-full pb-16 p-4 no-scrollbar flex flex-col gap-1.5">
                               {scriptLines.map((line, idx) => {
+                                  const textCleaned = cleanSfxText(line.text);
+                                  if (!textCleaned) return null;
                                   const isSelected = idx === currentScriptIndex;
                                   const isPlaced = Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text));
                                   return (
@@ -4764,7 +4809,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               {idx + 1}
                                           </div>
                                           <div className="flex-1 font-medium leading-relaxed">
-                                              {isScrambleModeOn ? getWithoutTranslateText(line) : line.text}
+                                              {isScrambleModeOn ? getWithoutTranslateText({ ...line, text: textCleaned }) : textCleaned}
                                           </div>
                                       </div>
                                   );
@@ -5568,6 +5613,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
                   <div className="overflow-y-auto flex-1 p-4 no-scrollbar flex flex-col gap-1.5">
                       {scriptLines.length > 0 ? scriptLines.map((line, idx) => {
+                          const textCleaned = cleanSfxText(line.text);
+                          if (!textCleaned) return null;
                           const isSelected = idx === currentScriptIndex;
                           const isPlaced = Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text));
                           return (
@@ -5819,9 +5866,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {/* Script Dialogues Multi-Select & Batch Delete Window */}
       {batchDeleteScriptName && (() => {
           const targetScript = chapter.availableScripts?.find(s => s.name === batchDeleteScriptName);
-          const allLines: ScriptLine[] = (batchDeleteScriptName === currentScriptChapterId && scriptLines.length > 0)
+          const rawLines: ScriptLine[] = (batchDeleteScriptName === currentScriptChapterId && scriptLines.length > 0)
               ? scriptLines
               : (targetScript?.content || []);
+          const allLines: ScriptLine[] = rawLines.filter(line => line && line.text && cleanSfxText(line.text).length > 0);
           
           const filteredIndices = allLines.map((line, idx) => ({ line, idx })).filter(({ line }) => {
               if (!batchDialoguesSearch.trim()) return true;
@@ -5939,7 +5987,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           {/* Dialogue Content */}
                           <div className="flex-1 min-w-0">
                             <div className={`text-xs leading-relaxed break-words font-medium ${isSelected ? 'text-white' : 'text-slate-200'}`}>
-                              {line.text}
+                              {cleanSfxText(line.text)}
                             </div>
                             {line.lText && (
                               <div className="text-[11px] text-slate-400 mt-1 italic break-words">
@@ -6021,7 +6069,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             </h3>
             <div className="w-full bg-[#0F172A] border border-slate-800 rounded-2xl p-3.5 mb-5 text-left relative">
               <p className="text-slate-300 text-xs leading-relaxed italic break-words line-clamp-4 pr-7">
-                "{scriptLines[scriptDeleteConfirmIndex]?.text}"
+                "{cleanSfxText(scriptLines[scriptDeleteConfirmIndex]?.text || '')}"
               </p>
               {scriptLines[scriptDeleteConfirmIndex]?.lText && (
                 <p className="text-[11px] text-slate-500 mt-2 border-t border-slate-800/80 pt-1.5 break-words">

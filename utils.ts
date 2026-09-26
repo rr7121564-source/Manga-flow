@@ -44,9 +44,17 @@ export const sortPageNames = (filenames: string[]): string[] => {
   });
 };
 
+export const cleanSfxText = (text: string): string => {
+  if (!text) return '';
+  const cleaned = text.replace(/\[\s*SFX\b[^\]]*\]/gi, '');
+  return cleaned.replace(/\s+/g, ' ').trim();
+};
+
 export const normalizeText = (text: string): string => {
   if (!text) return '';
-  const cleanText = convertHomoglyphs(text);
+  const sfxCleaned = cleanSfxText(text);
+  if (!sfxCleaned) return '';
+  const cleanText = convertHomoglyphs(sfxCleaned);
   let normalized = cleanText
     .normalize('NFC')
     .replace(/[\u200B-\u200D\uFEFF\u200E\u200F\u00AD]/g, '')
@@ -712,11 +720,14 @@ export const parseScript = (text: string): ScriptLine[] => {
       if (pendingLMap.has(index)) pendingLMap.delete(index);
       pendingLMap.delete('latest');
 
-      dialogues.push({
-        index,
-        text: normalizeText(finalText),
-        ...(unusedLText ? { lText: unusedLText } : {})
-      });
+      const cleanedNormText = normalizeText(finalText);
+      if (cleanedNormText) {
+        dialogues.push({
+          index: (dialogues.length + 1).toString(),
+          text: cleanedNormText,
+          ...(unusedLText ? { lText: unusedLText } : {})
+        });
+      }
     }
   });
 
