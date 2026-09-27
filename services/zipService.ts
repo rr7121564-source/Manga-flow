@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import { PlacedDialogue, PenStroke, ScriptLine, ScriptFile } from '../types';
 import { parseScript, parseScriptContent, convertHomoglyphs } from '../utils';
+import { applyWatermark, DEFAULT_WATERMARK_TEXT } from './watermarkService';
 
 const zipCache = new WeakMap<File, Promise<JSZip>>();
 
@@ -227,7 +228,7 @@ const drawSmoothClosedPath = (ctx: CanvasRenderingContext2D, sPts: { x: number, 
 };
 
 // Function to render strokes onto canvas
-const renderDrawings = (
+export const renderDrawings = (
   ctx: CanvasRenderingContext2D,
   canvasWidth: number,
   canvasHeight: number,
@@ -333,7 +334,7 @@ const sampleCanvasColor = (
   return { bg: '#FFFFFF', isDark: false };
 };
 
-const renderTextOnCanvas = (
+export const renderTextOnCanvas = (
   ctx: CanvasRenderingContext2D,
   canvasWidth: number,
   canvasHeight: number,
@@ -573,64 +574,64 @@ export const generateEditedZip = async (
 
       const needsRendering = currentTexts.length > 0 || currentDrawings.length > 0 || potentialBleedFromPrev || potentialBleedFromNext;
 
-      if (!needsRendering) {
+      try {
+        const blob = await fileEntry.async('blob');
+        const bitmap = await createImageBitmap(blob);
+        
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext('2d');
+
+        if (!ctx) throw new Error("Could not create canvas context");
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(bitmap, 0, 0);
+
+        if (needsRendering) {
+          // 1. Draw Brush Strokes / Manual Drawings (Bottom Layer)
+          if (currentDrawings.length > 0) {
+              renderDrawings(ctx, canvas.width, canvas.height, currentDrawings);
+          }
+
+          // 2. Draw Bleeding Texts
+          if (potentialBleedFromPrev) {
+              prevTexts.forEach(text => {
+                  if (text.y > 50) {
+                      renderTextOnCanvas(ctx, canvas.width, canvas.height, text, -canvas.height);
+                  }
+              });
+          }
+
+          // 3. Draw Current Texts
+          currentTexts.forEach(text => {
+              renderTextOnCanvas(ctx, canvas.width, canvas.height, text, 0);
+          });
+
+          if (potentialBleedFromNext) {
+              nextTexts.forEach(text => {
+                  if (text.y < 50) {
+                      renderTextOnCanvas(ctx, canvas.width, canvas.height, text, canvas.height);
+                  }
+              });
+          }
+        }
+
+        // 4. Apply Mandatory Watermark on every page
+        applyWatermark(ctx, canvas.width, canvas.height, 'text', null, DEFAULT_WATERMARK_TEXT, 0.15, -45);
+
+        const newBlob = await new Promise<Blob | null>(resolve => 
+            canvas.toBlob(resolve, 'image/jpeg', 0.95)
+        );
+        
+        if (newBlob) newZip.file(filename, newBlob);
+        else throw new Error("Canvas toBlob failed");
+
+      } catch (renderErr) {
+        console.warn(`Error rendering ${filename}, falling back to original:`, renderErr);
         const content = await fileEntry.async('arraybuffer');
         newZip.file(filename, content);
-      } else {
-        try {
-            const blob = await fileEntry.async('blob');
-            const bitmap = await createImageBitmap(blob);
-            
-            const canvas = document.createElement('canvas');
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            const ctx = canvas.getContext('2d');
-
-            if (!ctx) throw new Error("Could not create canvas context");
-
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(bitmap, 0, 0);
-
-            // 1. Draw Brush Strokes / Manual Drawings (Bottom Layer)
-            if (currentDrawings.length > 0) {
-                renderDrawings(ctx, canvas.width, canvas.height, currentDrawings);
-            }
-
-            // 2. Draw Bleeding Texts
-            if (potentialBleedFromPrev) {
-                prevTexts.forEach(text => {
-                    if (text.y > 50) {
-                        renderTextOnCanvas(ctx, canvas.width, canvas.height, text, -canvas.height);
-                    }
-                });
-            }
-
-            // 3. Draw Current Texts
-            currentTexts.forEach(text => {
-                renderTextOnCanvas(ctx, canvas.width, canvas.height, text, 0);
-            });
-
-            if (potentialBleedFromNext) {
-                nextTexts.forEach(text => {
-                    if (text.y < 50) {
-                        renderTextOnCanvas(ctx, canvas.width, canvas.height, text, canvas.height);
-                    }
-                });
-            }
-
-            const newBlob = await new Promise<Blob | null>(resolve => 
-                canvas.toBlob(resolve, 'image/jpeg', 0.95)
-            );
-            
-            if (newBlob) newZip.file(filename, newBlob);
-            else throw new Error("Canvas toBlob failed");
-
-        } catch (renderErr) {
-            console.warn(`Skipping render for ${filename} due to error, copying original.`, renderErr);
-            const content = await fileEntry.async('arraybuffer');
-            newZip.file(filename, content);
-        }
       }
 
       processedCount++;

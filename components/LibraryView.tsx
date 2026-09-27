@@ -9,6 +9,9 @@ import { ChapterThumbnail } from './ChapterThumbnail';
 import { SettingsModal } from './SettingsModal';
 import { ChapterActionModal } from './ChapterActionModal';
 import { TranslateProgressModal } from './TranslateProgressModal';
+import { ChapterDownloadModal } from './ChapterDownloadModal';
+import { generateChapterPdf } from '../services/pdfService';
+import { reshapeZipToPageCount } from '../services/imageStitchService';
 import {
   AiSettings,
   getAiSettings,
@@ -108,9 +111,26 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
       onPointerCancel={handlePointerUp}
       onContextMenu={handleContextMenu}
       onClick={handleClick}
-      className={`bg-black/60 backdrop-blur-md p-4 rounded-xl flex items-center justify-between border border-white/10 shadow-lg transition-all select-none ${processingState || deleteConfirmId ? 'opacity-50 pointer-events-none' : 'active:scale-[0.98] cursor-pointer hover:bg-white/10 hover:border-white/20'}`}
+      className={`relative overflow-hidden bg-black/60 backdrop-blur-md p-4 rounded-xl flex items-center justify-between border border-white/10 shadow-lg transition-all select-none ${processingState || deleteConfirmId ? 'opacity-70 pointer-events-none' : 'active:scale-[0.98] cursor-pointer hover:bg-white/10 hover:border-white/20'}`}
       title="Tap to read, or long-press for OCR Dialogues and Chapter Options"
     >
+      {/* Realtime Export Progress Overlay */}
+      {processingState && processingState.id === chapter.id && (
+        <div className="absolute inset-0 bg-slate-900/90 backdrop-blur-sm z-20 flex flex-col items-center justify-center p-3 animate-in fade-in duration-150">
+          <Loader2 className="w-6 h-6 text-indigo-400 animate-spin mb-1.5" />
+          <span className="text-white text-xs font-semibold text-center px-2 truncate max-w-full">
+            {processingState.message || "Exporting Chapter..."}
+          </span>
+          <div className="w-3/4 max-w-[200px] bg-slate-700 h-1.5 rounded-full mt-2 overflow-hidden">
+            <div
+              className="bg-gradient-to-r from-indigo-500 to-purple-500 h-full transition-all duration-200"
+              style={{ width: `${processingState.percent}%` }}
+            />
+          </div>
+          <span className="text-slate-400 text-[10px] font-mono mt-1">{processingState.percent}%</span>
+        </div>
+      )}
+
       <div className="flex items-center gap-4 min-w-0 flex-1">
         <div className="ml-1">
           <ChapterThumbnail 
@@ -142,7 +162,7 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
               <button 
                 onClick={onDownloadClick}
                 className="p-2 hover:bg-green-500/20 rounded-full transition-colors group"
-                title="Download Edited ZIP"
+                title="Download Chapter (ZIP / PDF)"
               >
                 <Download className={`w-6 h-6 transition-colors ${chapter.isExported ? 'text-green-500 fill-green-500' : 'text-gray-500 group-hover:text-green-400'}`} />
               </button>
@@ -160,10 +180,73 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
 
 export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters, onChapterSelect, isReadModeOn, setIsReadModeOn }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [processingState, setProcessingState] = useState<{ id: string, percent: number } | null>(null);
+  const [processingState, setProcessingState] = useState<{ id: string; percent: number; message?: string } | null>(null);
+  const [downloadModalChapter, setDownloadModalChapter] = useState<MangaChapter | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [modeSelectChapter, setModeSelectChapter] = useState<MangaChapter | null>(null);
+  const [importStatusMessage, setImportStatusMessage] = useState<string>('Extracting and organizing files');
+
+  // Target Page Count for auto-slice/merge (0 = original natural pages)
+  const [targetPageCount, setTargetPageCount] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('mangaFlow_targetPageCount');
+      if (saved !== null) {
+        const val = parseInt(saved, 10);
+        return isNaN(val) ? 0 : Math.max(0, val);
+      }
+    } catch (e) {
+      console.warn('Failed to load targetPageCount', e);
+    }
+    return 0;
+  });
+
+  const handleTargetPageCountChange = async (valStr: string) => {
+    const parsed = parseInt(valStr, 10);
+    const count = isNaN(parsed) || parsed < 0 ? 0 : parsed;
+    setTargetPageCount(count);
+    try {
+      localStorage.setItem('mangaFlow_targetPageCount', count.toString());
+    } catch (e) {
+      console.warn('Failed to save targetPageCount', e);
+    }
+
+    // Automatically reshape existing imported chapters if count changed
+    if (chapters.length > 0) {
+      setIsImporting(true);
+      setImportStatusMessage(count > 0 ? `Reshaping loaded chapters to ${count} pages...` : 'Restoring original page count for loaded chapters...');
+      try {
+        const updatedList: MangaChapter[] = [];
+        for (let i = 0; i < chapters.length; i++) {
+          const chap = chapters[i];
+          const baseFile = chap.rawOriginalFile || chap.file;
+          if (baseFile) {
+            setImportStatusMessage(`Adjusting "${chap.displayName || chap.originalName}" (${i + 1}/${chapters.length})...`);
+            let finalFile = baseFile;
+            if (count > 0) {
+              finalFile = await reshapeZipToPageCount(baseFile, count, (percent, msg) => {
+                setImportStatusMessage(`Chapter ${i + 1}/${chapters.length}: ${msg} (${percent}%)`);
+              });
+            }
+            updatedList.push({
+              ...chap,
+              rawOriginalFile: baseFile,
+              file: finalFile,
+              lastOpenedPageIndex: 0
+            });
+          } else {
+            updatedList.push(chap);
+          }
+        }
+        setChapters(updatedList);
+      } catch (err) {
+        console.error('Failed to reshape existing chapters:', err);
+      } finally {
+        setIsImporting(false);
+        setImportStatusMessage('Extracting and organizing files');
+      }
+    }
+  };
 
   // AI OCR & Translation States
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -362,8 +445,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             }
         }
 
-        // 3. Extract scripts from ALL identified chapter zips
-        for (const zip of chapterZipsToProcess) {
+        // 3. Reshape new incoming chapter zips if targetPageCount > 0
+        const processedZipsWithReshape: { file: File; rawFile: File; name: string }[] = [];
+        for (let i = 0; i < chapterZipsToProcess.length; i++) {
+          const zipItem = chapterZipsToProcess[i];
+          const rawFile = zipItem.file;
+          let finalFile = rawFile;
+
+          if (targetPageCount > 0) {
+            setImportStatusMessage(`Partitioning "${zipItem.name}" to ${targetPageCount} pages (${i + 1}/${chapterZipsToProcess.length})...`);
+            try {
+              finalFile = await reshapeZipToPageCount(rawFile, targetPageCount, (percent, msg) => {
+                setImportStatusMessage(`"${zipItem.name}": ${msg} (${percent}%)`);
+              });
+            } catch (err) {
+              console.warn(`Reshaping failed for ${zipItem.name}, using original:`, err);
+            }
+          }
+
+          processedZipsWithReshape.push({ file: finalFile, rawFile, name: zipItem.name });
+        }
+
+        // 4. Extract scripts from ALL identified chapter zips
+        for (const zip of processedZipsWithReshape) {
             try {
                 const internalScripts = await extractScriptsFromZip(zip.file);
                 internalScripts.forEach(s => {
@@ -375,7 +479,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             }
         }
 
-        // 4. Update state
+        // 5. Update state
         setChapters(prev => {
             const newChapters: MangaChapter[] = [];
             const updatedChapters = [...prev];
@@ -411,7 +515,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             });
 
             // Process Zip Files
-            chapterZipsToProcess.forEach(({ file, name }) => {
+            processedZipsWithReshape.forEach(({ file, rawFile, name }) => {
                 const { displayName, number } = parseChapterName(name);
                 const existingIndex = updatedChapters.findIndex(c => c.originalName === name);
 
@@ -430,6 +534,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                     updatedChapters[existingIndex] = {
                         ...existingChapter,
                         file: file,
+                        rawOriginalFile: rawFile,
                         script: chosenScript,
                         scriptFileName: chosenScriptName,
                         rawText: chosenRawText,
@@ -440,6 +545,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                         id: Math.random().toString(36).substr(2, 9),
                         originalName: name,
                         file: file,
+                        rawOriginalFile: rawFile,
                         displayName: displayName,
                         chapterNumber: number,
                         script: defaultScript, // Automatically assign matching script
@@ -489,60 +595,98 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
       onChapterSelect(chapter, 'webtoon');
   };
 
-  const downloadChapter = async (e: React.MouseEvent, chapter: MangaChapter) => {
+  const handleDownloadClick = (e: React.MouseEvent, chapter: MangaChapter) => {
     e.stopPropagation();
-    
-    const hasEdits = (chapter.placedTexts && Object.keys(chapter.placedTexts).length > 0) || 
-                     (chapter.drawings && Object.keys(chapter.drawings).length > 0);
+    setDownloadModalChapter(chapter);
+  };
 
-    // If no edits, just download the original file blob
-    if (!hasEdits) {
-        const url = URL.createObjectURL(chapter.file);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = chapter.originalName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        setChapters(prev => prev.map(c => c.id === chapter.id ? { ...c, isExported: true } : c));
-        return;
-    }
+  const handleExecuteDownload = async (chapter: MangaChapter, format: 'zip' | 'pdf') => {
+    const hasEdits =
+      (chapter.placedTexts && Object.keys(chapter.placedTexts).length > 0) ||
+      (chapter.drawings && Object.keys(chapter.drawings).length > 0);
 
-    setProcessingState({ id: chapter.id, percent: 0 });
+    if (format === 'zip') {
+      setProcessingState({ id: chapter.id, percent: 0, message: 'Creating watermarked ZIP...' });
 
-    try {
+      try {
         const newZipBlob = await generateEditedZip(
-            chapter.file, 
-            chapter.placedTexts || {}, 
-            chapter.drawings || {},
-            (percent) => setProcessingState({ id: chapter.id, percent })
+          chapter.file,
+          chapter.placedTexts || {},
+          chapter.drawings || {},
+          (percent) =>
+            setProcessingState({
+              id: chapter.id,
+              percent,
+              message: `Watermarking ZIP (${percent}%)...`
+            })
         );
 
         if (newZipBlob) {
-            const url = URL.createObjectURL(newZipBlob);
-            const a = document.createElement('a');
-            a.href = url;
-            
-            let downloadName = `Chapter ${chapter.chapterNumber}.zip`;
-            if (chapter.chapterNumber === 999999) {
-                downloadName = chapter.originalName;
-            }
-            
-            a.download = downloadName;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-            setChapters(prev => prev.map(c => c.id === chapter.id ? { ...c, isExported: true } : c));
+          const url = URL.createObjectURL(newZipBlob);
+          const a = document.createElement('a');
+          a.href = url;
+
+          let downloadName = `Chapter ${chapter.chapterNumber}.zip`;
+          if (chapter.chapterNumber === 999999 || !chapter.chapterNumber) {
+            downloadName = chapter.originalName;
+          }
+
+          a.download = downloadName.endsWith('.zip') ? downloadName : `${downloadName}.zip`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          setChapters((prev) =>
+            prev.map((c) => (c.id === chapter.id ? { ...c, isExported: true } : c))
+          );
         } else {
-            alert("Failed to create ZIP.");
+          alert('Failed to create ZIP.');
         }
-    } catch (err) {
+      } catch (err) {
         console.error(err);
-        alert("Error during processing.");
-    } finally {
+        alert('Error during ZIP processing.');
+      } finally {
         setProcessingState(null);
+      }
+    } else if (format === 'pdf') {
+      // PDF export with custom page heights - zero cut-offs
+      setProcessingState({ id: chapter.id, percent: 0, message: 'Preparing PDF pages...' });
+
+      try {
+        const pdfBlob = await generateChapterPdf(
+          chapter.file,
+          chapter.placedTexts || {},
+          chapter.drawings || {},
+          (percent, message) => setProcessingState({ id: chapter.id, percent, message })
+        );
+
+        if (pdfBlob) {
+          const url = URL.createObjectURL(pdfBlob);
+          const a = document.createElement('a');
+          a.href = url;
+
+          let chapBase =
+            chapter.chapterNumber !== undefined && chapter.chapterNumber < 9999
+              ? `Chapter ${chapter.chapterNumber}`
+              : chapter.displayName || chapter.originalName.replace(/\.zip$/i, '');
+
+          a.download = `${chapBase}.pdf`;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          setChapters((prev) =>
+            prev.map((c) => (c.id === chapter.id ? { ...c, isExported: true } : c))
+          );
+        } else {
+          alert('Failed to create PDF.');
+        }
+      } catch (err) {
+        console.error(err);
+        alert('Error during PDF processing.');
+      } finally {
+        setProcessingState(null);
+      }
     }
   };
 
@@ -554,10 +698,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
 
       {/* Import Loading Screen */}
       {isImporting && (
-        <div className="absolute inset-0 z-50 bg-black/80 flex flex-col items-center justify-center rounded-2xl backdrop-blur-sm">
-            <Loader2 className="w-12 h-12 text-green-500 animate-spin mb-4" />
-            <h3 className="text-xl font-bold text-white">Importing Chapters...</h3>
-            <p className="text-gray-400 mt-2">Extracting and organizing files</p>
+        <div className="absolute inset-0 z-50 bg-black/85 flex flex-col items-center justify-center p-6 rounded-2xl backdrop-blur-md animate-in fade-in duration-200">
+            <Loader2 className="w-12 h-12 text-emerald-400 animate-spin mb-4" />
+            <h3 className="text-xl font-bold text-white text-center">Processing Chapters...</h3>
+            <p className="text-slate-300 text-sm mt-2 text-center max-w-sm font-medium">{importStatusMessage}</p>
         </div>
       )}
 
@@ -610,34 +754,60 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
 
       <div className="bg-black/60 backdrop-blur-md p-6 rounded-2xl shadow-2xl mb-6 border border-white/20">
         <div className="flex justify-between items-center mb-4">
-            <h1 className="text-2xl sm:text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight truncate mr-2">
               MangaFlow Studio
             </h1>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setInputKeyValue(importApiKey);
-                setShowKeyText(false);
-                setKeySaveSuccess(false);
-                setIsApiKeyModalOpen(true);
-              }}
-              className={`relative flex items-center justify-center w-8 h-8 rounded-lg border transition-all active:scale-95 shadow-sm ${
-                importApiKey.trim()
-                  ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-300 shadow-amber-500/10'
-                  : 'bg-slate-800/80 border-slate-700/80 hover:bg-slate-700/80 text-gray-400'
-              }`}
-              title={importApiKey.trim() ? "Gemini API Key (Saved)" : "Configure Gemini API Key"}
-              aria-label="Gemini API Key Settings"
-            >
-              <span className="text-sm select-none leading-none">🔑</span>
-              {importApiKey.trim() && (
-                <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Target Page Count Input */}
+              <div 
+                className="flex items-center bg-slate-900/80 border border-slate-700/80 hover:border-slate-600 rounded-lg px-2 py-1 shadow-sm transition-all"
+                title="Target Page Count per Chapter (0 = Original Pages, >0 = Auto Merge/Slice)"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <span className="text-xs text-slate-400 font-medium mr-1.5 flex items-center gap-1 select-none">
+                  <span>📄</span>
+                  <span className="hidden sm:inline text-[11px] text-slate-400">Pages:</span>
                 </span>
-              )}
-            </button>
+                <input
+                  type="number"
+                  min="0"
+                  max="500"
+                  step="1"
+                  value={targetPageCount === 0 ? '' : targetPageCount}
+                  placeholder="0"
+                  onChange={(e) => handleTargetPageCountChange(e.target.value)}
+                  className="w-10 sm:w-12 bg-slate-800 text-white text-center text-xs font-mono font-bold rounded px-1 py-0.5 border border-slate-700 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 placeholder-slate-500"
+                  aria-label="Target Pages Per Chapter"
+                />
+              </div>
+
+              {/* API Key Button */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setInputKeyValue(importApiKey);
+                  setShowKeyText(false);
+                  setKeySaveSuccess(false);
+                  setIsApiKeyModalOpen(true);
+                }}
+                className={`relative flex items-center justify-center w-8 h-8 rounded-lg border transition-all active:scale-95 shadow-sm ${
+                  importApiKey.trim()
+                    ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-300 shadow-amber-500/10'
+                    : 'bg-slate-800/80 border-slate-700/80 hover:bg-slate-700/80 text-gray-400'
+                }`}
+                title={importApiKey.trim() ? "Gemini API Key (Saved)" : "Configure Gemini API Key"}
+                aria-label="Gemini API Key Settings"
+              >
+                <span className="text-sm select-none leading-none">🔑</span>
+                {importApiKey.trim() && (
+                  <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                  </span>
+                )}
+              </button>
+            </div>
         </div>
         <div 
           onClick={() => fileInputRef.current?.click()}
@@ -674,7 +844,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
                 deleteConfirmId={deleteConfirmId}
                 onChapterClick={() => handleChapterClick(chapter)}
                 onChapterLongPress={() => handleChapterLongPress(chapter)}
-                onDownloadClick={(e) => downloadChapter(e, chapter)}
+                onDownloadClick={(e) => handleDownloadClick(e, chapter)}
                 onDeleteClick={(e) => handleDeleteClick(e, chapter.id)}
                 isReadModeOn={isReadModeOn}
               />
@@ -775,9 +945,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
         onTranslate={(ch) => handleStartTranslate(ch)}
         onOpenManga={(ch) => onChapterSelect(ch, 'manga')}
         onOpenManhwa={(ch) => onChapterSelect(ch, 'webtoon')}
-        onDownload={(ch) => downloadChapter(new MouseEvent('click') as any, ch)}
+        onDownload={(ch) => setDownloadModalChapter(ch)}
         onDelete={(ch) => setDeleteConfirmId(ch.id)}
         onOpenSettings={() => setIsSettingsOpen(true)}
+      />
+
+      {/* Chapter Download Format Modal (ZIP / PDF) */}
+      <ChapterDownloadModal
+        isOpen={Boolean(downloadModalChapter)}
+        chapter={downloadModalChapter}
+        onClose={() => setDownloadModalChapter(null)}
+        onSelectFormat={handleExecuteDownload}
       />
 
       {/* AI OCR Realtime Progress Modal */}

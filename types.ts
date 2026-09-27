@@ -23,6 +23,7 @@ export interface MangaChapter {
   originalName: string;
   displayName: string;
   file?: File; // Optional because it cannot be persisted in localStorage
+  rawOriginalFile?: File; // Original unmerged file before any page count reshaping
   chapterNumber: number; // For sorting
   script?: ScriptLine[]; // Flat list of all dialogues
   scriptFileName?: string; // Persist the imported script file name

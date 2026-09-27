@@ -123,9 +123,10 @@ export const ChapterActionModal: React.FC<ChapterActionModalProps> = ({
                   onClose();
                   onDownload(chapter);
                 }}
-                className="flex-1 py-2 px-3 bg-[#1E293B] hover:bg-slate-800 border border-slate-700/60 rounded-xl text-xs text-slate-300 flex items-center justify-center gap-2 transition-colors"
+                className="flex-1 py-2 px-3 bg-[#1E293B] hover:bg-slate-800 border border-slate-700/60 rounded-xl text-xs text-slate-300 flex items-center justify-center gap-1.5 transition-colors"
+                title="Download Chapter as ZIP or PDF"
               >
-                <span>📥</span> Download ZIP
+                <span>⬇️</span> Download (ZIP/PDF)
               </button>
             )}
 
