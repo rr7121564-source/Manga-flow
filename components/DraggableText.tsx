@@ -225,7 +225,9 @@ export const DraggableText = React.memo<DraggableTextProps>(({
         elementRef.current.style.top = `${y + offsetY}%`;
         elementRef.current.style.width = `${width}%`;
         elementRef.current.style.height = 'auto';
-        elementRef.current.style.transform = `translate(-50%, -50%) scale(${textScale}) rotate(${rotation}deg)`;
+        const skewX = textData.skewX || 0;
+        const skewY = textData.skewY || 0;
+        elementRef.current.style.transform = `translate(-50%, -50%) scale(${textScale}) rotate(${rotation}deg) skew(${skewX}deg, ${skewY}deg)`;
         
         elementRef.current.setAttribute('data-scale', textScale.toString());
         elementRef.current.setAttribute('data-rotation', rotation.toString());

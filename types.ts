@@ -4,6 +4,7 @@ export type ReadingMode = 'webtoon' | 'manga';
 export interface HistoryState { 
   texts: Record<string, PlacedDialogue[]>; 
   drawings: Record<string, PenStroke[]>; 
+  scriptIndex?: number;
 }
 
 export interface ScriptLine {

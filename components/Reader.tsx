@@ -2879,113 +2879,121 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
       const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
 
-      if (clickTimeoutRef.current) clearTimeout(clickTimeoutRef.current);
+      if (clickTimeoutRef.current) {
+          clearTimeout(clickTimeoutRef.current);
+          clickTimeoutRef.current = null;
+      }
       
       if (gestureState.current.longPressTriggered) {
           gestureState.current.longPressTriggered = false;
           return;
       }
 
-      let textToPaste = "TEXT"; let autoAdvance = false; let lTextToPaste: string | undefined = undefined;
-      let usedScriptIndex = scriptIndexRef.current;
-      const nextItem = getNextCleanDialogueToPaste();
-      if (nextItem.found) { 
-          textToPaste = nextItem.text; 
-          lTextToPaste = nextItem.lText;
-          autoAdvance = true; 
-          usedScriptIndex = nextItem.index;
-          scriptIndexRef.current = nextItem.index;
-      }
-      
-      const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
-      const isShortText = textToPaste.trim().split(/\s+/).length <= 3;
-      
-      const baseSettings = {
-          fontSize: defaultFontSize,
-          strokeWidth: defaultStrokeWidth,
-          backgroundColor: defaultBgColor,
-          textColor: defaultTextColor,
-          paddingX: defaultPaddingX,
-          paddingY: defaultPaddingY,
-          fontStyle: defaultFontStyle,
-          fontWeight: defaultFontWeight,
-          fontFamily: defaultFontFamily,
-          lineHeight: defaultLineHeight,
-          shape: defaultShape,
-          textAlign: defaultTextAlign,
-          lineWrap: defaultLineWrap
-      };
+      clickTimeoutRef.current = setTimeout(() => {
+          clickTimeoutRef.current = null;
 
-      // Auto-wrap long text
-      const wordCount = textToPaste.trim().split(/\s+/).length;
-      let finalLineWrap = baseSettings.lineWrap;
-      if (wordCount > 3) {
-          finalLineWrap = 4; // wrap into 4 lines roughly
-      } else {
-          finalLineWrap = 1; // single line
-      }
+          let textToPaste = "TEXT"; let autoAdvance = false; let lTextToPaste: string | undefined = undefined;
+          let usedScriptIndex = scriptIndexRef.current;
+          const nextItem = getNextCleanDialogueToPaste();
+          if (nextItem.found) { 
+              textToPaste = nextItem.text; 
+              lTextToPaste = nextItem.lText;
+              autoAdvance = true; 
+              usedScriptIndex = nextItem.index;
+              scriptIndexRef.current = nextItem.index;
+          }
+          
+          const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
+          const isShortText = textToPaste.trim().split(/\s+/).length <= 3;
+          
+          const baseSettings = {
+              fontSize: defaultFontSize,
+              strokeWidth: defaultStrokeWidth,
+              backgroundColor: defaultBgColor,
+              textColor: defaultTextColor,
+              paddingX: defaultPaddingX,
+              paddingY: defaultPaddingY,
+              fontStyle: defaultFontStyle,
+              fontWeight: defaultFontWeight,
+              fontFamily: defaultFontFamily,
+              lineHeight: defaultLineHeight,
+              shape: defaultShape,
+              textAlign: defaultTextAlign,
+              lineWrap: defaultLineWrap
+          };
 
-      const linesForCalc = typeof finalLineWrap === 'number' ? finalLineWrap : 1;
-      const calculatedWidth = calculateWidthForLines(textToPaste, linesForCalc, baseSettings.fontSize);
-      
-      // Calculate height based on font size and line height
-      const lhFactor = 1.2 + (baseSettings.lineHeight * 0.1);
-      const pixelFontSize = (baseSettings.fontSize / 100) * rect.width;
-      const estimatedHeightPx = pixelFontSize * lhFactor * linesForCalc;
-      const calculatedHeight = (estimatedHeightPx / rect.height) * 100;
+          // Auto-wrap long text
+          const wordCount = textToPaste.trim().split(/\s+/).length;
+          let finalLineWrap = baseSettings.lineWrap;
+          if (wordCount > 3) {
+              finalLineWrap = 4; // wrap into 4 lines roughly
+          } else {
+              finalLineWrap = 1; // single line
+          }
 
-      let finalBgColor: BackgroundColor = isClearModeOn ? 'transparent' : baseSettings.backgroundColor;
-      let finalTextColor: string = baseSettings.textColor;
+          const linesForCalc = typeof finalLineWrap === 'number' ? finalLineWrap : 1;
+          const calculatedWidth = calculateWidthForLines(textToPaste, linesForCalc, baseSettings.fontSize);
+          
+          // Calculate height based on font size and line height
+          const lhFactor = 1.2 + (baseSettings.lineHeight * 0.1);
+          const pixelFontSize = (baseSettings.fontSize / 100) * rect.width;
+          const estimatedHeightPx = pixelFontSize * lhFactor * linesForCalc;
+          const calculatedHeight = (estimatedHeightPx / rect.height) * 100;
 
-      if (!isClearModeOn) {
-          const sampled = samplePageColorFast(pageName, xPercent, yPercent);
-          if (sampled) {
-              finalBgColor = sampled.bgColor;
-              if (baseSettings.textColor === 'auto' || !baseSettings.textColor || baseSettings.textColor === 'black' || baseSettings.textColor === 'white') {
-                  finalTextColor = sampled.textColor;
+          let finalBgColor: BackgroundColor = isClearModeOn ? 'transparent' : baseSettings.backgroundColor;
+          let finalTextColor: string = baseSettings.textColor;
+
+          if (!isClearModeOn) {
+              const sampled = samplePageColorFast(pageName, xPercent, yPercent);
+              if (sampled) {
+                  finalBgColor = sampled.bgColor;
+                  if (baseSettings.textColor === 'auto' || !baseSettings.textColor || baseSettings.textColor === 'black' || baseSettings.textColor === 'white') {
+                      finalTextColor = sampled.textColor;
+                  }
               }
           }
-      }
 
-      const newText: PlacedDialogue = { 
-          id: Math.random().toString(36).substr(2, 9), 
-          text: formatTextCase(textToPaste, defaultTextCase), 
-          lText: lTextToPaste,
-          x: xPercent, 
-          y: yPercent, 
-          fontSize: baseSettings.fontSize, 
-          scale: defaultScale, 
-          width: defaultWidth, 
-          height: defaultHeight,
-          rotation: 0, 
-          shape: baseSettings.shape, 
-          textAlign: baseSettings.textAlign, 
-          strokeWidth: baseSettings.strokeWidth, 
-          backgroundColor: finalBgColor, 
-          textColor: finalTextColor,
-          paddingX: baseSettings.paddingX, 
-          paddingY: baseSettings.paddingY, 
-          fontStyle: baseSettings.fontStyle, 
-          fontWeight: baseSettings.fontWeight, 
-          fontFamily: baseSettings.fontFamily, 
-          lineHeight: baseSettings.lineHeight 
-      };
-      const updatedTexts = { ...placedTexts, [pageName]: [...(placedTexts[pageName] || []), newText] };
-      setPlacedTexts(updatedTexts); 
-      addToHistory(updatedTexts, drawings); 
-      setSelectedTextId(newText.id); 
-      setSelectedPageName(pageName); 
-      setIsTextToolsMinimized(true); 
-      if (activePreset) setActivePresetId(activePreset.id);
-      if (autoAdvance) {
-          setCurrentScriptIndex(prev => {
-              let nextIdx = Math.max(prev, usedScriptIndex) + 1;
-              while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
-                  nextIdx++;
-              }
-              return Math.min(nextIdx, scriptLines.length);
-          });
-      } 
+          const newText: PlacedDialogue = { 
+              id: Math.random().toString(36).substr(2, 9), 
+              text: formatTextCase(textToPaste, defaultTextCase), 
+              lText: lTextToPaste,
+              x: xPercent, 
+              y: yPercent, 
+              fontSize: baseSettings.fontSize, 
+              scale: defaultScale, 
+              width: defaultWidth, 
+              height: defaultHeight,
+              rotation: 0, 
+              shape: baseSettings.shape, 
+              textAlign: baseSettings.textAlign, 
+              strokeWidth: baseSettings.strokeWidth, 
+              backgroundColor: finalBgColor, 
+              textColor: finalTextColor,
+              paddingX: baseSettings.paddingX, 
+              paddingY: baseSettings.paddingY, 
+              fontStyle: baseSettings.fontStyle, 
+              fontWeight: baseSettings.fontWeight, 
+              fontFamily: baseSettings.fontFamily, 
+              lineHeight: baseSettings.lineHeight 
+          };
+          const currentPlaced = placedTextsRef.current;
+          const updatedTexts = { ...currentPlaced, [pageName]: [...(currentPlaced[pageName] || []), newText] };
+          setPlacedTexts(updatedTexts); 
+          addToHistory(updatedTexts, drawingsRef.current); 
+          setSelectedTextId(newText.id); 
+          setSelectedPageName(pageName); 
+          setIsTextToolsMinimized(true); 
+          if (activePreset) setActivePresetId(activePreset.id);
+          if (autoAdvance) {
+              setCurrentScriptIndex(prev => {
+                  let nextIdx = Math.max(prev, usedScriptIndex) + 1;
+                  while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
+                      nextIdx++;
+                  }
+                  return Math.min(nextIdx, scriptLines.length);
+              });
+          }
+      }, 250);
   };
 
   const handleLongPress = (clientX: number, clientY: number, pageName: string, target: HTMLElement) => {
@@ -3051,6 +3059,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
       if (activePreset) setActivePresetId(activePreset.id);
       
+      setSelectedTextId(null);
+      setSelectedPageName(null);
+
       setPendingTextPosition({ pageName, x, y }); 
       setEditingTextValue(''); 
       setIsEditingText(true); 
