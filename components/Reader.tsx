@@ -847,6 +847,113 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [isFiltersActive, setIsFiltersActive] = useState<boolean>(false);
   const [applyFiltersToAll, setApplyFiltersToAll] = useState<boolean>(true);
 
+  // Focus Spotlight Rectangle Mask State
+  const [isSpotlightEnabled, setIsSpotlightEnabled] = useState<boolean>(false);
+  const [isSpotlightLocked, setIsSpotlightLocked] = useState<boolean>(false);
+  const [spotlightPos, setSpotlightPos] = useState<{ x: number; y: number; width: number; height: number }>(() => {
+    try {
+      const saved = localStorage.getItem('mangaFlow_spotlightPos');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed.x === 'number' && typeof parsed.width === 'number') {
+          return parsed;
+        }
+      }
+    } catch {}
+    const vw = typeof window !== 'undefined' ? (window.innerWidth || 800) : 800;
+    const vh = typeof window !== 'undefined' ? (window.innerHeight || 600) : 600;
+    const w = Math.min(320, vw * 0.8);
+    const h = Math.min(220, vh * 0.4);
+    return { x: (vw - w) / 2, y: (vh - h) / 2, width: w, height: h };
+  });
+  const [isDraggingSpotlight, setIsDraggingSpotlight] = useState<boolean>(false);
+  const [spotlightDragMode, setSpotlightDragMode] = useState<'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w' | null>(null);
+  const spotlightStartRef = useRef<{ startX: number; startY: number; initialX: number; initialY: number; initialW: number; initialH: number }>({
+    startX: 0, startY: 0, initialX: 100, initialY: 200, initialW: 320, initialH: 220
+  });
+
+  const handleSpotlightPointerDown = (e: React.PointerEvent, mode: 'move' | 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w') => {
+    e.stopPropagation();
+    e.preventDefault();
+
+    setIsDraggingSpotlight(true);
+    setSpotlightDragMode(mode);
+
+    spotlightStartRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      initialX: spotlightPos.x,
+      initialY: spotlightPos.y,
+      initialW: spotlightPos.width,
+      initialH: spotlightPos.height
+    };
+  };
+
+  useEffect(() => {
+    if (!isDraggingSpotlight) return;
+
+    const onPointerMove = (e: PointerEvent) => {
+      const mode = spotlightDragMode;
+      if (!mode) return;
+
+      const dx = e.clientX - spotlightStartRef.current.startX;
+      const dy = e.clientY - spotlightStartRef.current.startY;
+      const { initialX, initialY, initialW, initialH } = spotlightStartRef.current;
+
+      const minSize = 40;
+      const vw = window.innerWidth || 800;
+      const vh = window.innerHeight || 600;
+
+      let newX = initialX;
+      let newY = initialY;
+      let newW = initialW;
+      let newH = initialH;
+
+      if (mode === 'move') {
+        newX = Math.max(0, Math.min(vw - initialW, initialX + dx));
+        newY = Math.max(0, Math.min(vh - initialH, initialY + dy));
+      } else {
+        if (mode.includes('e')) {
+          newW = Math.max(minSize, Math.min(vw - initialX, initialW + dx));
+        }
+        if (mode.includes('s')) {
+          newH = Math.max(minSize, Math.min(vh - initialY, initialH + dy));
+        }
+        if (mode.includes('w')) {
+          const possibleW = Math.max(minSize, initialW - dx);
+          newX = initialX + (initialW - possibleW);
+          newW = possibleW;
+        }
+        if (mode.includes('n')) {
+          const possibleH = Math.max(minSize, initialH - dy);
+          newY = initialY + (initialH - possibleH);
+          newH = possibleH;
+        }
+      }
+
+      const nextPos = { x: newX, y: newY, width: newW, height: newH };
+      setSpotlightPos(nextPos);
+      try {
+        localStorage.setItem('mangaFlow_spotlightPos', JSON.stringify(nextPos));
+      } catch {}
+    };
+
+    const onPointerUp = () => {
+      setIsDraggingSpotlight(false);
+      setSpotlightDragMode(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [isDraggingSpotlight, spotlightDragMode]);
+
   const [activeTool, setActiveTool] = useState<'brush' | 'eraser' | 'lasso'>('lasso');
   const [brushSize, setBrushSize] = useState(20);
   const [isResizingBrush, setIsResizingBrush] = useState(false);
@@ -859,7 +966,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showSizeMenu, setShowSizeMenu] = useState(false);
   const [showQuickActions, setShowQuickActions] = useState(false);
-  const [removePageGap, setRemovePageGap] = useState(true);
+  const [removePageGap, setRemovePageGap] = useState(false);
 
   // Tools Menu Long Press
   const adjustmentLongPressTimer = useRef<NodeJS.Timeout | null>(null);
@@ -904,6 +1011,30 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       return false;
     }
   });
+
+  // Clear Mode State (pasting transparent text box background)
+  const [isClearModeOn, setIsClearModeOn] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mangaFlow_isClearModeOn') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const toggleClearMode = () => {
+    setIsClearModeOn(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('mangaFlow_isClearModeOn', String(next));
+      } catch {}
+      if (selectedTextId && selectedPageName) {
+        handleUpdateText(selectedPageName, selectedTextId, {
+          backgroundColor: next ? 'transparent' : 'auto'
+        }, true);
+      }
+      return next;
+    });
+  };
 
   // Available Scripts Batch Dialogues Delete Modal State
   const [batchDeleteScriptName, setBatchDeleteScriptName] = useState<string | null>(null);
@@ -2550,6 +2681,80 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
   };
 
+  const samplePageColorFast = (pageName: string, xPct: number, yPct: number): { bgColor: BackgroundColor; textColor: string } | null => {
+    try {
+      const pageEl = pageRefs.current[pageName];
+      if (!pageEl) return null;
+      const img = pageEl.querySelector('img') as HTMLImageElement | null;
+      if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+
+      ctx.drawImage(img, 0, 0);
+
+      let startX = Math.floor((xPct / 100) * w);
+      let startY = Math.floor((yPct / 100) * h);
+
+      startX = Math.max(0, Math.min(w - 1, startX));
+      startY = Math.max(0, Math.min(h - 1, startY));
+
+      const getBrightness = (red: number, green: number, blue: number) => (red * 299 + green * 587 + blue * 114) / 1000;
+
+      let sumR = 0, sumG = 0, sumB = 0, sampleCount = 0;
+      const sampleData = ctx.getImageData(Math.max(0, startX - 1), Math.max(0, startY - 1), Math.min(3, w - startX), Math.min(3, h - startY)).data;
+      for (let i = 0; i < sampleData.length; i += 4) {
+        sumR += sampleData[i];
+        sumG += sampleData[i + 1];
+        sumB += sampleData[i + 2];
+        sampleCount++;
+      }
+
+      if (sampleCount === 0) return null;
+
+      let avgR = Math.round(sumR / sampleCount);
+      let avgG = Math.round(sumG / sampleCount);
+      let avgB = Math.round(sumB / sampleCount);
+
+      if (getBrightness(avgR, avgG, avgB) < 90) {
+        let found = false;
+        for (let radius = 2; radius <= 20; radius += 3) {
+          for (let dx = -radius; dx <= radius; dx += radius) {
+            for (let dy = -radius; dy <= radius; dy += radius) {
+              const tx = Math.max(0, Math.min(w - 1, startX + dx));
+              const ty = Math.max(0, Math.min(h - 1, startY + dy));
+              const pData = ctx.getImageData(tx, ty, 1, 1).data;
+              if (getBrightness(pData[0], pData[1], pData[2]) >= 90) {
+                avgR = pData[0];
+                avgG = pData[1];
+                avgB = pData[2];
+                found = true;
+                break;
+              }
+            }
+            if (found) break;
+          }
+          if (found) break;
+        }
+      }
+
+      const brightness = getBrightness(avgR, avgG, avgB);
+      const isDark = brightness < 128;
+      const toHex = (n: number) => n.toString(16).padStart(2, '0');
+      const hexBg = `#${toHex(avgR)}${toHex(avgG)}${toHex(avgB)}`;
+      const autoText = isDark ? '#ffffff' : '#000000';
+
+      return { bgColor: hexBg, textColor: autoText };
+    } catch {
+      return null;
+    }
+  };
+
   const handleImageClick = async (e: React.MouseEvent, pageName: string) => {
       // Logic for deselection: If we were dragging text, don't deselect.
       if (gestureState.current.isDragging || gestureState.current.isPinching || gestureState.current.isDraggingText || (gestureState.current as any).justFinishedDragging || isDrawingMode) return;
@@ -2729,48 +2934,58 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const estimatedHeightPx = pixelFontSize * lhFactor * linesForCalc;
       const calculatedHeight = (estimatedHeightPx / rect.height) * 100;
 
-      clickTimeoutRef.current = setTimeout(() => {
-          const newText: PlacedDialogue = { 
-              id: Math.random().toString(36).substr(2, 9), 
-              text: formatTextCase(textToPaste, defaultTextCase), 
-              lText: lTextToPaste,
-              x: xPercent, 
-              y: yPercent, 
-              fontSize: baseSettings.fontSize, 
-              scale: defaultScale, 
-              width: defaultWidth, 
-              height: defaultHeight,
-              rotation: 0, 
-              shape: baseSettings.shape, 
-              textAlign: baseSettings.textAlign, 
-              strokeWidth: baseSettings.strokeWidth, 
-              backgroundColor: baseSettings.backgroundColor, 
-              textColor: baseSettings.textColor,
-              paddingX: baseSettings.paddingX, 
-              paddingY: baseSettings.paddingY, 
-              fontStyle: baseSettings.fontStyle, 
-              fontWeight: baseSettings.fontWeight, 
-              fontFamily: baseSettings.fontFamily, 
-              lineHeight: baseSettings.lineHeight 
-          };
-          const updatedTexts = { ...placedTexts, [pageName]: [...(placedTexts[pageName] || []), newText] };
-          setPlacedTexts(updatedTexts); 
-          addToHistory(updatedTexts, drawings); 
-          setSelectedTextId(newText.id); 
-          setSelectedPageName(pageName); 
-          setIsTextToolsMinimized(true); 
-          if (activePreset) setActivePresetId(activePreset.id);
-          if (autoAdvance) {
-              setCurrentScriptIndex(prev => {
-                  let nextIdx = Math.max(prev, usedScriptIndex) + 1;
-                  while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
-                      nextIdx++;
-                  }
-                  return Math.min(nextIdx, scriptLines.length);
-              });
+      let finalBgColor: BackgroundColor = isClearModeOn ? 'transparent' : baseSettings.backgroundColor;
+      let finalTextColor: string = baseSettings.textColor;
+
+      if (!isClearModeOn) {
+          const sampled = samplePageColorFast(pageName, xPercent, yPercent);
+          if (sampled) {
+              finalBgColor = sampled.bgColor;
+              if (baseSettings.textColor === 'auto' || !baseSettings.textColor || baseSettings.textColor === 'black' || baseSettings.textColor === 'white') {
+                  finalTextColor = sampled.textColor;
+              }
           }
-          clickTimeoutRef.current = null;
-      }, 250); 
+      }
+
+      const newText: PlacedDialogue = { 
+          id: Math.random().toString(36).substr(2, 9), 
+          text: formatTextCase(textToPaste, defaultTextCase), 
+          lText: lTextToPaste,
+          x: xPercent, 
+          y: yPercent, 
+          fontSize: baseSettings.fontSize, 
+          scale: defaultScale, 
+          width: defaultWidth, 
+          height: defaultHeight,
+          rotation: 0, 
+          shape: baseSettings.shape, 
+          textAlign: baseSettings.textAlign, 
+          strokeWidth: baseSettings.strokeWidth, 
+          backgroundColor: finalBgColor, 
+          textColor: finalTextColor,
+          paddingX: baseSettings.paddingX, 
+          paddingY: baseSettings.paddingY, 
+          fontStyle: baseSettings.fontStyle, 
+          fontWeight: baseSettings.fontWeight, 
+          fontFamily: baseSettings.fontFamily, 
+          lineHeight: baseSettings.lineHeight 
+      };
+      const updatedTexts = { ...placedTexts, [pageName]: [...(placedTexts[pageName] || []), newText] };
+      setPlacedTexts(updatedTexts); 
+      addToHistory(updatedTexts, drawings); 
+      setSelectedTextId(newText.id); 
+      setSelectedPageName(pageName); 
+      setIsTextToolsMinimized(true); 
+      if (activePreset) setActivePresetId(activePreset.id);
+      if (autoAdvance) {
+          setCurrentScriptIndex(prev => {
+              let nextIdx = Math.max(prev, usedScriptIndex) + 1;
+              while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
+                  nextIdx++;
+              }
+              return Math.min(nextIdx, scriptLines.length);
+          });
+      } 
   };
 
   const handleLongPress = (clientX: number, clientY: number, pageName: string, target: HTMLElement) => {
@@ -2969,7 +3184,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
   };
 
-  const saveEditedText = () => { 
+  const saveEditedText = async () => { 
       if (editingScriptIndex !== null) { 
           const targetScriptName = editingScriptTargetName || currentScriptChapterId;
 
@@ -3050,6 +3265,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               lineWrap: defaultLineWrap
           };
 
+          let finalBgColor: BackgroundColor = isClearModeOn ? 'transparent' : baseSettings.backgroundColor;
+          let finalTextColor: string = baseSettings.textColor;
+
+          if (!isClearModeOn) {
+              const sampled = samplePageColorFast(pendingTextPosition.pageName, pendingTextPosition.x, pendingTextPosition.y);
+              if (sampled) {
+                  finalBgColor = sampled.bgColor;
+                  if (baseSettings.textColor === 'auto' || !baseSettings.textColor || baseSettings.textColor === 'black' || baseSettings.textColor === 'white') {
+                      finalTextColor = sampled.textColor;
+                  }
+              }
+          }
+
           let finalLineWrap = baseSettings.lineWrap;
           if (wordCount > 3) {
               finalLineWrap = 4;
@@ -3070,7 +3298,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
               strokeWidth: baseSettings.strokeWidth, 
-              backgroundColor: baseSettings.backgroundColor, 
+              backgroundColor: finalBgColor, 
+              textColor: finalTextColor,
               paddingX: baseSettings.paddingX, 
               paddingY: baseSettings.paddingY, 
               fontStyle: baseSettings.fontStyle, 
@@ -4241,44 +4470,34 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       >
                           <span className="text-base leading-none select-none">🎭</span>
                       </button>
-                      <button 
-                          onClick={() => setRemovePageGap(!removePageGap)} 
-                          className={`p-2 rounded-full transition-all active:scale-95 ${removePageGap ? 'bg-white/30 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
-                          title="Toggle Page Gap"
-                      >
-                          {removePageGap ? <UnfoldVertical className="w-5 h-5" /> : <FoldVertical className="w-5 h-5" />}
-                      </button>
-                      <button 
-                          onPointerDown={(e) => {
-                              adjustmentLongPressHandled.current = false;
-                              adjustmentLongPressTimer.current = setTimeout(() => {
-                                  adjustmentLongPressHandled.current = true;
-                                  setIsDrawingMode(false); setIsShapeMode(false); setShowAdjustments(true);
-                              }, 500);
-                          }}
-                          onPointerUp={() => {
-                              if (adjustmentLongPressTimer.current) {
-                                  clearTimeout(adjustmentLongPressTimer.current);
-                                  adjustmentLongPressTimer.current = null;
-                              }
-                              if (!adjustmentLongPressHandled.current) {
-                                  setIsFiltersActive(prev => !prev);
-                              }
-                          }}
-                          onPointerLeave={() => {
-                              if (adjustmentLongPressTimer.current) {
-                                  clearTimeout(adjustmentLongPressTimer.current);
-                                  adjustmentLongPressTimer.current = null;
-                              }
-                          }}
-                          onClick={(e) => {
-                              e.preventDefault();
-                          }}
-                          className={`p-2 rounded-full transition-all active:scale-95 ${showAdjustments ? 'bg-white/30 text-white' : (isFiltersActive ? 'bg-blue-600 border border-blue-400 text-white' : 'text-white/80 hover:bg-white/20 hover:text-white')}`}
-                          title="Page Adjustments"
-                      >
-                          <SlidersHorizontal className="w-5 h-5" />
-                      </button>
+                      {(() => {
+                          const isAdjustmentActive = isSpotlightEnabled || showAdjustments || isFiltersActive || isCleanupMode;
+                          return (
+                              <button 
+                                  onClick={(e) => {
+                                      e.preventDefault();
+                                      if (isAdjustmentActive) {
+                                          setIsSpotlightEnabled(false);
+                                          setShowAdjustments(false);
+                                          setIsFiltersActive(false);
+                                          setIsCleanupMode(false);
+                                      } else {
+                                          setIsDrawingMode(false);
+                                          setIsShapeMode(false);
+                                          setShowAdjustments(true);
+                                      }
+                                  }}
+                                  className={`p-2 rounded-full transition-all active:scale-95 ${
+                                      isSpotlightEnabled 
+                                          ? 'bg-amber-500 text-white shadow-md shadow-amber-500/40 ring-1 ring-amber-300' 
+                                          : (isAdjustmentActive ? 'bg-blue-600 text-white shadow-md shadow-blue-600/40 ring-1 ring-blue-400' : 'text-white/80 hover:bg-white/20 hover:text-white')
+                                  }`}
+                                  title={isSpotlightEnabled ? "Focus Mask ON (Click to turn OFF)" : (isAdjustmentActive ? "Page Adjustments Active (Click to turn OFF)" : "Open Page Adjustments")}
+                              >
+                                  <SlidersHorizontal className="w-5 h-5" />
+                              </button>
+                          );
+                      })()}
 
                       <div className="w-px h-5 bg-white/20 mx-1" />
 
@@ -4303,33 +4522,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <Copy className="w-5 h-5"/>
                       </button>
                       
-                      <div className="relative">
-                          <button 
-                              onClick={() => setActiveStyleDropdown(activeStyleDropdown === 'bgColor' ? null : 'bgColor')} 
-                              className="w-9 h-9 flex justify-center items-center text-white/80 rounded-full hover:bg-white/20 hover:text-white transition-all active:scale-95 relative overflow-hidden group shrink-0" 
-                              title="Change Background Color"
-                          >
-                              <span className="font-bold text-sm relative z-10 font-mono">
-                                  {bgColorDisplay === 'white' ? 'W' : bgColorDisplay === 'black' ? 'B' : bgColorDisplay === 'auto' ? 'A' : 'C'}
-                              </span>
-                              <div className="absolute inset-0 z-0 flex items-center justify-center opacity-40 group-hover:opacity-60 transition-opacity">
-                                  {bgColorDisplay === 'white' && <div className="w-full h-full bg-white opacity-20" />}
-                                  {bgColorDisplay === 'black' && <div className="w-full h-full bg-black opacity-40" />}
-                                  {bgColorDisplay === 'transparent' && <div className="w-full h-full bg-transparent" />}
-                                  {bgColorDisplay === 'auto' && <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-500 opacity-30" />}
-                                  {bgColorDisplay !== 'white' && bgColorDisplay !== 'black' && bgColorDisplay !== 'transparent' && bgColorDisplay !== 'auto' && <div className="w-full h-full opacity-50" style={{backgroundColor: bgColorDisplay as string}} />}
-                              </div>
-                          </button>
-
-                          {activeStyleDropdown === 'bgColor' && (
-                              <div className="absolute top-full mt-2 left-1/2 -translate-x-1/2 bg-slate-900/95 backdrop-blur-md border border-white/10 p-1.5 rounded-xl shadow-2xl flex items-center gap-1 z-[2600] animate-in fade-in slide-in-from-top-1 duration-150">
-                                  <button onClick={() => handleSetBgColor('white')} className="px-2.5 py-1 text-xs font-bold text-black bg-white rounded-lg hover:bg-neutral-200 active:scale-95 transition-all">W</button>
-                                  <button onClick={() => handleSetBgColor('black')} className="px-2.5 py-1 text-xs font-bold text-white bg-black border border-white/20 rounded-lg hover:bg-neutral-900 active:scale-95 transition-all">B</button>
-                                  <button onClick={() => handleSetBgColor('auto')} className="px-2.5 py-1 text-xs font-bold text-white bg-gradient-to-br from-blue-500 to-purple-500 rounded-lg hover:opacity-90 active:scale-95 transition-all">A</button>
-                                  <button onClick={() => handleSetBgColor('transparent')} className="px-2.5 py-1 text-xs font-bold text-white bg-transparent border border-white/10 rounded-lg hover:bg-white/10 active:scale-95 transition-all">C</button>
-                              </div>
-                          )}
-                      </div>
+                      <button 
+                          onClick={(e) => {
+                              e.preventDefault();
+                              toggleClearMode();
+                          }} 
+                          className={`w-9 h-9 flex justify-center items-center rounded-full transition-all active:scale-95 shrink-0 ${
+                              isClearModeOn 
+                                  ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/40 ring-1 ring-emerald-400 font-extrabold border border-emerald-300' 
+                                  : 'text-white/80 hover:bg-white/20 hover:text-white'
+                          }`} 
+                          title={isClearModeOn ? "Clear Mode ON (Click to turn OFF)" : "Clear Mode OFF (Click to turn ON - Paste transparent)"}
+                      >
+                          <span className="font-extrabold text-base relative z-10 font-mono">C</span>
+                      </button>
 
                       <div className="relative">
                           <button 
@@ -4414,6 +4620,62 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   </div>
 
                   <div className="h-px bg-gray-850" />
+
+                  {/* Rectangle Focus Spotlight Section */}
+                  <div className="flex flex-col gap-1.5 p-2 bg-gray-900/40 rounded-xl border border-gray-800/60">
+                      <div className="flex items-center justify-between">
+                          <div className="flex flex-col">
+                              <span className="text-xs font-bold text-gray-200 uppercase tracking-wide">Rectangle Focus Mask</span>
+                              <span className="text-[10px] text-gray-400 max-w-[180px]">Blackout screen except moveable focus rectangle</span>
+                          </div>
+                          <button 
+                            onClick={() => {
+                              setIsSpotlightEnabled(!isSpotlightEnabled);
+                            }}
+                            className={`w-10 h-5 rounded-full relative transition-colors ${isSpotlightEnabled ? 'bg-amber-500' : 'bg-gray-700'}`}
+                          >
+                            <div className={`absolute top-1 w-3 h-3 rounded-full bg-white transition-all ${isSpotlightEnabled ? 'left-6' : 'left-1'}`} />
+                          </button>
+                      </div>
+                      {isSpotlightEnabled && (
+                        <div className="mt-1 pt-1.5 border-t border-gray-800 flex items-center justify-between gap-2">
+                          {isSpotlightLocked ? (
+                            <span className="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
+                              <span>🔒</span> Position Fixed
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-amber-300 font-medium">
+                              ✨ Drag / Resize Mask
+                            </span>
+                          )}
+                          <div className="flex items-center gap-1.5">
+                            {isSpotlightLocked && (
+                              <button 
+                                onClick={() => setIsSpotlightLocked(false)}
+                                className="text-[10px] bg-amber-500/20 text-amber-300 font-bold px-2 py-0.5 rounded-md border border-amber-500/30 hover:bg-amber-500/30 transition-all active:scale-95 flex items-center gap-1"
+                              >
+                                <span>✏️ Unlock</span>
+                              </button>
+                            )}
+                            <button
+                              onClick={() => {
+                                const vw = window.innerWidth || 800;
+                                const vh = window.innerHeight || 600;
+                                const w = Math.min(320, vw * 0.8);
+                                const h = Math.min(220, vh * 0.4);
+                                const defaultPos = { x: (vw - w) / 2, y: (vh - h) / 2, width: w, height: h };
+                                setSpotlightPos(defaultPos);
+                                try { localStorage.setItem('mangaFlow_spotlightPos', JSON.stringify(defaultPos)); } catch {}
+                              }}
+                              className="text-[10px] bg-slate-800 text-slate-300 hover:text-white px-2 py-0.5 rounded-md border border-white/10 transition-all active:scale-95"
+                              title="Reset Focus Mask Position to Center"
+                            >
+                              ↺ Reset
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                  </div>
 
                   {/* Clean-up Mode Section */}
                   <div className="flex flex-col gap-1.5 p-2 bg-gray-900/40 rounded-xl border border-gray-800/60">
@@ -4533,6 +4795,117 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   </div>
               </div>
           </div>
+      )}
+
+      {/* Spotlight Focus Overlay & Handles */}
+      {isSpotlightEnabled && (
+        <>
+          {/* SVG Mask cutting out spotlight rectangle */}
+          <svg className="fixed inset-0 w-full h-full pointer-events-none z-[1800]">
+            <defs>
+              <mask id="spotlight-mask-cutout">
+                {/* White fills entire screen */}
+                <rect x="0" y="0" width="100%" height="100%" fill="white" />
+                {/* Black rectangle cutout leaves transparent window to reveal underlying page */}
+                <rect 
+                  x={spotlightPos.x} 
+                  y={spotlightPos.y} 
+                  width={spotlightPos.width} 
+                  height={spotlightPos.height} 
+                  rx="6" 
+                  ry="6" 
+                  fill="black" 
+                />
+              </mask>
+            </defs>
+            {/* Black backdrop with mask */}
+            <rect 
+              x="0" 
+              y="0" 
+              width="100%" 
+              height="100%" 
+              fill="black" 
+              mask="url(#spotlight-mask-cutout)" 
+            />
+          </svg>
+
+          {/* Draggable & Resizable Spotlight Control Box (Only rendered when unlocked for editing) */}
+          {!isSpotlightLocked && (
+            <div 
+              className="fixed z-[1801] pointer-events-auto border-2 border-amber-400/80 rounded-lg shadow-[0_0_20px_rgba(245,158,11,0.25)] transition-colors group cursor-grab active:cursor-grabbing"
+              style={{
+                left: `${spotlightPos.x}px`,
+                top: `${spotlightPos.y}px`,
+                width: `${spotlightPos.width}px`,
+                height: `${spotlightPos.height}px`,
+                touchAction: 'none'
+              }}
+              onPointerDown={(e) => handleSpotlightPointerDown(e, 'move')}
+            >
+              {/* Top Control Badge: Label + Confirm Checkmark (✓ Lock) + Close (✕) */}
+              <div className="absolute -top-8 left-1/2 -translate-x-1/2 bg-slate-900/95 text-amber-300 border border-amber-400/40 px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-2 shadow-xl whitespace-nowrap select-none pointer-events-auto backdrop-blur-md">
+                <span className="text-white/90">🔍 Move/Resize</span>
+                
+                {/* Confirm Checkmark Button (✓) */}
+                <button 
+                  type="button" 
+                  onClick={(e) => { e.stopPropagation(); setIsSpotlightLocked(true); }}
+                  className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-2 py-0.5 rounded-full font-extrabold flex items-center gap-1 transition-all active:scale-95 shadow-md"
+                  title="Fix / Lock Focus Shape Here"
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                  <span>Fix</span>
+                </button>
+
+                {/* Close Button (✕) */}
+                <button 
+                  type="button" 
+                  onClick={(e) => { e.stopPropagation(); setIsSpotlightEnabled(false); }}
+                  className="hover:bg-red-500/20 text-red-400 p-0.5 rounded-full transition-colors ml-0.5"
+                  title="Turn Off Focus Mask"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {/* Corner Resize Handles */}
+              <div 
+                className="absolute -top-2 -left-2 w-4 h-4 bg-amber-400 border border-black rounded-full cursor-nwse-resize shadow touch-none active:scale-125 transition-transform"
+                onPointerDown={(e) => handleSpotlightPointerDown(e, 'nw')}
+              />
+              <div 
+                className="absolute -top-2 -right-2 w-4 h-4 bg-amber-400 border border-black rounded-full cursor-nesw-resize shadow touch-none active:scale-125 transition-transform"
+                onPointerDown={(e) => handleSpotlightPointerDown(e, 'ne')}
+              />
+              <div 
+                className="absolute -bottom-2 -left-2 w-4 h-4 bg-amber-400 border border-black rounded-full cursor-nesw-resize shadow touch-none active:scale-125 transition-transform"
+                onPointerDown={(e) => handleSpotlightPointerDown(e, 'sw')}
+              />
+              <div 
+                className="absolute -bottom-2 -right-2 w-4 h-4 bg-amber-400 border border-black rounded-full cursor-nwse-resize shadow touch-none active:scale-125 transition-transform"
+                onPointerDown={(e) => handleSpotlightPointerDown(e, 'se')}
+              />
+
+              {/* Side Edge Handles */}
+              <div 
+                className="absolute -top-1.5 left-4 right-4 h-3 cursor-ns-resize touch-none"
+                onPointerDown={(e) => handleSpotlightPointerDown(e, 'n')}
+              />
+              <div 
+                className="absolute -bottom-1.5 left-4 right-4 h-3 cursor-ns-resize touch-none"
+                onPointerDown={(e) => handleSpotlightPointerDown(e, 's')}
+              />
+              <div 
+                className="absolute top-4 bottom-4 -left-1.5 w-3 cursor-ew-resize touch-none"
+                onPointerDown={(e) => handleSpotlightPointerDown(e, 'w')}
+              />
+              <div 
+                className="absolute top-4 bottom-4 -right-1.5 w-3 cursor-ew-resize touch-none"
+                onPointerDown={(e) => handleSpotlightPointerDown(e, 'e')}
+              />
+            </div>
+          )}
+        </>
       )}
 
       {/* Shape Tool Default Settings Panel */}
@@ -4952,7 +5325,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 WebkitBackfaceVisibility: 'hidden'
             }}
         >
-            <div className={`flex relative ${removePageGap ? 'gap-0' : 'gap-2'} ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
+            <div className={`flex relative ${removePageGap ? 'gap-0' : 'gap-1'} ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
                 {(mode === 'manga' && allPages[currentPageIndex] ? [allPages[currentPageIndex]] : allPages).map((pageName) => {
                     const index = allPages.indexOf(pageName);
                     return (

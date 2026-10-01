@@ -19,7 +19,9 @@ export const detectBubbleArea = async (
 ): Promise<BubbleBounds | null> => {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = "Anonymous";
+    if (!imageUrl.startsWith('blob:') && !imageUrl.startsWith('data:')) {
+      img.crossOrigin = "Anonymous";
+    }
     img.src = imageUrl;
 
     img.onload = () => {

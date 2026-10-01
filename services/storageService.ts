@@ -1,4 +1,5 @@
 import { PlacedDialogue, TextShape, BackgroundColor, TextAlign, ReadingMode, MangaChapter, ViewState } from '../types';
+import { BubbleAutoFitSettings, DEFAULT_BUBBLE_AUTOFIT_SETTINGS } from './bubbleAutoFit';
 
 const STORAGE_KEYS = {
   SETTINGS: 'mangaFlow_globalSettings',
@@ -66,6 +67,7 @@ export interface GlobalSettings {
   presets: import('../types').TextPreset[];
   activePresetId: string | null;
   textCase?: 'uppercase' | 'lowercase' | 'sentence';
+  bubbleAutoFitSettings?: BubbleAutoFitSettings;
 }
 
 export interface ChapterProgress {
@@ -89,7 +91,8 @@ export const defaultSettings: GlobalSettings = {
   textAlign: 'center',
   presets: [],
   activePresetId: null,
-  textCase: 'uppercase'
+  textCase: 'uppercase',
+  bubbleAutoFitSettings: DEFAULT_BUBBLE_AUTOFIT_SETTINGS,
 };
 
 const safeGetItem = (key: string): string | null => {

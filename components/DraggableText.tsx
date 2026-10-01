@@ -140,7 +140,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
            }
        };
     }
-  }, [textData.backgroundColor, imageUrl, textData.x, textData.y, isGlobalDragging]);
+  }, [textData.backgroundColor, imageUrl]);
   
   const presetLongPressTimer = useRef<NodeJS.Timeout | null>(null);
   const presetLongPressHandled = useRef(false);
