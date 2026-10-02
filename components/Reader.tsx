@@ -1491,6 +1491,63 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   useEffect(() => { setFavoriteFonts(getFavoriteFonts()); }, []);
 
+  const pillDragStartRef = useRef<{ x: number; time: number } | null>(null);
+  const [pillSwipeOffset, setPillSwipeOffset] = useState(0);
+
+  const handlePillPointerDown = (e: React.PointerEvent) => {
+      e.stopPropagation();
+      pillDragStartRef.current = { x: e.clientX, time: Date.now() };
+      setPillSwipeOffset(0);
+      try {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      } catch {}
+  };
+
+  const handlePillPointerMove = (e: React.PointerEvent) => {
+      if (!pillDragStartRef.current) return;
+      e.stopPropagation();
+      const dx = e.clientX - pillDragStartRef.current.x;
+      setPillSwipeOffset(Math.max(-80, Math.min(80, dx)));
+  };
+
+  const handlePillPointerUp = (e: React.PointerEvent) => {
+      if (!pillDragStartRef.current) return;
+      e.stopPropagation();
+      try {
+          (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch {}
+
+      const dx = e.clientX - pillDragStartRef.current.x;
+      const duration = Date.now() - pillDragStartRef.current.time;
+      pillDragStartRef.current = null;
+      setPillSwipeOffset(0);
+
+      if (Math.abs(dx) > 20 || (Math.abs(dx) > 12 && duration < 250)) {
+          if (dx < 0) {
+              // Swiped Left -> Next Dialogue
+              setCurrentScriptIndex(prev => {
+                  let nextIdx = prev + 1;
+                  while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
+                      nextIdx++;
+                  }
+                  return Math.min(nextIdx, Math.max(0, scriptLines.length - 1));
+              });
+          } else {
+              // Swiped Right -> Previous Dialogue
+              setCurrentScriptIndex(prev => {
+                  let prevIdx = prev - 1;
+                  while (prevIdx >= 0 && isSfxText(scriptLines[prevIdx]?.text || '')) {
+                      prevIdx--;
+                  }
+                  return Math.max(0, prevIdx);
+              });
+          }
+      } else if (Math.abs(dx) < 8) {
+          // Simple tap -> Open full script list
+          setScriptMinimized(false);
+      }
+  };
+
   // Auto-scroll selected font into center when the font list opens
   useEffect(() => {
     if (showFontList && fontListRef.current) {
@@ -5955,7 +6012,17 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {!selectedTextId && (
           isScriptMinimized ? (
               <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[1900] pointer-events-auto transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
-                  <div className="flex items-center justify-center px-5 py-2.5 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-2xl text-white min-h-[56px] min-w-[280px] w-[92vw] max-w-md sm:max-w-lg md:max-w-xl transition-all">
+                  <div 
+                      onPointerDown={handlePillPointerDown}
+                      onPointerMove={handlePillPointerMove}
+                      onPointerUp={handlePillPointerUp}
+                      onPointerCancel={handlePillPointerUp}
+                      style={{
+                          transform: `translateX(${pillSwipeOffset}px)`,
+                          touchAction: 'none'
+                      }}
+                      className="flex items-center justify-center px-5 py-2.5 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-2xl text-white min-h-[56px] min-w-[280px] w-[92vw] max-w-md sm:max-w-lg md:max-w-xl transition-transform active:cursor-grabbing cursor-grab select-none"
+                  >
                       {scriptLines.length > 0 ? (
                           (() => {
                               const activeLine = currentScriptIndex < scriptLines.length ? scriptLines[currentScriptIndex] : null;
@@ -5979,10 +6046,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
                               return (
                                   <div 
-                                      className="w-full text-center font-bold text-white cursor-pointer line-clamp-2 break-words overflow-hidden select-none flex items-center justify-center px-1"
+                                      className="w-full text-center font-bold text-white line-clamp-2 break-words overflow-hidden select-none flex items-center justify-center px-1 pointer-events-none"
                                       style={fontStyle}
-                                      onClick={() => setScriptMinimized(false)}
-                                      title="Tap to open full script list"
+                                      title="Swipe left/right to change dialogue • Tap to open list"
                                   >
                                       {textToShow}
                                   </div>

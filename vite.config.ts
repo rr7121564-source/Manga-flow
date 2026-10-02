@@ -16,7 +16,7 @@ export default defineConfig(({ mode }) => {
         react(),
         VitePWA({
           registerType: 'autoUpdate',
-          includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'mask-icon.svg'],
+          includeAssets: ['icon.svg'],
           manifest: {
             name: 'MangaFlow Studio',
             short_name: 'MangaFlow',
@@ -96,6 +96,19 @@ export default defineConfig(({ mode }) => {
       define: {
         'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
         'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY)
+      },
+      build: {
+        outDir: 'dist',
+        emptyOutDir: true,
+        chunkSizeWarningLimit: 3000,
+        rollupOptions: {
+          output: {
+            manualChunks: {
+              vendor: ['react', 'react-dom'],
+              pdf: ['jspdf', 'pdfjs-dist'],
+            }
+          }
+        }
       },
       resolve: {
         alias: {
