@@ -3858,6 +3858,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             const pageName = pageEl.getAttribute('data-page-name');
             if (pageName) {
                 e.preventDefault(); // Prevent default browser actions (like scrolling)
+                try {
+                    pageEl.setPointerCapture(e.pointerId);
+                } catch {}
                 gestureState.current.isDrawing = true;
                 gestureState.current.drawingPageName = pageName;
 
@@ -3875,8 +3878,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 }
 
                 const rect = pageEl.getBoundingClientRect();
-                const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
-                const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
+                const rawX = ((e.clientX - rect.left) / (rect.width || 1)) * 100;
+                const rawY = ((e.clientY - rect.top) / (rect.height || 1)) * 100;
+                const xPercent = Math.max(0, Math.min(100, rawX));
+                const yPercent = Math.max(0, Math.min(100, rawY));
                 currentStrokeRef.current = [{x: xPercent, y: yPercent}];
                 
                 const canvas = canvasRefs.current[pageName];
@@ -3996,18 +4001,40 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     // High Performance Drawing & Lasso Move
     if (gestureState.current.isDrawing && gestureState.current.drawingPageName && !gestureState.current.isPinching) {
         e.preventDefault(); // Stop any scrolling while drawing
-        const pageName = gestureState.current.drawingPageName;
-        const pageEl = pageRefs.current[pageName]; 
-        const canvas = canvasRefs.current[pageName];
-        if (pageEl && canvas) {
-             const rect = pageEl.getBoundingClientRect();
-             const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
-             const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
+
+        // Dynamic page detection under pointer (allows drawing across gaps onto next page)
+        let activePageName = gestureState.current.drawingPageName;
+        let activePageEl = pageRefs.current[activePageName];
+
+        const elementAtPoint = document.elementFromPoint(e.clientX, e.clientY);
+        const hoveredPageEl = elementAtPoint?.closest('[data-page-name]') as HTMLElement | null;
+        if (hoveredPageEl) {
+            const hoveredPageName = hoveredPageEl.getAttribute('data-page-name');
+            if (hoveredPageName && hoveredPageName !== activePageName) {
+                const oldPageName = activePageName;
+                activePageName = hoveredPageName;
+                gestureState.current.drawingPageName = hoveredPageName;
+                activePageEl = hoveredPageEl;
+
+                if (oldPageName) {
+                    redrawCanvas(oldPageName);
+                }
+                currentStrokeRef.current = [];
+            }
+        }
+
+        const canvas = canvasRefs.current[activePageName];
+        if (activePageEl && canvas) {
+             const rect = activePageEl.getBoundingClientRect();
+             const rawX = ((e.clientX - rect.left) / (rect.width || 1)) * 100;
+             const rawY = ((e.clientY - rect.top) / (rect.height || 1)) * 100;
+             const xPercent = Math.max(0, Math.min(100, rawX));
+             const yPercent = Math.max(0, Math.min(100, rawY));
              const points = currentStrokeRef.current;
              
-             // Min distance filter to prevent event saturation
+             // Min distance filter to prevent event saturation & jitter
              const lastPt = points[points.length - 1];
-             if (!lastPt || Math.hypot(xPercent - lastPt.x, yPercent - lastPt.y) > 0.05) {
+             if (!lastPt || Math.hypot(xPercent - lastPt.x, yPercent - lastPt.y) > 0.12) {
                  points.push({x: xPercent, y: yPercent});
                  
                  // Schedule smooth 60fps render via requestAnimationFrame to avoid frame drops
@@ -4132,6 +4159,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   const onPointerUp = async (e: React.PointerEvent) => {
     activePointers.current.delete(e.pointerId);
+    try {
+        (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
+    } catch {}
 
     if (transformRafIdRef.current) {
         cancelAnimationFrame(transformRafIdRef.current);
