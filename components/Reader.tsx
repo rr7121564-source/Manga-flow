@@ -4001,31 +4001,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     // High Performance Drawing & Lasso Move
     if (gestureState.current.isDrawing && gestureState.current.drawingPageName && !gestureState.current.isPinching) {
         e.preventDefault(); // Stop any scrolling while drawing
-
-        // Dynamic page detection under pointer (allows drawing across gaps onto next page)
-        let activePageName = gestureState.current.drawingPageName;
-        let activePageEl = pageRefs.current[activePageName];
-
-        const elementAtPoint = document.elementFromPoint(e.clientX, e.clientY);
-        const hoveredPageEl = elementAtPoint?.closest('[data-page-name]') as HTMLElement | null;
-        if (hoveredPageEl) {
-            const hoveredPageName = hoveredPageEl.getAttribute('data-page-name');
-            if (hoveredPageName && hoveredPageName !== activePageName) {
-                const oldPageName = activePageName;
-                activePageName = hoveredPageName;
-                gestureState.current.drawingPageName = hoveredPageName;
-                activePageEl = hoveredPageEl;
-
-                if (oldPageName) {
-                    redrawCanvas(oldPageName);
-                }
-                currentStrokeRef.current = [];
-            }
-        }
-
-        const canvas = canvasRefs.current[activePageName];
-        if (activePageEl && canvas) {
-             const rect = activePageEl.getBoundingClientRect();
+        const pageName = gestureState.current.drawingPageName;
+        const pageEl = pageRefs.current[pageName]; 
+        const canvas = canvasRefs.current[pageName];
+        if (pageEl && canvas) {
+             const rect = pageEl.getBoundingClientRect();
              const rawX = ((e.clientX - rect.left) / (rect.width || 1)) * 100;
              const rawY = ((e.clientY - rect.top) / (rect.height || 1)) * 100;
              const xPercent = Math.max(0, Math.min(100, rawX));
