@@ -632,7 +632,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 whiteSpace: 'pre-wrap',
                 textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
             }}>
-                {isScrambleModeOn ? scrambleDialogueText(textData.text) : textData.text}
+                {textData.text}
             </div>
 
             {/* Serial Number Badge in Center */}

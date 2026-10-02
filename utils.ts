@@ -1526,26 +1526,12 @@ export const scrambleWord = (word: string, seed: number = 0): string => {
 
 export const scrambleDialogueText = (text: string): string => {
   if (!text) return text;
-
-  const lines = text.split(/\r?\n/);
-  return lines.map((line, lineIdx) => {
-    if (!line.trim()) return line;
-
-    // Split preserving whitespace tokens
-    const tokens = line.split(/(\s+)/);
-    let wordCounter = 0;
-    return tokens.map(token => {
-      if (/^\s+$/.test(token)) return token;
-      const seed = (lineIdx * 100) + (wordCounter * 17) + (token.length * 7);
-      wordCounter++;
-      return scrambleWord(token, seed);
-    }).join('');
-  }).join('\n');
+  return text;
 };
 
 /**
  * Gets the masked text for placed dialogues on the canvas:
- * Always displays the translated dialogue with letters randomized/scrambled.
+ * Returns normal dialogue text.
  */
 export const getMaskedText = (
   text: string, 
@@ -1553,7 +1539,7 @@ export const getMaskedText = (
   _scriptLines?: ScriptLine[]
 ): string => {
   if (!text) return text;
-  return scrambleDialogueText(text);
+  return text;
 };
 
 /**

@@ -1284,7 +1284,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       setDefaultFontSize(preset.fontSize);
       setDefaultStrokeWidth(preset.strokeWidth);
-      setDefaultBgColor(preset.backgroundColor);
       // Keep user's custom layout adjustments for padding/width/height intact
       setDefaultFontStyle(preset.fontStyle);
       setDefaultFontWeight(preset.fontWeight);
@@ -1303,7 +1302,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const updatedFields: any = {
               fontSize: preset.fontSize,
               strokeWidth: preset.strokeWidth,
-              backgroundColor: preset.backgroundColor,
               // Keep current padding values intact
               fontStyle: preset.fontStyle,
               fontWeight: preset.fontWeight,
@@ -1827,7 +1825,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const pasteDialogueAtPointsCenter = (
       pageName: string, 
       points: {x: number, y: number}[],
-      existingDrawings?: Record<string, PenStroke[]>
+      existingDrawings?: Record<string, PenStroke[]>,
+      overrideBgColor?: string
   ) => {
       if (!points || points.length === 0) return;
 
@@ -1865,8 +1864,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const baseSettings = {
           fontSize: activePreset ? activePreset.fontSize : defaultFontSize,
           strokeWidth: activePreset ? activePreset.strokeWidth : defaultStrokeWidth,
-          backgroundColor: activePreset ? activePreset.backgroundColor : defaultBgColor,
-          textColor: (activePreset as any)?.textColor || defaultTextColor,
+          backgroundColor: overrideBgColor || gestureState.current.activeDrawColor || defaultBgColor,
+          textColor: defaultTextColor,
           paddingX: defaultPaddingX,
           paddingY: defaultPaddingY,
           fontStyle: activePreset ? activePreset.fontStyle : defaultFontStyle,
@@ -1895,7 +1894,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           x: centerX,
           y: centerY,
           fontSize: baseSettings.fontSize,
-          scale: defaultScale,
+          scale: 1.0,
           width: calculatedWidth,
           height: defaultHeight,
           rotation: 0,
@@ -1958,7 +1957,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               pagePoints.push({ ...startPt });
           }
           
-          const drawColor = defaultBgColor;
+          const drawColor = gestureState.current.activeDrawColor || defaultBgColor;
 
           const newStroke: PenStroke = { 
               points: pagePoints, 
@@ -1972,10 +1971,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           drawingsRef.current = updatedDrawings;
           setDrawings(updatedDrawings);
           
-          pasteDialogueAtPointsCenter(pageName, rawPoints, updatedDrawings);
+          pasteDialogueAtPointsCenter(pageName, rawPoints, updatedDrawings, drawColor);
           redrawCanvas(pageName);
       } else if (rawPoints.length > 0) {
-          pasteDialogueAtPointsCenter(pageName, rawPoints);
+          pasteDialogueAtPointsCenter(pageName, rawPoints, undefined, drawColor);
           redrawCanvas(pageName);
       } else {
           setIsDrawingMode(false);
@@ -2067,7 +2066,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const pLen = points.length;
           if (pLen < 2) return;
 
-          const currentActiveDrawColor = defaultBgColor;
+          const currentActiveDrawColor = gestureState.current.activeDrawColor || defaultBgColor;
           const actualPreviewColor = getActualStrokeColor(currentActiveDrawColor);
 
           if (activeTool === 'lasso') {
@@ -3233,25 +3232,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       } 
       
       if (selectedTextId && selectedPageName) { 
-          const currentStyle = {
-              fontSize: defaultFontSize,
-              strokeWidth: defaultStrokeWidth,
-              backgroundColor: defaultBgColor,
-              paddingX: defaultPaddingX,
-              paddingY: defaultPaddingY,
-              fontStyle: defaultFontStyle,
-              fontWeight: defaultFontWeight,
-              fontFamily: defaultFontFamily,
-              lineHeight: defaultLineHeight,
-              shape: defaultShape,
-              textAlign: defaultTextAlign,
-              lineWrap: defaultLineWrap
-          };
           const newState = { 
               ...placedTexts, 
-              [selectedPageName]: placedTexts[selectedPageName].map(t => 
-                  t.id === selectedTextId ? { ...t, text: formatTextCase(editingTextValue, defaultTextCase), ...currentStyle } : t
-              ) 
+              [selectedPageName]: placedTexts[selectedPageName].map(t => {
+                  if (t.id !== selectedTextId) return t;
+                  return {
+                      ...t,
+                      text: formatTextCase(editingTextValue, defaultTextCase)
+                  };
+              })
           }; 
           setPlacedTexts(newState); 
           addToHistory(newState, drawings); 
@@ -3691,8 +3680,38 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const handleStyleInteractionEnd = (e: React.PointerEvent | React.TouchEvent | React.MouseEvent) => { e.stopPropagation(); setIsAdjustingStyle(false); addToHistory(placedTexts, drawings); }; const handlePaddingXChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingX(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingX: val }; if (paddingLocked) { setDefaultPaddingY(val); updates.paddingY = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } }; const handlePaddingYChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultPaddingY(val); if (selectedTextId && selectedPageName) { const updates: Partial<PlacedDialogue> = { paddingY: val }; if (paddingLocked) { setDefaultPaddingX(val); updates.paddingX = val; } handleUpdateText(selectedPageName, selectedTextId, updates, false); } };
   const handleWidthChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseInt(e.target.value); setDefaultWidth(val); saveGlobalSettings({ width: val } as any); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { width: val }, false); } }; const handleScaleChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); setDefaultScale(val); saveGlobalSettings({ scale: val } as any); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { scale: val }, false); } }; const handleFontSizeChange = (e: React.ChangeEvent<HTMLInputElement>) => { const val = parseFloat(e.target.value); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, false); } };
 
+  // Helper to sample pixel color at exact pointer location
+  const samplePixelColorAtPointer = (clientX: number, clientY: number, pageEl: HTMLElement, target: HTMLElement): string | null => {
+    try {
+      const img = target.tagName === 'IMG' ? (target as HTMLImageElement) : pageEl.querySelector('img');
+      if (img && img.naturalWidth) {
+        const rect = img.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        
+        const scaleX = img.naturalWidth / rect.width;
+        const scaleY = img.naturalHeight / rect.height;
+        const imgX = Math.max(0, Math.min(img.naturalWidth - 1, Math.floor(x * scaleX)));
+        const imgY = Math.max(0, Math.min(img.naturalHeight - 1, Math.floor(y * scaleY)));
+        
+        const canvas = document.createElement('canvas');
+        canvas.width = 1;
+        canvas.height = 1;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.drawImage(img, imgX, imgY, 1, 1, 0, 0, 1, 1);
+          const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+          return `#${(1 << 24 | r << 16 | g << 8 | b).toString(16).slice(1)}`;
+        }
+      }
+    } catch (err) {
+      console.error('Failed to sample color at pointer', err);
+    }
+    return null;
+  };
+
   // Gesture Logic...
-  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0 });
+  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0, activeDrawColor: null as string | null });
   const getDistance = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
   const getCenter = (p1: React.PointerEvent, p2: React.PointerEvent) => ({ x: (p1.clientX + p2.clientX) / 2, y: (p1.clientY + p2.clientY) / 2 });
   const getAngle = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.atan2(p2.clientY - p1.clientY, p2.clientX - p1.clientX) * (180 / Math.PI);
@@ -3841,6 +3860,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 e.preventDefault(); // Prevent default browser actions (like scrolling)
                 gestureState.current.isDrawing = true;
                 gestureState.current.drawingPageName = pageName;
+
+                // Sample pixel color at first touch point for drawing / lasso
+                if (activeTool !== 'eraser' && !isClearModeOn) {
+                    const sampledColor = samplePixelColorAtPointer(e.clientX, e.clientY, pageEl, target);
+                    if (sampledColor) {
+                        gestureState.current.activeDrawColor = sampledColor;
+                        setDefaultBgColor(sampledColor);
+                    } else {
+                        gestureState.current.activeDrawColor = defaultBgColor;
+                    }
+                } else {
+                    gestureState.current.activeDrawColor = defaultBgColor;
+                }
+
                 const rect = pageEl.getBoundingClientRect();
                 const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
                 const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
@@ -4142,13 +4175,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         currentStrokeRef.current = [];
         
         if (pagePoints.length > 0) {
-            const drawColor = defaultBgColor;
+            const drawColor = gestureState.current.activeDrawColor || defaultBgColor;
 
             const newStroke: PenStroke = { points: pagePoints, color: drawColor, size: brushSize, isEraser: false };
             const updatedDrawings = { ...drawingsRef.current, [pageName]: [...(drawingsRef.current[pageName] || []), newStroke] };
             drawingsRef.current = updatedDrawings;
             setDrawings(updatedDrawings);
-            pasteDialogueAtPointsCenter(pageName, pagePoints, updatedDrawings);
+            pasteDialogueAtPointsCenter(pageName, pagePoints, updatedDrawings, drawColor);
             redrawCanvas(pageName);
         } else {
             setIsDrawingMode(false);
@@ -5480,43 +5513,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         )}
                     </div>
 
-                    {/* Color Selector / Confirm button */}
+                    {/* Confirm button */}
                     <div className="flex items-center gap-2 shrink-0">
-                        {(activeTool === 'brush' || activeTool === 'lasso') && (
-                            <div className="flex items-center gap-1.5 bg-slate-850 p-1 rounded-xl border border-white/5">
-                                {/* White Button */}
-                                <button 
-                                    onClick={() => { setDefaultBgColor('white'); setIsEyedropperMode(false); }} 
-                                    className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${defaultBgColor === 'white' ? 'border-indigo-400 bg-white scale-105 shadow' : 'border-slate-600 bg-slate-200 hover:bg-white'}`}
-                                    title="White"
-                                >
-                                    <div className="w-2.5 h-2.5 rounded-full bg-slate-800" />
-                                </button>
-                                {/* Black Button */}
-                                <button 
-                                    onClick={() => { setDefaultBgColor('black'); setIsEyedropperMode(false); }} 
-                                    className={`w-7 h-7 rounded-lg border flex items-center justify-center transition-all ${defaultBgColor === 'black' ? 'border-indigo-400 bg-black scale-105 shadow' : 'border-slate-600 bg-slate-900 hover:bg-black'}`}
-                                    title="Black"
-                                >
-                                    <div className="w-2.5 h-2.5 rounded-full bg-white" />
-                                </button>
-                                {/* Auto / Eyedropper Button */}
-                                <button 
-                                    onClick={() => setIsEyedropperMode(!isEyedropperMode)} 
-                                    className={`px-2 py-1 rounded-lg border flex items-center gap-1 text-xs font-bold transition-all ${isEyedropperMode ? 'border-amber-400 bg-amber-500/20 text-amber-300 animate-pulse shadow-lg' : (defaultBgColor !== 'white' && defaultBgColor !== 'black' ? 'border-indigo-400 bg-indigo-500/20 text-indigo-300' : 'border-slate-600 text-slate-300 hover:text-white hover:bg-slate-700')}`}
-                                    title="Auto Color Picker (Click page to pick color)"
-                                >
-                                    <span>🎯</span>
-                                    <span className="text-[10px] uppercase">Auto</span>
-                                    {defaultBgColor !== 'white' && defaultBgColor !== 'black' && (
-                                        <div 
-                                            className="w-3 h-3 rounded-full border border-white/40 shadow-sm shrink-0" 
-                                            style={{ backgroundColor: defaultBgColor }}
-                                        />
-                                    )}
-                                </button>
-                            </div>
-                        )}
                         <button 
                             onClick={() => { setIsDrawingMode(false); setIsEyedropperMode(false); }} 
                             className="p-2.5 bg-indigo-600 text-white rounded-xl hover:bg-indigo-500 shadow-lg transition-all active:scale-95 flex items-center justify-center border border-indigo-400/20"
@@ -5947,30 +5945,45 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       {!selectedTextId && (
           isScriptMinimized ? (
               <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[1900] pointer-events-auto transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
-                  <div className="flex items-center gap-4 px-4 py-3 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-2xl text-white">
+                  <div className="flex items-center justify-center px-5 py-2.5 bg-black/40 backdrop-blur-md rounded-full border border-white/20 shadow-2xl text-white min-h-[56px] min-w-[280px] w-[92vw] max-w-md sm:max-w-lg md:max-w-xl transition-all">
                       {scriptLines.length > 0 ? (
-                          <>
-                              <div 
-                                  className="max-w-[250px] md:max-w-[400px] truncate font-bold text-sm text-center cursor-pointer"
-                                  onClick={() => setScriptMinimized(false)}
-                              >
-                                  {(() => {
-                                      if (currentScriptIndex >= scriptLines.length) return "END OF SCRIPT";
-                                      const currentLine = scriptLines[currentScriptIndex];
-                                      if (!currentLine) return "END OF SCRIPT";
-                                      if (isScrambleModeOn) {
-                                          return getWithoutTranslateText(currentLine) || currentLine.text || "END OF SCRIPT";
-                                      }
-                                      return currentLine.text || "END OF SCRIPT";
-                                  })()}
-                              </div>
-                          </>
+                          (() => {
+                              const activeLine = currentScriptIndex < scriptLines.length ? scriptLines[currentScriptIndex] : null;
+                              const textToShow = (() => {
+                                  if (!activeLine) return "END OF SCRIPT";
+                                  if (isScrambleModeOn) {
+                                      return getWithoutTranslateText(activeLine) || activeLine.text || "END OF SCRIPT";
+                                  }
+                                  return activeLine.text || "END OF SCRIPT";
+                              })();
+
+                              const len = textToShow.length;
+                              const fontStyle = (() => {
+                                  if (len <= 35) return { fontSize: '14px', lineHeight: '1.3' };
+                                  if (len <= 70) return { fontSize: '12.5px', lineHeight: '1.25' };
+                                  if (len <= 120) return { fontSize: '11px', lineHeight: '1.2' };
+                                  if (len <= 180) return { fontSize: '9.5px', lineHeight: '1.18' };
+                                  if (len <= 260) return { fontSize: '8.5px', lineHeight: '1.15' };
+                                  return { fontSize: '7.5px', lineHeight: '1.1' };
+                              })();
+
+                              return (
+                                  <div 
+                                      className="w-full text-center font-bold text-white cursor-pointer line-clamp-2 break-words overflow-hidden select-none flex items-center justify-center px-1"
+                                      style={fontStyle}
+                                      onClick={() => setScriptMinimized(false)}
+                                      title="Tap to open full script list"
+                                  >
+                                      {textToShow}
+                                  </div>
+                              );
+                          })()
                       ) : (
                           <div 
-                              className="max-w-[250px] md:max-w-[400px] truncate font-bold text-sm text-center cursor-pointer px-8"
+                              className="w-full text-center font-bold text-sm text-indigo-400 cursor-pointer px-4 select-none"
                               onClick={() => fileInputRef.current?.click()}
                           >
-                              IMPORT SCRIPT
+                              📄 IMPORT SCRIPT
                           </div>
                       )}
                   </div>

@@ -1,7 +1,101 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { MangaChapter, ScriptLine } from '../types';
 import { getZipFileNames, getZipImageBase64 } from './zipService';
 import { sortPageNames, parseScriptContent, normalizeText } from '../utils';
+
+export interface DetectedBubble {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  originalText?: string;
+}
+
+export const detectSpeechBubblesWithGemini = async (
+  imageBase64: string,
+  mimeType: string = 'image/png',
+  readingMode: 'manga' | 'webtoon' = 'manga',
+  apiKey?: string
+): Promise<DetectedBubble[]> => {
+  const keys = getAiSettings().apiKeys;
+  const keyToUse = apiKey || (keys.length > 0 ? keys[0] : (process.env.GEMINI_API_KEY || ''));
+  if (!keyToUse) {
+    throw new Error('Gemini API Key missing. Please set your key in AI Settings.');
+  }
+
+  const ai = new GoogleGenAI({ apiKey: keyToUse });
+  const modelName = 'gemini-3.8-flash';
+
+  const prompt = `You are an ultra-high precision Manga and Webtoon AI Speech Bubble Detector.
+Reading Mode: ${readingMode === 'webtoon' ? 'Vertical Webtoon / Manhwa (Strict Top-to-Bottom vertical flow)' : 'Manga (Right-to-Left, Top-to-Bottom)'}.
+
+Analyze this comic/manga/webtoon page image and detect ALL speech bubbles, dialogue boxes, thought bubbles, and narration panels.
+For each detected bubble, calculate its bounding center and dimensions as percentages (0 to 100) relative to the total image width and height:
+- x: Center X coordinate in percentage of image width (0 to 100)
+- y: Center Y coordinate in percentage of image height (0 to 100)
+- width: Width percentage of the bubble (1 to 100)
+- height: Height percentage of the bubble (1 to 100)
+- originalText: Text inside the bubble if visible
+
+ORDER OF DETECTED BUBBLES:
+${readingMode === 'webtoon' ? '- Sort bubbles strictly from TOP to BOTTOM down the vertical webtoon scroll.' : '- Sort bubbles strictly in Manga reading order: TOP to BOTTOM, and RIGHT to LEFT for bubbles at the same height.'}
+
+OUTPUT FORMAT:
+Return ONLY a valid JSON array of objects with keys: x, y, width, height, originalText.
+Do NOT include markdown formatting or commentary.`;
+
+  const response = await ai.models.generateContent({
+    model: modelName,
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: prompt },
+          {
+            inlineData: {
+              mimeType,
+              data: imageBase64
+            }
+          }
+        ]
+      }
+    ],
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            x: { type: Type.NUMBER, description: 'Center X percentage (0-100)' },
+            y: { type: Type.NUMBER, description: 'Center Y percentage (0-100)' },
+            width: { type: Type.NUMBER, description: 'Width percentage (1-100)' },
+            height: { type: Type.NUMBER, description: 'Height percentage (1-100)' },
+            originalText: { type: Type.STRING, description: 'Original text in bubble' }
+          },
+          required: ['x', 'y', 'width', 'height']
+        }
+      }
+    }
+  });
+
+  const text = response.text || '[]';
+  try {
+    const parsed = JSON.parse(text);
+    if (Array.isArray(parsed)) {
+      return parsed.map(b => ({
+        x: Math.max(0, Math.min(100, Number(b.x) || 0)),
+        y: Math.max(0, Math.min(100, Number(b.y) || 0)),
+        width: Math.max(2, Math.min(100, Number(b.width) || 15)),
+        height: Math.max(2, Math.min(100, Number(b.height) || 10)),
+        originalText: b.originalText || ''
+      }));
+    }
+  } catch (err) {
+    console.error('Failed to parse AI detected bubbles JSON', err);
+  }
+  return [];
+};
 
 export interface AiSettings {
   apiKeys: string[];
