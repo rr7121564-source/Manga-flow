@@ -824,6 +824,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [showScriptSelector, setShowScriptSelector] = useState(false);
   const [currentScriptIndex, setCurrentScriptIndex] = useState(chapter.lastScriptIndex || 0); 
   const [isScriptMinimized, setScriptMinimized] = useState(true);
+  const listOpenCooldownRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const fontInputRef = useRef<HTMLInputElement>(null);
 
@@ -1522,28 +1523,17 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       pillDragStartRef.current = null;
       setPillSwipeOffset(0);
 
-      if (Math.abs(dx) > 20 || (Math.abs(dx) > 12 && duration < 250)) {
+      if (Math.abs(dx) > 28) {
           if (dx < 0) {
-              // Swiped Left -> Next Dialogue
-              setCurrentScriptIndex(prev => {
-                  let nextIdx = prev + 1;
-                  while (nextIdx < scriptLines.length && isSfxText(scriptLines[nextIdx]?.text || '')) {
-                      nextIdx++;
-                  }
-                  return Math.min(nextIdx, Math.max(0, scriptLines.length - 1));
-              });
+              // Swiped Left -> Exactly 1 Next Dialogue (no skipping)
+              setCurrentScriptIndex(prev => Math.min(scriptLines.length - 1, prev + 1));
           } else {
-              // Swiped Right -> Previous Dialogue
-              setCurrentScriptIndex(prev => {
-                  let prevIdx = prev - 1;
-                  while (prevIdx >= 0 && isSfxText(scriptLines[prevIdx]?.text || '')) {
-                      prevIdx--;
-                  }
-                  return Math.max(0, prevIdx);
-              });
+              // Swiped Right -> Exactly 1 Previous Dialogue (no skipping)
+              setCurrentScriptIndex(prev => Math.max(0, prev - 1));
           }
-      } else if (Math.abs(dx) < 8) {
-          // Simple tap -> Open full script list
+      } else if (Math.abs(dx) < 18) {
+          // Simple tap -> Open full script list with ghost-click protection
+          listOpenCooldownRef.current = Date.now() + 450;
           setScriptMinimized(false);
       }
   };
@@ -1569,6 +1559,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       let swipeHandled = false;
 
       const handleTouchStart = (e: TouchEvent) => {
+          const target = e.target as HTMLElement | null;
+          // Never double-handle touches from the navigation pill or bottom drawer
+          if (target?.closest('[data-pill="true"]') || target?.closest('.fixed.bottom-6') || target?.closest('.fixed.bottom-0')) {
+              swipeHandled = true;
+              return;
+          }
           if (e.touches.length === 1) {
               startX = e.touches[0].clientX;
               startY = e.touches[0].clientY;
@@ -1583,7 +1579,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           if (swipeHandled) return;
           swipeHandled = true;
           
-          if (isDrawingMode || isGlobalDragging || isEditingText || isResizingHandle || activePointers.current.size > 1) {
+          if (!isScriptMinimized || isDrawingMode || isGlobalDragging || isEditingText || isResizingHandle || activePointers.current.size > 1) {
               return;
           }
           
@@ -1692,18 +1688,57 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     return () => clearTimeout(handler);
   }, [currentScriptIndex, chapter.id, onUpdateChapter]);
 
+  const scrollToActiveScriptLine = React.useCallback((targetIndex = currentScriptIndex) => {
+      const scrollItemInContainer = (prefix: string) => {
+          let itemEl = document.getElementById(`${prefix}-${targetIndex}`);
+          if (!itemEl && scriptLines.length > 0) {
+              for (let i = targetIndex + 1; i < scriptLines.length; i++) {
+                  const candidate = document.getElementById(`${prefix}-${i}`);
+                  if (candidate) { itemEl = candidate; break; }
+              }
+              if (!itemEl) {
+                  for (let i = targetIndex - 1; i >= 0; i--) {
+                      const candidate = document.getElementById(`${prefix}-${i}`);
+                      if (candidate) { itemEl = candidate; break; }
+                  }
+              }
+          }
+
+          if (!itemEl) return;
+          const container = itemEl.closest('.overflow-y-auto') as HTMLElement | null;
+          if (container) {
+              const containerRect = container.getBoundingClientRect();
+              const itemRect = itemEl.getBoundingClientRect();
+              if (containerRect.height > 0) {
+                  const relativeTop = itemRect.top - containerRect.top + container.scrollTop;
+                  // Scroll so the dialogue shown in the pill appears right at the TOP of the list
+                  const targetScrollTop = Math.max(0, relativeTop - 12);
+                  container.scrollTo({ top: targetScrollTop, behavior: 'smooth' });
+              }
+          } else {
+              itemEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
+          }
+      };
+
+      scrollItemInContainer('script-line');
+      scrollItemInContainer('manager-script-line');
+  }, [currentScriptIndex, scriptLines.length]);
+
   useEffect(() => {
     if (!isScriptMinimized && scriptLines.length > 0) {
-        const timeoutId = setTimeout(() => {
-            const activeLineEl = document.getElementById(`script-line-${currentScriptIndex}`);
-            if (activeLineEl) activeLineEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
-            
-            const managerLineEl = document.getElementById(`manager-script-line-${currentScriptIndex}`);
-            if (managerLineEl) managerLineEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        }, 100); // Wait for transition to start/finish
-        return () => clearTimeout(timeoutId);
+        scrollToActiveScriptLine(currentScriptIndex);
+        const t0 = setTimeout(() => scrollToActiveScriptLine(currentScriptIndex), 50);
+        const t1 = setTimeout(() => scrollToActiveScriptLine(currentScriptIndex), 150);
+        const t2 = setTimeout(() => scrollToActiveScriptLine(currentScriptIndex), 350);
+        const t3 = setTimeout(() => scrollToActiveScriptLine(currentScriptIndex), 600);
+        return () => {
+            clearTimeout(t0);
+            clearTimeout(t1);
+            clearTimeout(t2);
+            clearTimeout(t3);
+        };
     }
-  }, [currentScriptIndex, isScriptMinimized, scriptLines.length]);
+  }, [currentScriptIndex, isScriptMinimized, scriptLines.length, scrollToActiveScriptLine]);
 
   useEffect(() => {
     if (showFontList && fontListRef.current) {
@@ -2030,11 +2065,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           
           pasteDialogueAtPointsCenter(pageName, rawPoints, updatedDrawings, drawColor);
           redrawCanvas(pageName);
-      } else if (rawPoints.length > 0) {
+      } else if (rawPoints.length > 0 && !gestureState.current.longPressTriggered) {
           pasteDialogueAtPointsCenter(pageName, rawPoints, undefined, drawColor);
           redrawCanvas(pageName);
       } else {
-          setIsDrawingMode(false);
           redrawCanvas(pageName);
       }
   };
@@ -3053,8 +3087,27 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const handleLongPress = (clientX: number, clientY: number, pageName: string, target: HTMLElement) => {
-      // Long press shape creation removed as per user request.
-      // Text boxes now act as shapes that can be resized.
+      gestureState.current.longPressTriggered = true;
+      if (clickTimeoutRef.current) {
+          clearTimeout(clickTimeoutRef.current);
+          clickTimeoutRef.current = null;
+      }
+
+      // Haptic feedback for Android / Mobile
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+          try {
+              navigator.vibrate(50);
+          } catch {}
+      }
+
+      // Activate Lasso Tool
+      setIsShapeMode(false);
+      setShowAdjustments(false);
+      setIsDrawingMode(true);
+      setActiveTool('lasso');
+      setShowDrawSettings(false);
+      setSelectedTextId(null);
+      setSelectedPageName(null);
   };
 
   const handleZoomReset = () => {
@@ -3830,19 +3883,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         gestureState.current.startY = pointers[0].clientY;
     }
 
-    // Long Press Detection
-    if (pointers.length === 1 && !isDrawingMode && !isEyedropperMode) {
+    // Long Press Detection (Anywhere on screen to activate Lasso Tool)
+    if (pointers.length === 1 && !isEyedropperMode && (!isDrawingMode || activeTool !== 'lasso') && !target.closest('button, input, select, textarea, .control-handle, [data-pill="true"]')) {
         const pageEl = target.closest('[data-page-name]') as HTMLElement;
-        if (pageEl && target.tagName === 'IMG') {
-            const pageName = pageEl.getAttribute('data-page-name');
-            if (pageName) {
-                if (gestureState.current.longPressTimer) clearTimeout(gestureState.current.longPressTimer);
-                gestureState.current.longPressTriggered = false;
-                gestureState.current.longPressTimer = setTimeout(() => {
-                    handleLongPress(e.clientX, e.clientY, pageName, target);
-                }, 600);
-            }
-        }
+        const pageName = pageEl?.getAttribute('data-page-name') || allPages[currentPageIndex] || allPages[0] || '';
+        if (gestureState.current.longPressTimer) clearTimeout(gestureState.current.longPressTimer);
+        gestureState.current.longPressTriggered = false;
+        gestureState.current.longPressTimer = setTimeout(() => {
+            handleLongPress(e.clientX, e.clientY, pageName, target);
+        }, 450);
     }
 
     // EYEDROPPER LOGIC
@@ -5349,7 +5398,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   </>
                               )}
                               <button 
-                                  onClick={() => setScriptMinimized(!isScriptMinimized)} 
+                                  onClick={() => {
+                                      listOpenCooldownRef.current = Date.now() + 450;
+                                      setScriptMinimized(!isScriptMinimized);
+                                  }} 
                                   className="p-2 text-gray-400 hover:text-white ml-2 rounded-full hover:bg-slate-800/60 transition-colors"
                               >
                                   {isScriptMinimized ? <Eye className="w-5 h-5"/> : <EyeOff className="w-5 h-5"/>}
@@ -5362,26 +5414,41 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   const textCleaned = cleanSfxText(line.text);
                                   if (!textCleaned) return null;
                                   const isSelected = idx === currentScriptIndex;
-                                  const isPlaced = Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text));
+                                  const isPlaced = Object.values(placedTexts).some((texts) => 
+                                      (texts as PlacedDialogue[]).some(t => {
+                                          if (!t || !t.text) return false;
+                                          const normPlaced = normalizeText(t.text).toLowerCase();
+                                          const normLine = normalizeText(line.text).toLowerCase();
+                                          if (normPlaced === normLine) return true;
+                                          if (t.lText && normalizeText(t.lText).toLowerCase() === normLine) return true;
+                                          return false;
+                                      })
+                                  );
                                   return (
                                       <div 
                                           key={idx} 
                                           id={`manager-script-line-${idx}`} 
-                                          onClick={() => setCurrentScriptIndex(idx)} 
-                                          className={`p-3 rounded-xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none border ${
+                                          onClick={() => {
+                                              if (Date.now() < listOpenCooldownRef.current) return;
+                                              setCurrentScriptIndex(idx);
+                                          }} 
+                                          className={`p-3 rounded-xl text-sm flex items-center gap-3.5 transition-all cursor-pointer select-none border ${
                                               isSelected 
-                                              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20 border-indigo-500/30' 
+                                              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20 border-indigo-500/30 font-semibold' 
                                               : isPlaced 
-                                                ? 'bg-slate-850/20 border-slate-800/40 text-slate-500 line-through' 
+                                                ? 'bg-emerald-950/20 border-emerald-500/30 text-slate-300' 
                                                 : 'bg-slate-850/50 text-slate-300 border-white/5 hover:bg-slate-800'
                                           }`}
                                       >
-                                          <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${isSelected ? 'bg-white/20 text-white' : 'bg-slate-800 text-slate-400'}`}>
-                                              {idx + 1}
+                                          <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${isSelected ? 'bg-white/20 text-white' : isPlaced ? 'bg-emerald-500 text-white shadow-sm' : 'bg-slate-800 text-slate-400'}`}>
+                                              {isPlaced ? '✓' : idx + 1}
                                           </div>
                                           <div className="flex-1 font-medium leading-relaxed">
-                                              {isScrambleModeOn ? getWithoutTranslateText({ ...line, text: textCleaned }) : textCleaned}
+                                              <div className={`break-words ${isPlaced && !isSelected ? 'line-through opacity-85 text-emerald-300/80' : ''}`}>
+                                                  {isScrambleModeOn ? getWithoutTranslateText({ ...line, text: textCleaned }) : textCleaned}
+                                              </div>
                                           </div>
+                                          
                                       </div>
                                   );
                               })}
@@ -6013,6 +6080,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           isScriptMinimized ? (
               <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[1900] pointer-events-auto transition-opacity ${isUiReduced ? 'opacity-25 hover:opacity-100' : 'opacity-100'}`}>
                   <div 
+                      data-pill="true"
                       onPointerDown={handlePillPointerDown}
                       onPointerMove={handlePillPointerMove}
                       onPointerUp={handlePillPointerUp}
@@ -6028,10 +6096,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               const activeLine = currentScriptIndex < scriptLines.length ? scriptLines[currentScriptIndex] : null;
                               const textToShow = (() => {
                                   if (!activeLine) return "END OF SCRIPT";
-                                  if (isScrambleModeOn) {
-                                      return getWithoutTranslateText(activeLine) || activeLine.text || "END OF SCRIPT";
-                                  }
-                                  return activeLine.text || "END OF SCRIPT";
+                                  const raw = isScrambleModeOn
+                                      ? (getWithoutTranslateText(activeLine) || activeLine.text || "END OF SCRIPT")
+                                      : (activeLine.text || "END OF SCRIPT");
+                                  return raw.replace(/[\[\]]/g, '').trim() || "END OF SCRIPT";
                               })();
 
                               const len = textToShow.length;
@@ -6182,12 +6250,24 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           const textCleaned = cleanSfxText(line.text);
                           if (!textCleaned) return null;
                           const isSelected = idx === currentScriptIndex;
-                          const isPlaced = Object.values(placedTexts).some((texts) => (texts as PlacedDialogue[]).some(t => t.text === line.text));
+                          const isPlaced = Object.values(placedTexts).some((texts) => 
+                              (texts as PlacedDialogue[]).some(t => {
+                                  if (!t || !t.text) return false;
+                                  const normPlaced = normalizeText(t.text).toLowerCase();
+                                  const normLine = normalizeText(line.text).toLowerCase();
+                                  if (normPlaced === normLine) return true;
+                                  if (t.lText && normalizeText(t.lText).toLowerCase() === normLine) return true;
+                                  return false;
+                              })
+                          );
                           return (
                               <div 
                                 key={idx} 
                                 id={`script-line-${idx}`} 
-                                onClick={() => setCurrentScriptIndex(idx)} 
+                                onClick={() => {
+                                  if (Date.now() < listOpenCooldownRef.current) return;
+                                  setCurrentScriptIndex(idx);
+                                }} 
                                 onDoubleClick={(e) => { e.stopPropagation(); setEditingTextValue(normalizeText(line.text)); setEditingScriptIndex(idx); setIsEditingText(true); }} 
                                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setScriptDeleteConfirmIndex(idx); }}
                                 onTouchStart={() => {
@@ -6208,20 +6288,23 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                     scriptLongPressTimerRef.current = null;
                                   }
                                 }}
-                                className={`group relative p-3.5 rounded-2xl text-sm flex items-center gap-4 transition-all cursor-pointer select-none border ${
+                                className={`group relative p-3.5 rounded-2xl text-sm flex items-center gap-3.5 transition-all cursor-pointer select-none border ${
                                     isSelected 
                                     ? 'bg-indigo-600 text-white shadow-xl shadow-indigo-600/20 border-indigo-500/30 font-semibold' 
                                     : isPlaced 
-                                      ? 'bg-slate-850/20 border-slate-800/40 text-slate-500 line-through' 
+                                      ? 'bg-emerald-950/20 border-emerald-500/30 text-slate-300' 
                                       : 'bg-slate-850/50 text-slate-200 border border-white/5 hover:bg-slate-800'
                                 }`}
                               >
-                                  <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${isSelected ? 'bg-white/20 text-white' : isPlaced ? 'bg-slate-800/30 text-slate-600' : 'bg-slate-800 text-slate-400 font-mono'}`}>
-                                      {idx + 1}
+                                  <div className={`flex-shrink-0 w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${isSelected ? 'bg-white/20 text-white' : isPlaced ? 'bg-emerald-500 text-white shadow-sm' : 'bg-slate-800 text-slate-400 font-mono'}`}>
+                                      {isPlaced ? '✓' : idx + 1}
                                   </div>
                                   <div className="flex-1 leading-relaxed">
-                                      {isScrambleModeOn ? getWithoutTranslateText(line) : line.text}
+                                      <div className={`break-words ${isPlaced && !isSelected ? 'line-through opacity-85 text-emerald-300/80' : ''}`}>
+                                          {isScrambleModeOn ? getWithoutTranslateText(line) : line.text}
+                                      </div>
                                   </div>
+                                  
                                   <button
                                     type="button"
                                     onClick={(e) => {

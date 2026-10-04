@@ -65,6 +65,9 @@ export const cleanSfxText = (text: string): string => {
     cleaned = '';
   }
 
+  // 4. Remove [ ] square brackets from dialogues
+  cleaned = cleaned.replace(/[\[\]]/g, '');
+
   return cleaned.replace(/\s+/g, ' ').trim();
 };
 
@@ -96,7 +99,7 @@ export const filterAndRenumberScriptLines = (lines: ScriptLine[]): ScriptLine[] 
 
   for (const line of lines) {
     if (!line) continue;
-    const rawText = line.text || '';
+    const rawText = (line.text || '').replace(/[\[\]]/g, '');
     if (isSfxText(rawText)) {
       continue;
     }
@@ -108,8 +111,9 @@ export const filterAndRenumberScriptLines = (lines: ScriptLine[]): ScriptLine[] 
 
     let cleanedLText: string | undefined = undefined;
     if (line.lText) {
-      if (!isSfxText(line.lText)) {
-        const lClean = cleanSfxText(line.lText);
+      const rawLText = line.lText.replace(/[\[\]]/g, '');
+      if (!isSfxText(rawLText)) {
+        const lClean = cleanSfxText(rawLText);
         if (lClean && lClean.length > 0 && !/^[\s.,!?:;'"\-–—~`_()[\]{}*#@^/\\|]+$/.test(lClean)) {
           cleanedLText = lClean;
         }
@@ -136,6 +140,7 @@ export const normalizeText = (text: string): string => {
   let normalized = cleanText
     .normalize('NFC')
     .replace(/[\u200B-\u200D\uFEFF\u200E\u200F\u00AD]/g, '')
+    .replace(/[\[\]]/g, '')
     .replace(/\./g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
