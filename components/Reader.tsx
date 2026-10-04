@@ -3086,30 +3086,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }, 250);
   };
 
-  const handleLongPress = (clientX: number, clientY: number, pageName: string, target: HTMLElement) => {
-      gestureState.current.longPressTriggered = true;
-      if (clickTimeoutRef.current) {
-          clearTimeout(clickTimeoutRef.current);
-          clickTimeoutRef.current = null;
-      }
-
-      // Haptic feedback for Android / Mobile
-      if (typeof navigator !== 'undefined' && navigator.vibrate) {
-          try {
-              navigator.vibrate(50);
-          } catch {}
-      }
-
-      // Activate Lasso Tool
-      setIsShapeMode(false);
-      setShowAdjustments(false);
-      setIsDrawingMode(true);
-      setActiveTool('lasso');
-      setShowDrawSettings(false);
-      setSelectedTextId(null);
-      setSelectedPageName(null);
-  };
-
   const handleZoomReset = () => {
       const container = containerRef.current;
       const content = contentRef.current;
@@ -3869,6 +3845,71 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       // Cache elements for smooth sync
       gestureState.current.cachedDragElements = Array.from(document.querySelectorAll(`[data-text-id="${textId}"]`)) as HTMLElement[];
   }, [selectedTextId]);
+
+  const handleLongPress = (clientX: number, clientY: number, pageName: string, target: HTMLElement) => {
+      gestureState.current.longPressTriggered = true;
+      if (clickTimeoutRef.current) {
+          clearTimeout(clickTimeoutRef.current);
+          clickTimeoutRef.current = null;
+      }
+
+      // Stop any ongoing drag/pan or text dragging immediately so it doesn't move the page
+      gestureState.current.isDragging = false;
+      gestureState.current.isDraggingText = false;
+      gestureState.current.potentialTextDrag = false;
+      gestureState.current.draggingTextId = null;
+      gestureState.current.draggingPageName = null;
+      setIsGlobalDragging(false);
+
+      if (containerRef.current) {
+          containerRef.current.style.touchAction = 'none';
+      }
+
+      // Haptic feedback for Android / Mobile
+      if (typeof navigator !== 'undefined' && navigator.vibrate) {
+          try {
+              navigator.vibrate(50);
+          } catch {}
+      }
+
+      // Activate Lasso Tool
+      setIsShapeMode(false);
+      setShowAdjustments(false);
+      setIsDrawingMode(true);
+      setActiveTool('lasso');
+      setShowDrawSettings(false);
+      setSelectedTextId(null);
+      setSelectedPageName(null);
+
+      // Immediately initiate Drawing / Lasso without lifting finger
+      const resolvedPageName = pageName || allPages[currentPageIndex] || allPages[0];
+      const targetPageEl = (target.closest('[data-page-name]') as HTMLElement) || (resolvedPageName ? pageRefs.current[resolvedPageName] : null);
+      
+      if (targetPageEl && resolvedPageName) {
+          gestureState.current.isDrawing = true;
+          gestureState.current.drawingPageName = resolvedPageName;
+
+          if (!isClearModeOn) {
+              const sampledColor = samplePixelColorAtPointer(clientX, clientY, targetPageEl, target);
+              if (sampledColor) {
+                  gestureState.current.activeDrawColor = sampledColor;
+                  setDefaultBgColor(sampledColor);
+              } else {
+                  gestureState.current.activeDrawColor = defaultBgColor;
+              }
+          } else {
+              gestureState.current.activeDrawColor = defaultBgColor;
+          }
+
+          const rect = targetPageEl.getBoundingClientRect();
+          const rawX = ((clientX - rect.left) / (rect.width || 1)) * 100;
+          const rawY = ((clientY - rect.top) / (rect.height || 1)) * 100;
+          const xPercent = Math.max(0, Math.min(100, rawX));
+          const yPercent = Math.max(0, Math.min(100, rawY));
+          currentStrokeRef.current = [{ x: xPercent, y: yPercent }];
+          redrawCanvas(resolvedPageName);
+      }
+  };
 
   const onPointerDown = (e: React.PointerEvent) => {
     const target = e.target as HTMLElement;
