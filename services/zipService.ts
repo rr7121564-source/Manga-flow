@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import { PlacedDialogue, PenStroke, ScriptLine, ScriptFile } from '../types';
-import { parseScript, parseScriptContent, convertHomoglyphs } from '../utils';
+import { parseScript, parseScriptContent, convertHomoglyphs, parseChapterName } from '../utils';
 import { applyWatermark, DEFAULT_WATERMARK_TEXT } from './watermarkService';
 
 const zipCache = new WeakMap<File, Promise<JSZip>>();
@@ -785,6 +785,14 @@ export const extractMainZip = async (mainZipFile: File): Promise<{
         }
       }
     }
+
+    // Sort chapters in natural numerical order (1, 2, 3...)
+    chapterZips.sort((a, b) => {
+      const numA = parseChapterName(a.name).number;
+      const numB = parseChapterName(b.name).number;
+      if (numA !== numB) return numA - numB;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    });
 
     return { chapterZips, dialogueFiles };
   } catch (error) {

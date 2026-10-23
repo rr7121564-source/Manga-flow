@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Upload, FileArchive, Trash2, BookOpen, Download, Loader2, AlertTriangle, X, Smartphone, Book, Settings, RotateCcw, Trash, Check } from 'lucide-react';
-import { MangaChapter, ReadingMode, ScriptFile, ScriptLine } from '../types';
+import { BackgroundImportState, MangaChapter, ReadingMode, ScriptFile, ScriptLine } from '../types';
 import { parseChapterName, sortChapters, parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, convertHomoglyphs } from '../utils';
 import { generateEditedZip, extractMainZip, extractScriptsFromZip, getZipFileNames } from '../services/zipService';
 import { loadAllFontsToDocument, loadCustomFontsFromDB } from '../services/fontService';
@@ -11,7 +11,7 @@ import { ChapterActionModal } from './ChapterActionModal';
 import { TranslateProgressModal } from './TranslateProgressModal';
 import { ChapterDownloadModal } from './ChapterDownloadModal';
 import { generateChapterPdf } from '../services/pdfService';
-import { reshapeZipToPageCount } from '../services/imageStitchService';
+import { reshapeZipToPageCount, remapChapterEdits, RemapEditsResult } from '../services/imageStitchService';
 import {
   AiSettings,
   getAiSettings,
@@ -27,6 +27,7 @@ interface LibraryViewProps {
   onChapterSelect: (chapter: MangaChapter, mode: ReadingMode) => void;
   isReadModeOn: boolean;
   setIsReadModeOn: React.Dispatch<React.SetStateAction<boolean>>;
+  onBackgroundImportChange?: (status: BackgroundImportState | null) => void;
 }
 
 interface ChapterItemProps {
@@ -178,14 +179,25 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
   );
 };
 
-export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters, onChapterSelect, isReadModeOn, setIsReadModeOn }) => {
+export const LibraryView: React.FC<LibraryViewProps> = ({ 
+  chapters, 
+  setChapters, 
+  onChapterSelect, 
+  isReadModeOn, 
+  setIsReadModeOn,
+  onBackgroundImportChange 
+}) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [processingState, setProcessingState] = useState<{ id: string; percent: number; message?: string } | null>(null);
   const [downloadModalChapter, setDownloadModalChapter] = useState<MangaChapter | null>(null);
-  const [isImporting, setIsImporting] = useState(false);
+  const [backgroundImport, setBackgroundImport] = useState<BackgroundImportState | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [modeSelectChapter, setModeSelectChapter] = useState<MangaChapter | null>(null);
-  const [importStatusMessage, setImportStatusMessage] = useState<string>('Extracting and organizing files');
+
+  const updateImportProgress = (state: BackgroundImportState | null) => {
+    setBackgroundImport(state);
+    onBackgroundImportChange?.(state);
+  };
 
   // Target Page Count for auto-slice/merge (0 = original natural pages)
   const [targetPageCount, setTargetPageCount] = useState<number>(() => {
@@ -201,6 +213,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
     return 0;
   });
 
+  const [isSlicePresetOpen, setIsSlicePresetOpen] = useState(false);
+
+  const handleSelectSlicePreset = (val: number) => {
+    setIsSlicePresetOpen(false);
+    handleTargetPageCountChange(val.toString());
+  };
+
   const handleTargetPageCountChange = async (valStr: string) => {
     const parsed = parseInt(valStr, 10);
     const count = isNaN(parsed) || parsed < 0 ? 0 : parsed;
@@ -213,37 +232,87 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
 
     // Automatically reshape existing imported chapters if count changed
     if (chapters.length > 0) {
-      setIsImporting(true);
-      setImportStatusMessage(count > 0 ? `Reshaping loaded chapters to ${count} pages...` : 'Restoring original page count for loaded chapters...');
+      updateImportProgress({
+        total: chapters.length,
+        completed: 0,
+        currentChapterName: chapters[0].displayName || chapters[0].originalName,
+        stageProgress: 0,
+        statusMessage: count > 0 ? `Reshaping chapters to ${count} pages...` : 'Restoring original page count...',
+        isComplete: false
+      });
       try {
-        const updatedList: MangaChapter[] = [];
         for (let i = 0; i < chapters.length; i++) {
           const chap = chapters[i];
           const baseFile = chap.rawOriginalFile || chap.file;
           if (baseFile) {
-            setImportStatusMessage(`Adjusting "${chap.displayName || chap.originalName}" (${i + 1}/${chapters.length})...`);
+            updateImportProgress({
+              total: chapters.length,
+              completed: i,
+              currentChapterName: chap.displayName || chap.originalName,
+              stageProgress: 0,
+              statusMessage: `Adjusting "${chap.displayName || chap.originalName}" (${i + 1}/${chapters.length})...`,
+              isComplete: false
+            });
             let finalFile = baseFile;
             if (count > 0) {
               finalFile = await reshapeZipToPageCount(baseFile, count, (percent, msg) => {
-                setImportStatusMessage(`Chapter ${i + 1}/${chapters.length}: ${msg} (${percent}%)`);
+                updateImportProgress({
+                  total: chapters.length,
+                  completed: i,
+                  currentChapterName: chap.displayName || chap.originalName,
+                  stageProgress: percent,
+                  statusMessage: `Chapter ${i + 1}/${chapters.length}: ${msg} (${percent}%)`,
+                  isComplete: false
+                });
               });
             }
-            updatedList.push({
-              ...chap,
+
+            // Remap edits if chapter had placed texts, drawings, or bubbles and file changed
+            let remappedPlacedTexts = chap.placedTexts;
+            let remappedDrawings = chap.drawings;
+            let remappedBubbleSelections = chap.bubbleSelections;
+            let remappedHistory = chap.history;
+
+            const currentFile = chap.file;
+            if (currentFile && finalFile && currentFile !== finalFile) {
+              const remapped = await remapChapterEdits(
+                currentFile,
+                finalFile,
+                chap.placedTexts,
+                chap.drawings,
+                chap.bubbleSelections,
+                chap.history
+              );
+              remappedPlacedTexts = remapped.placedTexts;
+              remappedDrawings = remapped.drawings;
+              remappedBubbleSelections = remapped.bubbleSelections;
+              remappedHistory = remapped.history;
+            }
+
+            setChapters(prev => prev.map(c => c.id === chap.id ? {
+              ...c,
               rawOriginalFile: baseFile,
               file: finalFile,
+              placedTexts: remappedPlacedTexts,
+              drawings: remappedDrawings,
+              bubbleSelections: remappedBubbleSelections,
+              history: remappedHistory,
               lastOpenedPageIndex: 0
-            });
-          } else {
-            updatedList.push(chap);
+            } : c));
           }
         }
-        setChapters(updatedList);
+        updateImportProgress({
+          total: chapters.length,
+          completed: chapters.length,
+          currentChapterName: '',
+          stageProgress: 100,
+          statusMessage: 'All chapters reshaped successfully!',
+          isComplete: true
+        });
+        setTimeout(() => updateImportProgress(null), 3000);
       } catch (err) {
         console.error('Failed to reshape existing chapters:', err);
-      } finally {
-        setIsImporting(false);
-        setImportStatusMessage('Extracting and organizing files');
+        updateImportProgress(null);
       }
     }
   };
@@ -374,9 +443,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     if (event.target.files && event.target.files.length > 0) {
-      setIsImporting(true);
+      const files = Array.from(event.target.files) as File[];
+      if (fileInputRef.current) fileInputRef.current.value = '';
+
       try {
-        const files = Array.from(event.target.files) as File[];
         const loadedScripts: ScriptFile[] = [];
         const chapterZipsToProcess: { file: File; name: string }[] = [];
         
@@ -386,6 +456,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
         const assFiles = files.filter(f => f.name.toLowerCase().endsWith('.ass'));
         const srtFiles = files.filter(f => f.name.toLowerCase().endsWith('.srt'));
         const zipFiles = files.filter(f => f.name.toLowerCase().endsWith('.zip'));
+
+        // Brief non-blocking status while reading archives & dialogues
+        updateImportProgress({
+          total: zipFiles.length || 1,
+          completed: 0,
+          currentChapterName: 'Analyzing files...',
+          stageProgress: 10,
+          statusMessage: 'Reading imported archives and dialogue files...',
+          isComplete: false
+        });
 
         // 2. Check for Main Zip scenario
         let isMainZip = false;
@@ -445,126 +525,219 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
             }
         }
 
-        // 3. Reshape new incoming chapter zips if targetPageCount > 0
-        const processedZipsWithReshape: { file: File; rawFile: File; name: string }[] = [];
-        for (let i = 0; i < chapterZipsToProcess.length; i++) {
+        // Immediately update existing chapters with newly parsed scripts
+        if (loadedScripts.length > 0) {
+            setChapters(prev => {
+                if (prev.length === 0) return prev;
+                const scriptMap = new Map<string, ScriptFile>();
+                prev.forEach(c => {
+                    if (c.availableScripts) c.availableScripts.forEach(s => scriptMap.set(s.name, s));
+                });
+                loadedScripts.forEach(s => scriptMap.set(s.name, s));
+                const globalScripts = Array.from(scriptMap.values()).sort((a, b) => {
+                    const numA = parseChapterName(a.name).number;
+                    const numB = parseChapterName(b.name).number;
+                    if (numA !== numB) return numA - numB;
+                    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+                });
+                return prev.map(c => {
+                    const { number } = parseChapterName(c.originalName);
+                    const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
+                    return {
+                        ...c,
+                        availableScripts: globalScripts,
+                        script: matchingScript ? matchingScript.content : c.script,
+                        scriptFileName: matchingScript ? matchingScript.name : c.scriptFileName
+                    };
+                });
+            });
+        }
+
+        const totalChapters = chapterZipsToProcess.length;
+        if (totalChapters === 0) {
+            updateImportProgress({
+                total: 0,
+                completed: 0,
+                currentChapterName: '',
+                stageProgress: 100,
+                statusMessage: 'Script files loaded successfully!',
+                isComplete: true
+            });
+            setTimeout(() => updateImportProgress(null), 2500);
+            return;
+        }
+
+        // 3. Progressive Chapter Processing: as soon as each chapter completes slicing, it is added to the list immediately!
+        // Strictly sort in natural sequential order (Chapter 1, Chapter 2, Chapter 3...) so processing starts from 1 and never middle
+        chapterZipsToProcess.sort((a, b) => {
+          const numA = parseChapterName(a.name).number;
+          const numB = parseChapterName(b.name).number;
+          if (numA !== numB) return numA - numB;
+          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        });
+
+        for (let i = 0; i < totalChapters; i++) {
           const zipItem = chapterZipsToProcess[i];
           const rawFile = zipItem.file;
           let finalFile = rawFile;
 
+          updateImportProgress({
+            total: totalChapters,
+            completed: i,
+            currentChapterName: zipItem.name,
+            stageProgress: 0,
+            statusMessage: `Processing "${zipItem.name}" (${i + 1}/${totalChapters})...`,
+            isComplete: false
+          });
+
+          // Reshape / partition if targetPageCount > 0
           if (targetPageCount > 0) {
-            setImportStatusMessage(`Partitioning "${zipItem.name}" to ${targetPageCount} pages (${i + 1}/${chapterZipsToProcess.length})...`);
             try {
               finalFile = await reshapeZipToPageCount(rawFile, targetPageCount, (percent, msg) => {
-                setImportStatusMessage(`"${zipItem.name}": ${msg} (${percent}%)`);
+                updateImportProgress({
+                  total: totalChapters,
+                  completed: i,
+                  currentChapterName: zipItem.name,
+                  stageProgress: percent,
+                  statusMessage: `"${zipItem.name}": ${msg} (${percent}%)`,
+                  isComplete: false
+                });
               });
             } catch (err) {
               console.warn(`Reshaping failed for ${zipItem.name}, using original:`, err);
             }
           }
 
-          processedZipsWithReshape.push({ file: finalFile, rawFile, name: zipItem.name });
-        }
+          // Extract internal scripts from this chapter zip
+          try {
+            const internalScripts = await extractScriptsFromZip(finalFile);
+            internalScripts.forEach(s => {
+              const uniqueName = `${zipItem.name.replace('.zip', '')} - ${s.name}`;
+              loadedScripts.push({ name: uniqueName, content: s.content });
+            });
+          } catch (e) {
+            console.warn(`Failed to extract scripts from ${zipItem.name}`, e);
+          }
 
-        // 4. Extract scripts from ALL identified chapter zips
-        for (const zip of processedZipsWithReshape) {
-            try {
-                const internalScripts = await extractScriptsFromZip(zip.file);
-                internalScripts.forEach(s => {
-                    const uniqueName = `${zip.name.replace('.zip', '')} - ${s.name}`;
-                    loadedScripts.push({ name: uniqueName, content: s.content });
-                });
-            } catch (e) {
-                console.warn(`Failed to extract scripts from ${zip.name}`, e);
-            }
-        }
+          // Check if chapter already had edits in state and needs remapping
+          let remappedEdits: RemapEditsResult | null = null;
+          const existingChap = chapters.find(c => c.originalName === zipItem.name);
+          if (existingChap?.file && finalFile && existingChap.file !== finalFile) {
+            remappedEdits = await remapChapterEdits(
+              existingChap.file,
+              finalFile,
+              existingChap.placedTexts,
+              existingChap.drawings,
+              existingChap.bubbleSelections,
+              existingChap.history
+            );
+          }
 
-        // 5. Update state
-        setChapters(prev => {
-            const newChapters: MangaChapter[] = [];
+          // IMMEDIATELY ADD/UPDATE THIS CHAPTER IN STATE SO IT APPEARS IN THE LIST RIGHT NOW!
+          setChapters(prev => {
             const updatedChapters = [...prev];
 
-            // Gather all existing scripts
+            // Rebuild global scripts list
             const scriptMap = new Map<string, ScriptFile>();
             updatedChapters.forEach(c => {
-                if (c.availableScripts) {
-                    c.availableScripts.forEach(s => scriptMap.set(s.name, s));
-                }
+              if (c.availableScripts) c.availableScripts.forEach(s => scriptMap.set(s.name, s));
             });
-
-            // Add newly loaded scripts
             loadedScripts.forEach(s => scriptMap.set(s.name, s));
 
             const globalScripts = Array.from(scriptMap.values()).sort((a, b) => {
-                const numA = parseChapterName(a.name).number;
-                const numB = parseChapterName(b.name).number;
-                if (numA !== numB) return numA - numB;
-                return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+              const numA = parseChapterName(a.name).number;
+              const numB = parseChapterName(b.name).number;
+              if (numA !== numB) return numA - numB;
+              return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
             });
 
-            // Update ALL existing chapters
-            updatedChapters.forEach((c, i) => {
-                const { number } = parseChapterName(c.originalName);
-                const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
-                updatedChapters[i] = { 
-                    ...c, 
-                    availableScripts: globalScripts,
-                    script: matchingScript ? matchingScript.content : c.script,
-                    scriptFileName: matchingScript ? matchingScript.name : c.scriptFileName
-                };
-            });
+            // Sync all existing chapters
+            for (let idx = 0; idx < updatedChapters.length; idx++) {
+              const c = updatedChapters[idx];
+              const { number } = parseChapterName(c.originalName);
+              const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
+              updatedChapters[idx] = {
+                ...c,
+                availableScripts: globalScripts,
+                script: matchingScript ? matchingScript.content : c.script,
+                scriptFileName: matchingScript ? matchingScript.name : c.scriptFileName
+              };
+            }
 
-            // Process Zip Files
-            processedZipsWithReshape.forEach(({ file, rawFile, name }) => {
-                const { displayName, number } = parseChapterName(name);
-                const existingIndex = updatedChapters.findIndex(c => c.originalName === name);
+            // Insert or update current chapter
+            const { displayName, number } = parseChapterName(zipItem.name);
+            const existingIndex = updatedChapters.findIndex(c => c.originalName === zipItem.name);
 
-                // Find a matching script for this chapter by comparing chapter numbers
-                let defaultScript: ScriptLine[] | undefined = undefined;
-                const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
-                if (matchingScript) {
-                    defaultScript = matchingScript.content;
-                }
+            let defaultScript: ScriptLine[] | undefined = undefined;
+            const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
+            if (matchingScript) {
+              defaultScript = matchingScript.content;
+            }
 
-                if (existingIndex !== -1) {
-                    const existingChapter = updatedChapters[existingIndex];
-                    const chosenScript = existingChapter.script || defaultScript;
-                    const chosenScriptName = existingChapter.scriptFileName || (existingChapter.script ? undefined : (matchingScript ? matchingScript.name : undefined));
-                    const chosenRawText = existingChapter.rawText || (existingChapter.script ? undefined : (matchingScript ? matchingScript.rawText : undefined));
-                    updatedChapters[existingIndex] = {
-                        ...existingChapter,
-                        file: file,
-                        rawOriginalFile: rawFile,
-                        script: chosenScript,
-                        scriptFileName: chosenScriptName,
-                        rawText: chosenRawText,
-                        availableScripts: globalScripts
-                    };
-                } else {
-                    newChapters.push({
-                        id: Math.random().toString(36).substr(2, 9),
-                        originalName: name,
-                        file: file,
-                        rawOriginalFile: rawFile,
-                        displayName: displayName,
-                        chapterNumber: number,
-                        script: defaultScript, // Automatically assign matching script
-                        scriptFileName: matchingScript ? matchingScript.name : undefined,
-                        rawText: matchingScript ? matchingScript.rawText : undefined,
-                        availableScripts: globalScripts
-                    });
-                }
-            });
+            if (existingIndex !== -1) {
+              const existingChapter = updatedChapters[existingIndex];
+              const chosenScript = existingChapter.script || defaultScript;
+              const chosenScriptName = existingChapter.scriptFileName || (existingChapter.script ? undefined : (matchingScript ? matchingScript.name : undefined));
+              const chosenRawText = existingChapter.rawText || (existingChapter.script ? undefined : (matchingScript ? matchingScript.rawText : undefined));
+              updatedChapters[existingIndex] = {
+                ...existingChapter,
+                file: finalFile,
+                rawOriginalFile: rawFile,
+                placedTexts: remappedEdits ? remappedEdits.placedTexts : existingChapter.placedTexts,
+                drawings: remappedEdits ? remappedEdits.drawings : existingChapter.drawings,
+                bubbleSelections: remappedEdits ? remappedEdits.bubbleSelections : existingChapter.bubbleSelections,
+                history: remappedEdits ? remappedEdits.history : existingChapter.history,
+                script: chosenScript,
+                scriptFileName: chosenScriptName,
+                rawText: chosenRawText,
+                availableScripts: globalScripts
+              };
+            } else {
+              updatedChapters.push({
+                id: Math.random().toString(36).substr(2, 9),
+                originalName: zipItem.name,
+                file: finalFile,
+                rawOriginalFile: rawFile,
+                displayName: displayName,
+                chapterNumber: number,
+                script: defaultScript,
+                scriptFileName: matchingScript ? matchingScript.name : undefined,
+                rawText: matchingScript ? matchingScript.rawText : undefined,
+                availableScripts: globalScripts
+              });
+            }
 
-            const final = sortChapters([...updatedChapters, ...newChapters]);
-            return final;
+            return sortChapters(updatedChapters);
+          });
+
+          updateImportProgress({
+            total: totalChapters,
+            completed: i + 1,
+            currentChapterName: zipItem.name,
+            stageProgress: 100,
+            statusMessage: `"${zipItem.name}" ready to open and edit!`,
+            isComplete: i + 1 === totalChapters
+          });
+        }
+
+        // All chapters completed
+        updateImportProgress({
+          total: totalChapters,
+          completed: totalChapters,
+          currentChapterName: '',
+          stageProgress: 100,
+          statusMessage: `All ${totalChapters} chapters successfully imported and ready to edit!`,
+          isComplete: true
         });
+
+        setTimeout(() => {
+          updateImportProgress(null);
+        }, 3500);
+
       } catch (error) {
         console.error("Import failed", error);
         alert("Failed to import files.");
-      } finally {
-        setIsImporting(false);
-        if (fileInputRef.current) fileInputRef.current.value = '';
+        updateImportProgress(null);
       }
     }
   };
@@ -696,15 +869,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
       <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] bg-blue-600/20 rounded-full blur-[100px] pointer-events-none"></div>
       <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] bg-purple-600/20 rounded-full blur-[100px] pointer-events-none"></div>
 
-      {/* Import Loading Screen */}
-      {isImporting && (
-        <div className="absolute inset-0 z-50 bg-black/85 flex flex-col items-center justify-center p-6 rounded-2xl backdrop-blur-md animate-in fade-in duration-200">
-            <Loader2 className="w-12 h-12 text-emerald-400 animate-spin mb-4" />
-            <h3 className="text-xl font-bold text-white text-center">Processing Chapters...</h3>
-            <p className="text-slate-300 text-sm mt-2 text-center max-w-sm font-medium">{importStatusMessage}</p>
-        </div>
-      )}
-
       {/* Processing Loading Screen */}
       {processingState && (
         <div className="absolute inset-0 z-50 bg-black/80 flex flex-col items-center justify-center rounded-2xl backdrop-blur-sm">
@@ -758,27 +922,95 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
               MangaFlow Studio
             </h1>
             <div className="flex items-center gap-2 shrink-0">
-              {/* Target Page Count Input */}
-              <div 
-                className="flex items-center bg-slate-900/80 border border-slate-700/80 hover:border-slate-600 rounded-lg px-2 py-1 shadow-sm transition-all"
-                title="Target Page Count per Chapter (0 = Original Pages, >0 = Auto Merge/Slice)"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <span className="text-xs text-slate-400 font-medium mr-1.5 flex items-center gap-1 select-none">
-                  <span>📄</span>
-                  <span className="hidden sm:inline text-[11px] text-slate-400">Pages:</span>
-                </span>
-                <input
-                  type="number"
-                  min="0"
-                  max="500"
-                  step="1"
-                  value={targetPageCount === 0 ? '' : targetPageCount}
-                  placeholder="0"
-                  onChange={(e) => handleTargetPageCountChange(e.target.value)}
-                  className="w-10 sm:w-12 bg-slate-800 text-white text-center text-xs font-mono font-bold rounded px-1 py-0.5 border border-slate-700 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 placeholder-slate-500"
-                  aria-label="Target Pages Per Chapter"
-                />
+              {/* Target Page Count Preset Selector */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsSlicePresetOpen(!isSlicePresetOpen);
+                  }}
+                  className="flex items-center gap-1.5 bg-slate-900/90 hover:bg-slate-850 border border-slate-700/80 hover:border-indigo-500/50 active:scale-95 rounded-lg px-2.5 py-1.5 shadow-sm transition-all text-xs font-medium text-slate-200"
+                  title="Target Page Slice Preset (Tap to change)"
+                >
+                  <span className="text-xs select-none">📄</span>
+                  <span className="hidden sm:inline text-[11px] text-slate-400">Slice:</span>
+                  <span className="font-mono font-bold text-indigo-400">
+                    {targetPageCount === 0 ? '0 (Default)' : `${targetPageCount} Pgs`}
+                  </span>
+                  <span className="text-[9px] text-slate-400 select-none">▼</span>
+                </button>
+
+                {isSlicePresetOpen && (
+                  <>
+                    <div 
+                      className="fixed inset-0 z-[100]" 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setIsSlicePresetOpen(false);
+                      }} 
+                    />
+                    <div 
+                      className="absolute right-0 top-full mt-2 z-[101] w-72 bg-slate-900 border border-slate-700 rounded-xl p-3 shadow-2xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-2.5">
+                        <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                          <span>📄</span> Page Slice Presets
+                        </span>
+                        <button 
+                          type="button"
+                          onClick={() => setIsSlicePresetOpen(false)}
+                          className="text-slate-400 hover:text-white text-xs px-1.5 py-0.5 rounded hover:bg-slate-800 transition-colors"
+                        >
+                          ✕
+                        </button>
+                      </div>
+
+                      {/* 0 (Default / Original) Option */}
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSlicePreset(0)}
+                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-semibold mb-2.5 transition-all active:scale-95 ${
+                          targetPageCount === 0
+                            ? 'bg-indigo-600 text-white shadow-md ring-1 ring-indigo-400'
+                            : 'bg-slate-800/90 hover:bg-slate-800 text-slate-300 border border-slate-700/60'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span>🔄</span>
+                          <span>0 (Default / Original Pages)</span>
+                        </span>
+                        {targetPageCount === 0 && <span className="text-white text-xs font-bold">✓</span>}
+                      </button>
+
+                      {/* 18 to 30 Numbers Grid */}
+                      <div className="text-[11px] font-semibold text-slate-400 mb-1.5 px-0.5 flex items-center justify-between">
+                        <span>Slice to Pages (18 - 30):</span>
+                        <span className="text-[10px] text-slate-500 font-mono">Auto Merge/Cut</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {[18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].map((num) => {
+                          const isSelected = targetPageCount === num;
+                          return (
+                            <button
+                              key={num}
+                              type="button"
+                              onClick={() => handleSelectSlicePreset(num)}
+                              className={`h-10 flex items-center justify-center rounded-lg text-xs font-mono font-bold transition-all active:scale-90 ${
+                                isSelected
+                                  ? 'bg-indigo-600 text-white shadow-md ring-1 ring-indigo-400'
+                                  : 'bg-slate-800 hover:bg-slate-750 hover:border-indigo-500/40 text-slate-300 border border-slate-700/60'
+                              }`}
+                            >
+                              {num}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               {/* API Key Button */}
@@ -828,6 +1060,47 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ chapters, setChapters,
       </div>
 
       <div className="flex-1 overflow-y-auto no-scrollbar">
+        {/* Background Import Live Progress Banner */}
+        {backgroundImport && (
+          <div className="mb-4 p-3.5 sm:p-4 rounded-xl bg-slate-850 bg-slate-900/90 border border-indigo-500/30 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-top-2 duration-200">
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="text-base select-none leading-none">
+                  {backgroundImport.isComplete ? '✅' : '⚡'}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                    {backgroundImport.isComplete 
+                      ? 'All Chapters Ready!' 
+                      : `Processing Chapter ${Math.min(backgroundImport.completed + 1, backgroundImport.total)}/${backgroundImport.total}: ${backgroundImport.currentChapterName}`}
+                  </p>
+                  <p className="text-[11px] sm:text-xs text-indigo-300/80 truncate">
+                    {backgroundImport.isComplete
+                      ? 'All chapters processed and available in the list.'
+                      : `${backgroundImport.statusMessage} • Ready chapters can be opened now`}
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-mono font-bold text-indigo-400 shrink-0 ml-2">
+                {backgroundImport.isComplete ? '100%' : `${backgroundImport.stageProgress}%`}
+              </span>
+            </div>
+            {/* Progress Bar */}
+            <div className="w-full bg-slate-950/80 h-1.5 rounded-full overflow-hidden border border-white/5">
+              <div 
+                className={`h-full transition-all duration-300 rounded-full ${
+                  backgroundImport.isComplete ? 'bg-emerald-500' : 'bg-indigo-500'
+                }`}
+                style={{ 
+                  width: backgroundImport.isComplete 
+                    ? '100%' 
+                    : `${Math.max(4, Math.round(((backgroundImport.completed + (backgroundImport.stageProgress / 100)) / Math.max(1, backgroundImport.total)) * 100))}%` 
+                }}
+              />
+            </div>
+          </div>
+        )}
+
         {chapters.length === 0 ? (
           <div className="text-center text-gray-500 mt-10 bg-black/40 backdrop-blur-md border border-white/10 rounded-2xl p-10">
             <BookOpen className="w-16 h-16 mx-auto mb-4 opacity-20" />

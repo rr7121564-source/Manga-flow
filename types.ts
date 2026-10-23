@@ -19,6 +19,15 @@ export interface ScriptFile {
   rawText?: string;
 }
 
+export interface BackgroundImportState {
+  total: number;
+  completed: number;
+  currentChapterName: string;
+  stageProgress: number; // 0 to 100 percentage of current chapter's slicing/processing
+  statusMessage: string;
+  isComplete: boolean;
+}
+
 export interface MangaChapter {
   id: string;
   originalName: string;

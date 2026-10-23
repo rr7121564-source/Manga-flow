@@ -33,7 +33,16 @@ export const parseChapterName = (filename: string): { displayName: string; numbe
 };
 
 export const sortChapters = (chapters: MangaChapter[]): MangaChapter[] => {
-  return [...chapters].sort((a, b) => a.chapterNumber - b.chapterNumber);
+  return [...chapters].sort((a, b) => {
+    if (a.chapterNumber !== b.chapterNumber) {
+      return a.chapterNumber - b.chapterNumber;
+    }
+    return (a.displayName || a.originalName).localeCompare(
+      b.displayName || b.originalName,
+      undefined,
+      { numeric: true, sensitivity: 'base' }
+    );
+  });
 };
 
 export const sortPageNames = (filenames: string[]): string[] => {

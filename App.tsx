@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { MangaChapter, ViewState, ReadingMode } from './types';
+import { BackgroundImportState, MangaChapter, ViewState, ReadingMode } from './types';
 import { LibraryView } from './components/LibraryView';
 import { PageListView } from './components/PageListView';
 import { Reader } from './components/Reader';
@@ -15,6 +15,7 @@ const App: React.FC = () => {
   const [readingMode, setReadingMode] = useState<ReadingMode>('webtoon');
   const [selectedPageIndex, setSelectedPageIndex] = useState<number>(0);
   const [isReadModeOn, setIsReadModeOn] = useState<boolean>(false);
+  const [backgroundImportState, setBackgroundImportState] = useState<BackgroundImportState | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
   
   // --- Initial Setup ---
@@ -97,16 +98,17 @@ const App: React.FC = () => {
   }
 
   return (
-    <div className="h-full w-full bg-gray-900 text-white font-sans">
-      {viewState === ViewState.LIBRARY && (
+    <div className="h-full w-full bg-gray-900 text-white font-sans relative">
+      <div className={`h-full w-full ${viewState === ViewState.LIBRARY ? 'block' : 'hidden'}`}>
         <LibraryView 
           chapters={chapters} 
           setChapters={setChapters} 
           onChapterSelect={handleChapterSelect} 
           isReadModeOn={isReadModeOn}
           setIsReadModeOn={setIsReadModeOn}
+          onBackgroundImportChange={setBackgroundImportState}
         />
-      )}
+      </div>
 
       {viewState === ViewState.PAGE_LIST && selectedChapter && (
         <PageListView 

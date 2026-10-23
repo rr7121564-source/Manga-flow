@@ -23,6 +23,7 @@ const PageItem = React.memo(({
     onImageDoubleClick, 
     setPageRef, 
     setCanvasRef,
+    setActiveCanvasRef,
     onImageLoad, 
     selectedTextId,
     isGlobalDragging,
@@ -197,11 +198,18 @@ const PageItem = React.memo(({
                         style={imgStyle} 
                     />
                     
-                    {/* Layer 1: Drawing Canvas */}
+                    {/* Layer 1: Base Drawing Canvas (Static Committed Drawings) */}
                     <canvas 
                         ref={el => setCanvasRef(pageName, el)}
                         className="absolute inset-0 w-full h-full pointer-events-none"
                         style={{ zIndex: 5 }}
+                    />
+
+                    {/* Layer 2: Active Overlay Canvas (High-Speed Real-time Lasso & Brush) */}
+                    <canvas 
+                        ref={el => setActiveCanvasRef?.(pageName, el)}
+                        className="absolute inset-0 w-full h-full pointer-events-none"
+                        style={{ zIndex: 6 }}
                     />
 
                     {/* Actual Texts */}
@@ -1428,6 +1436,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   // Drawing Refs
   const currentStrokeRef = useRef<{x: number, y: number}[]>([]);
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
+  const activeCanvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
+  const overlayDirtyRectRef = useRef<{ minX: number, minY: number, maxX: number, maxY: number } | null>(null);
   const drawingRafIdRef = useRef<number | null>(null);
   const transformRafIdRef = useRef<number | null>(null);
 
@@ -2036,10 +2046,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           cancelAnimationFrame(drawingRafIdRef.current);
           drawingRafIdRef.current = null;
       }
+      clearActiveOverlay(pageName);
       const rawPoints = [...currentStrokeRef.current];
       gestureState.current.isDrawing = false;
       gestureState.current.drawingPageName = null;
       currentStrokeRef.current = [];
+      
+      const drawColor = gestureState.current.activeDrawColor || defaultBgColor;
       
       if (rawPoints.length > 2) {
           const pagePoints = simplifyPoints(rawPoints, 0.06);
@@ -2048,8 +2061,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           if (Math.hypot(endPt.x - startPt.x, endPt.y - startPt.y) > 0.01) {
               pagePoints.push({ ...startPt });
           }
-          
-          const drawColor = gestureState.current.activeDrawColor || defaultBgColor;
 
           const newStroke: PenStroke = { 
               points: pagePoints, 
@@ -2099,7 +2110,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           return c;
       };
 
-      // Batch Render completed drawings
+      // Batch Render completed drawings only (Base Layer)
       const numDrawings = pageDrawings.length;
       for (let d = 0; d < numDrawings; d++) {
           const stroke = pageDrawings[d];
@@ -2150,58 +2161,125 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           ctx.stroke();
       }
       ctx.globalCompositeOperation = 'source-over';
+  };
 
-      // Render active in-progress stroke (Lasso preview or Brush stroke)
-      if (gestureState.current.isDrawing && gestureState.current.drawingPageName === pageName && currentStrokeRef.current.length > 0) {
-          const points = currentStrokeRef.current;
-          const pLen = points.length;
-          if (pLen < 2) return;
+  // High-Speed Active Overlay Renderer (Zero Lag 60fps Transient Layer)
+  const renderActiveOverlay = (pageName: string) => {
+      const activeCanvas = activeCanvasRefs.current[pageName];
+      if (!activeCanvas) return;
+      const ctx = activeCanvas.getContext('2d');
+      if (!ctx) return;
 
-          const currentActiveDrawColor = gestureState.current.activeDrawColor || defaultBgColor;
-          const actualPreviewColor = getActualStrokeColor(currentActiveDrawColor);
+      if (activeCanvas.width === 0 || activeCanvas.height === 0) {
+          const base = canvasRefs.current[pageName];
+          if (base && base.width > 0) {
+              activeCanvas.width = base.width;
+              activeCanvas.height = base.height;
+          }
+      }
 
-          if (activeTool === 'lasso') {
-              ctx.globalCompositeOperation = 'source-over';
-              // Crisp smooth lasso fill preview
-              ctx.fillStyle = actualPreviewColor;
-              drawSmoothClosedPath(ctx, points, canvas.width, canvas.height);
-              ctx.fill();
+      const points = currentStrokeRef.current;
+      const pLen = points.length;
 
-              // Subtle guide line around active lasso path for ultra-crisp responsive visual feedback
-              ctx.lineWidth = Math.max(1.5, (1.5 / 1000) * canvas.width);
-              ctx.strokeStyle = currentActiveDrawColor === 'black' ? '#6366f1' : '#4f46e5';
-              ctx.stroke();
-          } else {
+      // Efficient dirty rect clear to eliminate GPU fill bottlenecks on high-res pages
+      if (overlayDirtyRectRef.current) {
+          const r = overlayDirtyRectRef.current;
+          ctx.clearRect(r.minX, r.minY, r.maxX - r.minX, r.maxY - r.minY);
+          overlayDirtyRectRef.current = null;
+      } else {
+          ctx.clearRect(0, 0, activeCanvas.width, activeCanvas.height);
+      }
+
+      if (pLen < 1) return;
+
+      const getActualStrokeColor = (c: string) => {
+          if (c === 'black') return '#000000';
+          if (c === 'white' || c === 'transparent') return '#FFFFFF';
+          return c;
+      };
+
+      const currentActiveDrawColor = gestureState.current.activeDrawColor || defaultBgColor;
+      const actualPreviewColor = getActualStrokeColor(currentActiveDrawColor);
+
+      // Track bounding box of the active stroke plus safety margin for next frame clear
+      let minX = activeCanvas.width, minY = activeCanvas.height, maxX = 0, maxY = 0;
+      for (let i = 0; i < pLen; i++) {
+          const px = (points[i].x / 100) * activeCanvas.width;
+          const py = (points[i].y / 100) * activeCanvas.height;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+      }
+      const padding = Math.max(30, (brushSize / 1000) * activeCanvas.width + 25);
+      overlayDirtyRectRef.current = {
+          minX: Math.max(0, minX - padding),
+          minY: Math.max(0, minY - padding),
+          maxX: Math.min(activeCanvas.width, maxX + padding),
+          maxY: Math.min(activeCanvas.height, maxY + padding)
+      };
+
+      if (activeTool === 'lasso') {
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.fillStyle = actualPreviewColor;
+          if (pLen === 1) {
+              const px = (points[0].x / 100) * activeCanvas.width;
+              const py = (points[0].y / 100) * activeCanvas.height;
               ctx.beginPath();
-              ctx.lineCap = 'round';
-              ctx.lineJoin = 'round';
-              ctx.lineWidth = (brushSize / 1000) * canvas.width;
-              
-              if (activeTool === 'eraser') { 
-                  ctx.globalCompositeOperation = 'destination-out'; 
-              } else { 
-                  ctx.globalCompositeOperation = 'source-over'; 
-                  ctx.strokeStyle = actualPreviewColor; 
-              }
+              ctx.arc(px, py, Math.max(3, (4 / 1000) * activeCanvas.width), 0, Math.PI * 2);
+              ctx.fill();
+          } else {
+              drawSmoothClosedPath(ctx, points, activeCanvas.width, activeCanvas.height);
+              ctx.fill();
+          }
+      } else {
+          ctx.beginPath();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = (brushSize / 1000) * activeCanvas.width;
 
+          if (activeTool === 'eraser') {
+              ctx.globalCompositeOperation = 'destination-out';
+              ctx.fillStyle = '#000000';
+          } else {
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.strokeStyle = actualPreviewColor;
+          }
+
+          if (pLen === 1) {
+              const px = (points[0].x / 100) * activeCanvas.width;
+              const py = (points[0].y / 100) * activeCanvas.height;
+              const radius = ctx.lineWidth / 2;
+              ctx.arc(px, py, radius, 0, Math.PI * 2);
+              ctx.fill();
+          } else {
               const first = points[0];
-              ctx.moveTo((first.x / 100) * canvas.width, (first.y / 100) * canvas.height);
-
+              ctx.moveTo((first.x / 100) * activeCanvas.width, (first.y / 100) * activeCanvas.height);
               for (let i = 1; i < pLen - 1; i++) {
                   const p1 = points[i];
                   const p2 = points[i + 1];
-                  const p1x = (p1.x / 100) * canvas.width;
-                  const p1y = (p1.y / 100) * canvas.height;
-                  const p2x = (p2.x / 100) * canvas.width;
-                  const p2y = (p2.y / 100) * canvas.height;
+                  const p1x = (p1.x / 100) * activeCanvas.width;
+                  const p1y = (p1.y / 100) * activeCanvas.height;
+                  const p2x = (p2.x / 100) * activeCanvas.width;
+                  const p2y = (p2.y / 100) * activeCanvas.height;
                   ctx.quadraticCurveTo(p1x, p1y, (p1x + p2x) * 0.5, (p1y + p2y) * 0.5);
               }
               const last = points[pLen - 1];
-              ctx.lineTo((last.x / 100) * canvas.width, (last.y / 100) * canvas.height);
+              ctx.lineTo((last.x / 100) * activeCanvas.width, (last.y / 100) * activeCanvas.height);
               ctx.stroke();
-              ctx.globalCompositeOperation = 'source-over';
           }
       }
+      ctx.globalCompositeOperation = 'source-over';
+  };
+
+  const clearActiveOverlay = (pageName: string) => {
+      const activeCanvas = activeCanvasRefs.current[pageName];
+      if (!activeCanvas) return;
+      const ctx = activeCanvas.getContext('2d');
+      if (ctx) {
+          ctx.clearRect(0, 0, activeCanvas.width, activeCanvas.height);
+      }
+      overlayDirtyRectRef.current = null;
   };
 
   const setupCanvas = (canvas: HTMLCanvasElement, pageName: string) => {
@@ -2218,6 +2296,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       redrawCanvas(pageName);
   };
 
+  const setupActiveCanvas = (canvas: HTMLCanvasElement, pageName: string) => {
+      const parent = canvas.parentElement;
+      if (!parent) return;
+      const img = parent.querySelector('img');
+      if (img && img.naturalWidth) {
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+      } else {
+          canvas.width = parent.clientWidth * window.devicePixelRatio;
+          canvas.height = parent.clientHeight * window.devicePixelRatio;
+      }
+  };
+
   const handleImageLoad = (pageName: string, img: HTMLImageElement) => {
       const canvas = canvasRefs.current[pageName];
       if (canvas) {
@@ -2225,13 +2316,18 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           canvas.height = img.naturalHeight;
           redrawCanvas(pageName);
       }
+      const activeCanvas = activeCanvasRefs.current[pageName];
+      if (activeCanvas) {
+          activeCanvas.width = img.naturalWidth;
+          activeCanvas.height = img.naturalHeight;
+      }
   };
 
   useEffect(() => { 
       allPages.forEach(page => { 
           redrawCanvas(page); 
       }); 
-  }, [drawings]); 
+  }, [drawings]);  
 
   // --- Scroll Logic ---
   const handleScroll = () => {
@@ -3907,7 +4003,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const xPercent = Math.max(0, Math.min(100, rawX));
           const yPercent = Math.max(0, Math.min(100, rawY));
           currentStrokeRef.current = [{ x: xPercent, y: yPercent }];
-          redrawCanvas(resolvedPageName);
+          renderActiveOverlay(resolvedPageName);
       }
   };
 
@@ -3992,7 +4088,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             gestureState.current.drawingPageName = null;
             currentStrokeRef.current = []; // Clear current stroke
             if (pageToRedraw) {
-                redrawCanvas(pageToRedraw);
+                clearActiveOverlay(pageToRedraw);
             }
         }
         e.preventDefault();
@@ -4030,31 +4126,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 const xPercent = Math.max(0, Math.min(100, rawX));
                 const yPercent = Math.max(0, Math.min(100, rawY));
                 currentStrokeRef.current = [{x: xPercent, y: yPercent}];
-                
-                const canvas = canvasRefs.current[pageName];
-                if (canvas) {
-                    const ctx = canvas.getContext('2d');
-                    if (ctx) {
-                        ctx.beginPath();
-                        const pixelX = (xPercent/100) * canvas.width;
-                        const pixelY = (yPercent/100) * canvas.height;
-                        const radius = (brushSize / 1000) * canvas.width / 2;
-                        
-                        ctx.arc(pixelX, pixelY, radius, 0, Math.PI * 2);
-                        ctx.imageSmoothingEnabled = true; 
-                        ctx.imageSmoothingQuality = 'high';
-                        if (activeTool === 'eraser') { 
-                            ctx.globalCompositeOperation = 'destination-out'; 
-                            ctx.fillStyle = '#000000'; 
-                            ctx.fill(); 
-                        } else if (activeTool === 'brush') { 
-                            ctx.globalCompositeOperation = 'source-over'; 
-                            ctx.fillStyle = defaultBgColor === 'black' ? '#000000' : (defaultBgColor === 'white' || defaultBgColor === 'transparent' ? '#FFFFFF' : defaultBgColor); 
-                            ctx.fill(); 
-                        }
-                        // Note: lasso tool does NOT draw a filled dot on pointerDown!
-                    }
-                }
+                renderActiveOverlay(pageName);
                 return; 
             }
         }
@@ -4169,7 +4241,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                      drawingRafIdRef.current = requestAnimationFrame(() => {
                          drawingRafIdRef.current = null;
                          if (gestureState.current.isDrawing && gestureState.current.drawingPageName) {
-                             redrawCanvas(gestureState.current.drawingPageName);
+                             renderActiveOverlay(gestureState.current.drawingPageName);
                          }
                      });
                  }
@@ -4311,6 +4383,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             return;
         }
         if (activeTool === 'eraser') {
+            clearActiveOverlay(pageName);
             const pagePoints = [...currentStrokeRef.current];
             gestureState.current.isDrawing = false;
             gestureState.current.drawingPageName = null;
@@ -4326,6 +4399,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             return;
         }
 
+        clearActiveOverlay(pageName);
         const pagePoints = [...currentStrokeRef.current];
         gestureState.current.isDrawing = false;
         gestureState.current.drawingPageName = null;
@@ -4561,6 +4635,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               canvasRefs.current[name] = el; 
               setupCanvas(el, name); 
           }
+      } else {
+          delete canvasRefs.current[name];
+      }
+  };
+
+  const setActiveCanvasRef = (name: string, el: HTMLCanvasElement | null) => { 
+      if (el) {
+          if (activeCanvasRefs.current[name] !== el) {
+              activeCanvasRefs.current[name] = el; 
+              setupActiveCanvas(el, name); 
+          }
+      } else {
+          delete activeCanvasRefs.current[name];
       }
   };
 
@@ -5564,6 +5651,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         onImageDoubleClick={handleImageDoubleClick}
                         setPageRef={setPageRef}
                         setCanvasRef={setCanvasRef}
+                        setActiveCanvasRef={setActiveCanvasRef}
                         onImageLoad={handleImageLoad}
                         selectedTextId={selectedTextId}
                         isGlobalDragging={isGlobalDragging}
