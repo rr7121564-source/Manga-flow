@@ -11,6 +11,7 @@ import { ChapterActionModal } from './ChapterActionModal';
 import { TranslateProgressModal } from './TranslateProgressModal';
 import { ChapterDownloadModal } from './ChapterDownloadModal';
 import { generateChapterPdf } from '../services/pdfService';
+import { getCustomWatermarkText, saveCustomWatermarkText, resetCustomWatermarkText, DEFAULT_WATERMARK_TEXT } from '../services/watermarkService';
 import { reshapeZipToPageCount, remapChapterEdits, RemapEditsResult } from '../services/imageStitchService';
 import {
   AiSettings,
@@ -327,6 +328,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [keySaveSuccess, setKeySaveSuccess] = useState(false);
   const [actionModalChapter, setActionModalChapter] = useState<MangaChapter | null>(null);
 
+  // Custom Export Watermark States
+  const [watermarkText, setWatermarkText] = useState<string>(() => getCustomWatermarkText());
+  const [inputWatermarkValue, setInputWatermarkValue] = useState<string>(() => getCustomWatermarkText());
+
   const handleImportApiKeyChange = (keyVal: string) => {
     const trimmed = keyVal.trim();
     setImportApiKey(trimmed);
@@ -334,6 +339,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const updatedSettings = { ...getAiSettings(), apiKeys: updatedKeys };
     saveAiSettings(updatedSettings);
     setAiSettings(updatedSettings);
+  };
+
+  const handleSaveWatermark = (val: string) => {
+    saveCustomWatermarkText(val);
+    setWatermarkText(val);
   };
 
   const [isTranslating, setIsTranslating] = useState(false);
@@ -1013,12 +1023,13 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 )}
               </div>
 
-              {/* API Key Button */}
+              {/* Settings & Config Button (API Key & Watermark) */}
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   setInputKeyValue(importApiKey);
+                  setInputWatermarkValue(watermarkText);
                   setShowKeyText(false);
                   setKeySaveSuccess(false);
                   setIsApiKeyModalOpen(true);
@@ -1028,8 +1039,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-300 shadow-amber-500/10'
                     : 'bg-slate-800/80 border-slate-700/80 hover:bg-slate-700/80 text-gray-400'
                 }`}
-                title={importApiKey.trim() ? "Gemini API Key (Saved)" : "Configure Gemini API Key"}
-                aria-label="Gemini API Key Settings"
+                title="Settings (API Key & Export Watermark)"
+                aria-label="Settings and Watermark Configuration"
               >
                 <span className="text-sm select-none leading-none">🔑</span>
                 {importApiKey.trim() && (
@@ -1248,23 +1259,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         onRetry={handleRetryTranslation}
       />
 
-      {/* Dedicated Gemini API Key Modal */}
+      {/* Dedicated Settings & Watermark / Gemini API Key Modal */}
       {isApiKeyModalOpen && (
         <div 
-          className="fixed inset-0 z-[10000] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200"
+          className="fixed inset-0 z-[10000] bg-black/80 backdrop-blur-md flex items-center justify-center p-3.5 sm:p-4 animate-in fade-in duration-200"
           onClick={() => setIsApiKeyModalOpen(false)}
         >
           <div 
-            className="bg-[#111827] border border-slate-700/80 rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-200"
+            className="bg-[#111827] border border-slate-700/80 rounded-2xl w-full max-w-lg p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-200 max-h-[92vh] flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-800 mb-4">
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-800 mb-4 flex-shrink-0">
               <div className="flex items-center gap-2.5">
-                <span className="text-2xl select-none">🔑</span>
+                <span className="text-2xl select-none">⚙️</span>
                 <div>
-                  <h3 className="text-lg font-bold text-white leading-tight">Gemini API Key</h3>
-                  <p className="text-xs text-slate-400">OCR & AI Hinglish Translation</p>
+                  <h3 className="text-base sm:text-lg font-bold text-white leading-tight">Settings & Export Watermark</h3>
+                  <p className="text-xs text-slate-400">Watermark Text & Gemini API Key Config</p>
                 </div>
               </div>
               <button 
@@ -1277,68 +1288,158 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </button>
             </div>
 
-            {/* Persistence Guarantee Note */}
-            <div className="bg-[#1E293B]/80 border border-slate-700/60 rounded-xl p-3 mb-4 text-xs text-slate-300 flex items-start gap-2.5">
-              <span className="text-base select-none mt-0.5">🔒</span>
-              <div className="leading-relaxed">
-                Key aapke device me securely save rehti hai. App restart ya page refresh hone par <strong className="text-white">kabhi remove nahi hogi</strong>, jab tak aap khud Remove button par click na karein.
-              </div>
-            </div>
+            {/* Modal Scrollable Content */}
+            <div className="overflow-y-auto flex-1 pr-1 space-y-4">
+              {/* SECTION 1: Export Watermark Settings */}
+              <div className="bg-[#1E293B]/70 border border-slate-700/80 rounded-xl p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg select-none">🏷️</span>
+                    <h4 className="text-sm font-bold text-white">Export Watermark</h4>
+                  </div>
+                  {/* Watermark Status Badge */}
+                  {inputWatermarkValue.trim() ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-semibold text-[11px]">
+                      <span>✅</span> Active
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-700/60 border border-slate-600 text-slate-400 font-medium text-[11px]">
+                      <span>⚠️</span> Disabled (Blank)
+                    </span>
+                  )}
+                </div>
 
-            {/* Current Status Badge */}
-            <div className="flex items-center justify-between mb-3 text-xs">
-              <span className="text-slate-400 font-medium">Storage Status:</span>
-              {importApiKey.trim() ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold font-mono text-[11px]">
-                  <span>✅</span> Key Saved & Protected
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 font-semibold font-mono text-[11px]">
-                  <span>⚠️</span> No Key Configured
-                </span>
+                <p className="text-xs text-slate-400 mb-3 leading-relaxed">
+                  Export (ZIP & PDF) hone wale pages par automatically diagonal watermark burn hota hai. Aap is default watermark ko delete karke apna naya text type kar sakte hain.
+                </p>
+
+                {/* Watermark Input Field */}
+                <div className="mb-2.5">
+                  <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                    Watermark Text
+                  </label>
+                  <div className="relative flex items-center">
+                    <input 
+                      type="text"
+                      value={inputWatermarkValue}
+                      onChange={(e) => {
+                        setInputWatermarkValue(e.target.value);
+                        setKeySaveSuccess(false);
+                      }}
+                      placeholder={DEFAULT_WATERMARK_TEXT}
+                      className="w-full bg-[#0F172A] border border-slate-700 rounded-xl pl-3.5 pr-10 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-medium transition-all"
+                      autoComplete="off"
+                      spellCheck="false"
+                    />
+                    {inputWatermarkValue && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInputWatermarkValue('');
+                          setKeySaveSuccess(false);
+                        }}
+                        className="absolute right-2.5 w-6 h-6 flex items-center justify-center text-slate-400 hover:text-white rounded-full bg-slate-800 hover:bg-slate-700 text-xs select-none transition-colors"
+                        title="Delete / Clear Watermark text"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Quick Helper Buttons for Watermark */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInputWatermarkValue(DEFAULT_WATERMARK_TEXT);
+                      setKeySaveSuccess(false);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[11px] font-medium transition-colors border border-slate-700 flex items-center gap-1.5 active:scale-95"
+                  >
+                    <span>🔄</span> Reset Default ({DEFAULT_WATERMARK_TEXT})
+                  </button>
+
+                  {inputWatermarkValue && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInputWatermarkValue('');
+                        setKeySaveSuccess(false);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 text-[11px] font-medium transition-colors border border-red-500/20 flex items-center gap-1.5 active:scale-95"
+                    >
+                      <span>🗑️</span> Delete Watermark
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* SECTION 2: Gemini API Key */}
+              <div className="bg-[#1E293B]/70 border border-slate-700/80 rounded-xl p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg select-none">🔑</span>
+                    <h4 className="text-sm font-bold text-white">Gemini API Key</h4>
+                  </div>
+                  {/* Key Status Badge */}
+                  {importApiKey.trim() ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold text-[11px]">
+                      <span>✅</span> Key Saved
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 font-semibold text-[11px]">
+                      <span>⚠️</span> No Key
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-xs text-slate-400 mb-3 leading-relaxed">
+                  OCR Text Detection & AI Hinglish Translation ke liye Google Gemini API key required hoti hai. Key aapke device me securely save rehti hai.
+                </p>
+
+                {/* Input Field with Show/Hide toggle */}
+                <div className="mb-2.5">
+                  <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                    API Key (starts with AIzaSy...)
+                  </label>
+                  <div className="relative flex items-center">
+                    <input 
+                      type={showKeyText ? "text" : "password"}
+                      value={inputKeyValue}
+                      onChange={(e) => {
+                        setInputKeyValue(e.target.value);
+                        setKeySaveSuccess(false);
+                      }}
+                      placeholder="Paste your Gemini API key here..."
+                      className="w-full bg-[#0F172A] border border-slate-700 rounded-xl pl-3.5 pr-14 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono transition-all"
+                      autoComplete="off"
+                      spellCheck="false"
+                    />
+                    {inputKeyValue && (
+                      <button
+                        type="button"
+                        onClick={() => setShowKeyText(!showKeyText)}
+                        className="absolute right-2.5 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-white text-sm select-none"
+                        title={showKeyText ? "Hide Key" : "Show Key"}
+                      >
+                        {showKeyText ? "🙈" : "👁️"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Save success feedback message */}
+              {keySaveSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs flex items-center gap-2 animate-in fade-in">
+                  <span>✅</span> Settings aur Watermark successfully save ho gaye hain! Export par yahi watermark apply hoga.
+                </div>
               )}
             </div>
 
-            {/* Input Field with Show/Hide toggle */}
-            <div className="mb-4">
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                API Key (starts with AIzaSy...)
-              </label>
-              <div className="relative flex items-center">
-                <input 
-                  type={showKeyText ? "text" : "password"}
-                  value={inputKeyValue}
-                  onChange={(e) => {
-                    setInputKeyValue(e.target.value);
-                    setKeySaveSuccess(false);
-                  }}
-                  placeholder="Paste your Gemini API key here..."
-                  className="w-full bg-[#0F172A] border border-slate-700 rounded-xl pl-3.5 pr-14 py-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono transition-all"
-                  autoComplete="off"
-                  spellCheck="false"
-                />
-                {inputKeyValue && (
-                  <button
-                    type="button"
-                    onClick={() => setShowKeyText(!showKeyText)}
-                    className="absolute right-2.5 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-white text-sm select-none"
-                    title={showKeyText ? "Hide Key" : "Show Key"}
-                  >
-                    {showKeyText ? "🙈" : "👁️"}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Save success feedback message */}
-            {keySaveSuccess && (
-              <div className="mb-4 p-2.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs flex items-center gap-2">
-                <span>✅</span> Key permanently save ho gayi hai! App restart hone par remove nahi hogi.
-              </div>
-            )}
-
             {/* Action Buttons */}
-            <div className="flex gap-2.5 pt-2 border-t border-slate-800">
+            <div className="flex gap-2.5 pt-4 mt-3 border-t border-slate-800 flex-shrink-0">
               {importApiKey.trim() && (
                 <button
                   type="button"
@@ -1347,7 +1448,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     setInputKeyValue('');
                     setKeySaveSuccess(false);
                   }}
-                  className="min-h-[48px] px-4 bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 hover:text-red-300 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                  className="min-h-[48px] px-3.5 bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 hover:text-red-300 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
                   title="Remove Key permanently"
                 >
                   <span>🗑️</span> Remove Key
@@ -1357,14 +1458,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 type="button"
                 onClick={() => {
                   handleImportApiKeyChange(inputKeyValue);
+                  handleSaveWatermark(inputWatermarkValue);
                   setKeySaveSuccess(true);
                   setTimeout(() => {
                     setIsApiKeyModalOpen(false);
-                  }, 650);
+                  }, 750);
                 }}
-                className="flex-1 min-h-[48px] px-4 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white rounded-xl text-xs font-semibold shadow-lg shadow-indigo-600/30 transition-all flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[48px] px-4 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white rounded-xl text-xs font-semibold shadow-lg shadow-indigo-600/30 transition-all flex items-center justify-center gap-2"
               >
-                <span>💾</span> Save Key
+                <span>💾</span> Save Settings
               </button>
             </div>
           </div>

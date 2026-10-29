@@ -8,6 +8,45 @@
  */
 
 export const DEFAULT_WATERMARK_TEXT = 'TELEGRAM : @IPXEMPIRE';
+export const WATERMARK_STORAGE_KEY = 'mangaFlow_customWatermark';
+
+/**
+ * Retrieve user configured export watermark text.
+ * Falls back to DEFAULT_WATERMARK_TEXT if not set.
+ */
+export const getCustomWatermarkText = (): string => {
+    try {
+        const saved = localStorage.getItem(WATERMARK_STORAGE_KEY);
+        if (saved !== null) {
+            return saved;
+        }
+    } catch (e) {
+        console.warn('Failed to read watermark text from localStorage:', e);
+    }
+    return DEFAULT_WATERMARK_TEXT;
+};
+
+/**
+ * Save user configured export watermark text.
+ */
+export const saveCustomWatermarkText = (text: string): void => {
+    try {
+        localStorage.setItem(WATERMARK_STORAGE_KEY, text);
+    } catch (e) {
+        console.warn('Failed to save watermark text to localStorage:', e);
+    }
+};
+
+/**
+ * Reset export watermark text back to default.
+ */
+export const resetCustomWatermarkText = (): void => {
+    try {
+        localStorage.removeItem(WATERMARK_STORAGE_KEY);
+    } catch (e) {
+        console.warn('Failed to reset watermark text in localStorage:', e);
+    }
+};
 
 export interface WatermarkOptions {
     type: 'text' | 'image';
@@ -27,11 +66,11 @@ export const applyWatermark = (
     height: number,
     type: 'image' | 'text' = 'text',
     img: HTMLImageElement | null = null,
-    text: string = DEFAULT_WATERMARK_TEXT,
+    text: string = getCustomWatermarkText(),
     opacity: number = 0.15,
     angleDegrees: number = -45
 ): void => {
-    // Empty checks
+    // Empty checks - if user leaves text blank or empty spaces, do not render watermark
     if (type === 'image' && !img) return;
     if (type === 'text' && (!text || !text.trim())) return;
 
@@ -137,7 +176,7 @@ export const drawHeader = (
  */
 export const applyWatermarkToImage = async (
     imageSource: HTMLImageElement | Blob | string,
-    options: WatermarkOptions = { type: 'text', text: DEFAULT_WATERMARK_TEXT }
+    options: WatermarkOptions = { type: 'text', text: getCustomWatermarkText() }
 ): Promise<string> => {
     // 1. Resolve to HTMLImageElement
     let img: HTMLImageElement;
@@ -172,7 +211,7 @@ export const applyWatermarkToImage = async (
         canvas.height,
         options.type,
         options.image || null,
-        options.text || DEFAULT_WATERMARK_TEXT,
+        options.text !== undefined ? options.text : getCustomWatermarkText(),
         options.opacity ?? 0.15,
         options.angleDegrees ?? -45
     );

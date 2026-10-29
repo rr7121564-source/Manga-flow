@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import { PlacedDialogue, PenStroke, ScriptLine, ScriptFile } from '../types';
 import { parseScript, parseScriptContent, convertHomoglyphs, parseChapterName } from '../utils';
-import { applyWatermark, DEFAULT_WATERMARK_TEXT } from './watermarkService';
+import { applyWatermark, getCustomWatermarkText } from './watermarkService';
 
 const zipCache = new WeakMap<File, Promise<JSZip>>();
 
@@ -618,8 +618,8 @@ export const generateEditedZip = async (
           }
         }
 
-        // 4. Apply Mandatory Watermark on every page
-        applyWatermark(ctx, canvas.width, canvas.height, 'text', null, DEFAULT_WATERMARK_TEXT, 0.15, -45);
+        // 4. Apply Watermark on every page (uses custom user watermark or default)
+        applyWatermark(ctx, canvas.width, canvas.height, 'text', null, getCustomWatermarkText(), 0.15, -45);
 
         const newBlob = await new Promise<Blob | null>(resolve => 
             canvas.toBlob(resolve, 'image/jpeg', 0.95)

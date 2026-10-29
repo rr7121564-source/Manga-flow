@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import { PlacedDialogue, PenStroke } from '../types';
 import { renderDrawings, renderTextOnCanvas } from './zipService';
-import { applyWatermark, DEFAULT_WATERMARK_TEXT } from './watermarkService';
+import { applyWatermark, getCustomWatermarkText } from './watermarkService';
 
 export interface ProcessedPdfPage {
   dataUrl: string;
@@ -178,8 +178,8 @@ export const generateChapterPdf = async (
             }
           }
 
-          // Apply mandatory diagonal watermark across the entire slice
-          applyWatermark(ctx, width, sliceH, 'text', null, DEFAULT_WATERMARK_TEXT, 0.15, -45);
+          // Apply diagonal watermark across the entire slice (custom or default)
+          applyWatermark(ctx, width, sliceH, 'text', null, getCustomWatermarkText(), 0.15, -45);
 
           chunks.push(canvas.toDataURL('image/jpeg', 0.92));
           currentY += sliceH;
@@ -231,8 +231,8 @@ export const generateChapterPdf = async (
           }
         }
 
-        // Apply mandatory diagonal watermark across the entire page
-        applyWatermark(ctx, width, height, 'text', null, DEFAULT_WATERMARK_TEXT, 0.15, -45);
+        // Apply diagonal watermark across the entire page (custom or default)
+        applyWatermark(ctx, width, height, 'text', null, getCustomWatermarkText(), 0.15, -45);
 
         const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
         processedPages.push({
