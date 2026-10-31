@@ -314,7 +314,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               drawings: remappedDrawings,
               bubbleSelections: remappedBubbleSelections,
               history: remappedHistory,
-              lastOpenedPageIndex: 0
+              lastOpenedPageIndex: chap.lastOpenedPageIndex || 0
             } : c));
           }
         }

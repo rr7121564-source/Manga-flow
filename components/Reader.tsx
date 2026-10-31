@@ -3,7 +3,7 @@ import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
-import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines } from '../utils';
+import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap } from '../utils';
 import { getAiSettings, saveAiSettings } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
 import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
@@ -1317,11 +1317,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               fontFamily: preset.fontFamily,
               lineHeight: preset.lineHeight,
               shape: preset.shape,
-              lineWrap: preset.lineWrap,
               textAlign: preset.textAlign
           };
           if (currentText) {
-              updatedFields.text = formatTextCase(currentText.text, nextCase);
+              const formattedTxt = formatTextCase(currentText.text, nextCase);
+              updatedFields.text = formattedTxt;
+              const smartWrap = calculateSmartDialogueWrap(formattedTxt, {
+                  fontSize: preset.fontSize,
+                  fontFamily: preset.fontFamily,
+                  fontWeight: preset.fontWeight,
+                  fontStyle: preset.fontStyle,
+                  lineHeight: preset.lineHeight,
+                  targetLines: 'auto'
+              });
+              updatedFields.width = smartWrap.width;
+              updatedFields.lineWrap = smartWrap.lineWrap;
           }
           handleUpdateText(selectedPageName, selectedTextId, updatedFields, true);
       }
@@ -1979,15 +1989,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           lineWrap: activePreset ? activePreset.lineWrap : defaultLineWrap
       };
 
-      let finalLineWrap = baseSettings.lineWrap;
-      if (wordCount > 3) {
-          finalLineWrap = 4;
-      } else {
-          finalLineWrap = 1;
-      }
-
-      const linesForCalc = typeof finalLineWrap === 'number' ? finalLineWrap : 1;
-      const calculatedWidth = calculateWidthForLines(formattedText, linesForCalc, baseSettings.fontSize);
+      const smartWrap = calculateSmartDialogueWrap(formattedText, {
+          fontSize: baseSettings.fontSize,
+          fontFamily: baseSettings.fontFamily,
+          fontWeight: baseSettings.fontWeight,
+          fontStyle: baseSettings.fontStyle,
+          lineHeight: baseSettings.lineHeight,
+          targetLines: 'auto'
+      });
 
       const newText: PlacedDialogue = {
           id: Math.random().toString(36).substr(2, 9),
@@ -1997,8 +2006,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           y: centerY,
           fontSize: baseSettings.fontSize,
           scale: 1.0,
-          width: calculatedWidth,
-          height: defaultHeight,
+          width: smartWrap.width,
+          height: undefined,
           rotation: 0,
           shape: baseSettings.shape,
           textAlign: baseSettings.textAlign,
@@ -2011,7 +2020,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           fontWeight: baseSettings.fontWeight,
           fontFamily: baseSettings.fontFamily,
           lineHeight: baseSettings.lineHeight,
-          lineWrap: finalLineWrap
+          lineWrap: smartWrap.lineWrap
       };
 
       const currentPlaced = placedTextsRef.current;
@@ -2790,7 +2799,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setAvailableFonts(prev => [fontName, ...prev]);
       setDefaultFontFamily(fontName);
       if (selectedTextId && selectedPageName) {
-        handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true);
+        const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+        if (currentText && currentText.text) {
+          const smartWrap = calculateSmartDialogueWrap(currentText.text, {
+            fontSize: currentText.fontSize,
+            fontFamily: fontName,
+            fontWeight: currentText.fontWeight,
+            fontStyle: currentText.fontStyle,
+            lineHeight: currentText.lineHeight,
+            targetLines: 'auto'
+          });
+          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
+        } else {
+          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true);
+        }
       }
       setShowImportToast(`Font "${fontName}" loaded successfully!`);
       setTimeout(() => setShowImportToast(null), 3000);
@@ -2800,7 +2822,26 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setTimeout(() => setShowImportToast(null), 3000);
     }
   };
-  const handleFontSelect = (fontName: string) => { setDefaultFontFamily(fontName); if (selectedTextId && selectedPageName) { handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true); } setShowFontList(false); };
+  const handleFontSelect = (fontName: string) => {
+    setDefaultFontFamily(fontName);
+    if (selectedTextId && selectedPageName) {
+      const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+      if (currentText && currentText.text) {
+        const smartWrap = calculateSmartDialogueWrap(currentText.text, {
+          fontSize: currentText.fontSize,
+          fontFamily: fontName,
+          fontWeight: currentText.fontWeight,
+          fontStyle: currentText.fontStyle,
+          lineHeight: currentText.lineHeight,
+          targetLines: 'auto'
+        });
+        handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
+      } else {
+        handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true);
+      }
+    }
+    setShowFontList(false);
+  };
   
   const handleCycleFont = (dir: 1 | -1) => {
     const sorted = getSortedFonts();
@@ -2855,7 +2896,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   const getSortedFonts = () => sortedFontsList;
   const getFilteredSortedFonts = () => filteredSortedFontsList;
-  const calculateWidthForLines = (text: string, lines: number, fSize: number) => { const factor = 0.65; const estWidth = (text.length * fSize * factor) / lines; return Math.max(10, Math.min(90, estWidth)); };
+  const calculateWidthForLines = (text: string, lines: number, fSize: number) => {
+      return calculateSmartDialogueWrap(text, {
+          fontSize: fSize,
+          fontFamily: defaultFontFamily,
+          fontWeight: defaultFontWeight,
+          fontStyle: defaultFontStyle,
+          lineHeight: defaultLineHeight,
+          targetLines: lines
+      }).width;
+  };
 
   const handleDeleteText = (id: string, pageName: string) => {
       const updatedTexts = { ...placedTexts, [pageName]: (placedTexts[pageName] || []).filter(t => t.id !== id) };
@@ -2988,27 +3038,29 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       lineWrap: defaultLineWrap
                   };
 
-                  let finalLineWrap = baseSettings.lineWrap;
-                  if (wordCount > 3) {
-                      finalLineWrap = 4;
-                  } else {
-                      finalLineWrap = 1;
-                  }
-
+                  const formattedShapeText = formatTextCase(textToPaste, defaultTextCase);
                   const effectiveWidth = selectedText.width * (selectedText.scale || 1.0);
                   const calculatedFontSize = Math.max(1.2, Math.min(baseSettings.fontSize, effectiveWidth * 0.12));
+                  const shapeSmartWrap = calculateSmartDialogueWrap(formattedShapeText, {
+                      fontSize: calculatedFontSize,
+                      fontFamily: baseSettings.fontFamily,
+                      fontWeight: baseSettings.fontWeight,
+                      fontStyle: baseSettings.fontStyle,
+                      lineHeight: baseSettings.lineHeight,
+                      targetLines: 'auto'
+                  });
 
                   // Create a NEW dialogue object on top of the shape
                   const newId = Math.random().toString(36).substr(2, 9);
                   const newText: PlacedDialogue = {
                       id: newId,
-                      text: formatTextCase(textToPaste, defaultTextCase),
+                      text: formattedShapeText,
                       lText: lTextToPaste,
                       x: selectedText.x,
                       y: selectedText.y,
                       fontSize: calculatedFontSize,
                       scale: 1.0,
-                      width: effectiveWidth,
+                      width: shapeSmartWrap.width,
                       rotation: selectedText.rotation || 0,
                       shape: selectedText.shape || baseSettings.shape,
                       textAlign: baseSettings.textAlign,
@@ -3020,7 +3072,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       fontStyle: baseSettings.fontStyle,
                       fontWeight: baseSettings.fontWeight,
                       fontFamily: baseSettings.fontFamily,
-                      lineHeight: baseSettings.lineHeight
+                      lineHeight: baseSettings.lineHeight,
+                      lineWrap: shapeSmartWrap.lineWrap
                   };
 
                   // Mark the shape as "filled" in the manager without changing its text
@@ -3093,38 +3146,30 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const isShortText = textToPaste.trim().split(/\s+/).length <= 3;
           
           const baseSettings = {
-              fontSize: defaultFontSize,
-              strokeWidth: defaultStrokeWidth,
+              fontSize: activePreset ? activePreset.fontSize : defaultFontSize,
+              strokeWidth: activePreset ? activePreset.strokeWidth : defaultStrokeWidth,
               backgroundColor: defaultBgColor,
               textColor: defaultTextColor,
               paddingX: defaultPaddingX,
               paddingY: defaultPaddingY,
-              fontStyle: defaultFontStyle,
-              fontWeight: defaultFontWeight,
-              fontFamily: defaultFontFamily,
-              lineHeight: defaultLineHeight,
-              shape: defaultShape,
-              textAlign: defaultTextAlign,
-              lineWrap: defaultLineWrap
+              fontStyle: activePreset ? activePreset.fontStyle : defaultFontStyle,
+              fontWeight: activePreset ? activePreset.fontWeight : defaultFontWeight,
+              fontFamily: activePreset ? activePreset.fontFamily : defaultFontFamily,
+              lineHeight: activePreset ? activePreset.lineHeight : defaultLineHeight,
+              shape: activePreset ? activePreset.shape : defaultShape,
+              textAlign: activePreset ? activePreset.textAlign : defaultTextAlign,
+              lineWrap: activePreset ? activePreset.lineWrap : defaultLineWrap
           };
 
-          // Auto-wrap long text
-          const wordCount = textToPaste.trim().split(/\s+/).length;
-          let finalLineWrap = baseSettings.lineWrap;
-          if (wordCount > 3) {
-              finalLineWrap = 4; // wrap into 4 lines roughly
-          } else {
-              finalLineWrap = 1; // single line
-          }
-
-          const linesForCalc = typeof finalLineWrap === 'number' ? finalLineWrap : 1;
-          const calculatedWidth = calculateWidthForLines(textToPaste, linesForCalc, baseSettings.fontSize);
-          
-          // Calculate height based on font size and line height
-          const lhFactor = 1.2 + (baseSettings.lineHeight * 0.1);
-          const pixelFontSize = (baseSettings.fontSize / 100) * rect.width;
-          const estimatedHeightPx = pixelFontSize * lhFactor * linesForCalc;
-          const calculatedHeight = (estimatedHeightPx / rect.height) * 100;
+          const formattedText = formatTextCase(textToPaste, defaultTextCase);
+          const smartWrap = calculateSmartDialogueWrap(formattedText, {
+              fontSize: baseSettings.fontSize,
+              fontFamily: baseSettings.fontFamily,
+              fontWeight: baseSettings.fontWeight,
+              fontStyle: baseSettings.fontStyle,
+              lineHeight: baseSettings.lineHeight,
+              targetLines: 'auto'
+          });
 
           let finalBgColor: BackgroundColor = isClearModeOn ? 'transparent' : baseSettings.backgroundColor;
           let finalTextColor: string = baseSettings.textColor;
@@ -3141,14 +3186,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
           const newText: PlacedDialogue = { 
               id: Math.random().toString(36).substr(2, 9), 
-              text: formatTextCase(textToPaste, defaultTextCase), 
+              text: formattedText, 
               lText: lTextToPaste,
               x: xPercent, 
               y: yPercent, 
               fontSize: baseSettings.fontSize, 
-              scale: defaultScale, 
-              width: defaultWidth, 
-              height: defaultHeight,
+              scale: 1.0, 
+              width: smartWrap.width, 
+              height: undefined,
               rotation: 0, 
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
@@ -3160,7 +3205,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               fontStyle: baseSettings.fontStyle, 
               fontWeight: baseSettings.fontWeight, 
               fontFamily: baseSettings.fontFamily, 
-              lineHeight: baseSettings.lineHeight 
+              lineHeight: baseSettings.lineHeight,
+              lineWrap: smartWrap.lineWrap
           };
           const currentPlaced = placedTextsRef.current;
           const updatedTexts = { ...currentPlaced, [pageName]: [...(currentPlaced[pageName] || []), newText] };
@@ -3348,7 +3394,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       placedModified = true;
                       const isAllUpper = curText === curText.toUpperCase() && curText !== curText.toLowerCase();
                       const replacementText = isAllUpper ? newText.toUpperCase() : newText;
-                      return { ...item, text: replacementText };
+                      const smartWrap = calculateSmartDialogueWrap(replacementText, {
+                          fontSize: item.fontSize,
+                          fontFamily: item.fontFamily,
+                          fontWeight: item.fontWeight,
+                          fontStyle: item.fontStyle,
+                          lineHeight: item.lineHeight
+                      });
+                      return { ...item, text: replacementText, width: smartWrap.width, lineWrap: smartWrap.lineWrap };
                   }
 
                   // 2. Substring regex match (Find & Replace style)
@@ -3358,7 +3411,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       const isAllUpper = curText === curText.toUpperCase() && curText !== curText.toLowerCase();
                       const replacementText = isAllUpper ? newText.toUpperCase() : newText;
                       const updatedText = curText.replace(regex, replacementText);
-                      return { ...item, text: updatedText };
+                      const smartWrap = calculateSmartDialogueWrap(updatedText, {
+                          fontSize: item.fontSize,
+                          fontFamily: item.fontFamily,
+                          fontWeight: item.fontWeight,
+                          fontStyle: item.fontStyle,
+                          lineHeight: item.lineHeight
+                      });
+                      return { ...item, text: updatedText, width: smartWrap.width, lineWrap: smartWrap.lineWrap };
                   }
 
                   return item;
@@ -3418,9 +3478,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               ...placedTexts, 
               [selectedPageName]: placedTexts[selectedPageName].map(t => {
                   if (t.id !== selectedTextId) return t;
+                  const formattedUpdatedText = formatTextCase(editingTextValue, defaultTextCase);
+                  const smartWrap = calculateSmartDialogueWrap(formattedUpdatedText, {
+                      fontSize: t.fontSize,
+                      fontFamily: t.fontFamily,
+                      fontWeight: t.fontWeight,
+                      fontStyle: t.fontStyle,
+                      lineHeight: t.lineHeight
+                  });
                   return {
                       ...t,
-                      text: formatTextCase(editingTextValue, defaultTextCase)
+                      text: formattedUpdatedText,
+                      width: smartWrap.width,
+                      lineWrap: smartWrap.lineWrap
                   };
               })
           }; 
@@ -3428,23 +3498,21 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           addToHistory(newState, drawings); 
       } else if (pendingTextPosition) { 
           const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
-          const wordCount = editingTextValue.trim().split(/\s+/).length;
-          const isShortText = wordCount <= 3;
 
           const baseSettings = {
-              fontSize: defaultFontSize,
-              strokeWidth: defaultStrokeWidth,
+              fontSize: activePreset ? activePreset.fontSize : defaultFontSize,
+              strokeWidth: activePreset ? activePreset.strokeWidth : defaultStrokeWidth,
               backgroundColor: defaultBgColor,
               textColor: defaultTextColor,
               paddingX: defaultPaddingX,
               paddingY: defaultPaddingY,
-              fontStyle: defaultFontStyle,
-              fontWeight: defaultFontWeight,
-              fontFamily: defaultFontFamily,
-              lineHeight: defaultLineHeight,
-              shape: defaultShape,
-              textAlign: defaultTextAlign,
-              lineWrap: defaultLineWrap
+              fontStyle: activePreset ? activePreset.fontStyle : defaultFontStyle,
+              fontWeight: activePreset ? activePreset.fontWeight : defaultFontWeight,
+              fontFamily: activePreset ? activePreset.fontFamily : defaultFontFamily,
+              lineHeight: activePreset ? activePreset.lineHeight : defaultLineHeight,
+              shape: activePreset ? activePreset.shape : defaultShape,
+              textAlign: activePreset ? activePreset.textAlign : defaultTextAlign,
+              lineWrap: activePreset ? activePreset.lineWrap : defaultLineWrap
           };
 
           let finalBgColor: BackgroundColor = isClearModeOn ? 'transparent' : baseSettings.backgroundColor;
@@ -3460,22 +3528,25 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               }
           }
 
-          let finalLineWrap = baseSettings.lineWrap;
-          if (wordCount > 3) {
-              finalLineWrap = 4;
-          } else {
-              finalLineWrap = 1;
-          }
+          const formattedNewText = formatTextCase(editingTextValue, defaultTextCase);
+          const smartWrap = calculateSmartDialogueWrap(formattedNewText, {
+              fontSize: baseSettings.fontSize,
+              fontFamily: baseSettings.fontFamily,
+              fontWeight: baseSettings.fontWeight,
+              fontStyle: baseSettings.fontStyle,
+              lineHeight: baseSettings.lineHeight,
+              targetLines: 'auto'
+          });
 
           const newText: PlacedDialogue = { 
               id: Math.random().toString(36).substr(2, 9), 
-              text: formatTextCase(editingTextValue, defaultTextCase), 
+              text: formattedNewText, 
               x: pendingTextPosition.x, 
               y: pendingTextPosition.y, 
               fontSize: baseSettings.fontSize, 
-              scale: defaultScale, 
-              width: defaultWidth, 
-              height: defaultHeight,
+              scale: 1.0, 
+              width: smartWrap.width, 
+              height: undefined,
               rotation: 0, 
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
@@ -3487,7 +3558,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               fontStyle: baseSettings.fontStyle, 
               fontWeight: baseSettings.fontWeight, 
               fontFamily: baseSettings.fontFamily, 
-              lineHeight: baseSettings.lineHeight 
+              lineHeight: baseSettings.lineHeight,
+              lineWrap: smartWrap.lineWrap
           }; 
           const newState = { ...placedTexts, [pendingTextPosition.pageName]: [...(placedTexts[pendingTextPosition.pageName] || []), newText] }; 
           setPlacedTexts(newState); 
@@ -3624,18 +3696,41 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   if (originalText) {
                       const heightOffset = originalText.height ? originalText.height : 10;
                       const newY = Math.min(95, originalText.y + heightOffset + 2);
+                      const formattedCutText = formatTextCase(selectedText, defaultTextCase);
+                      const cutSmartWrap = calculateSmartDialogueWrap(formattedCutText, {
+                          fontSize: originalText.fontSize,
+                          fontFamily: originalText.fontFamily,
+                          fontWeight: originalText.fontWeight,
+                          fontStyle: originalText.fontStyle,
+                          lineHeight: originalText.lineHeight
+                      });
 
                       const newDialogue: PlacedDialogue = {
                           ...originalText,
                           id: Math.random().toString(36).substr(2, 9),
-                          text: formatTextCase(selectedText, defaultTextCase),
+                          text: formattedCutText,
                           y: newY,
                           x: originalText.x,
+                          width: cutSmartWrap.width,
+                          lineWrap: cutSmartWrap.lineWrap,
                       };
 
                       const updatedPageTexts = (placedTexts[selectedPageName] || []).map(t => {
                           if (t.id === selectedTextId) {
-                              return { ...t, text: formatTextCase(cleanedNewTextVal, defaultTextCase) };
+                              const formattedRemText = formatTextCase(cleanedNewTextVal, defaultTextCase);
+                              const remSmartWrap = calculateSmartDialogueWrap(formattedRemText, {
+                                  fontSize: t.fontSize,
+                                  fontFamily: t.fontFamily,
+                                  fontWeight: t.fontWeight,
+                                  fontStyle: t.fontStyle,
+                                  lineHeight: t.lineHeight
+                              });
+                              return {
+                                  ...t,
+                                  text: formattedRemText,
+                                  width: remSmartWrap.width,
+                                  lineWrap: remSmartWrap.lineWrap
+                              };
                           }
                           return t;
                       });
@@ -3665,14 +3760,25 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       lineWrap: defaultLineWrap
                   };
 
+                  const formattedCutText = formatTextCase(selectedText, defaultTextCase);
+                  const cutSmartWrap = calculateSmartDialogueWrap(formattedCutText, {
+                      fontSize: baseSettings.fontSize,
+                      fontFamily: baseSettings.fontFamily,
+                      fontWeight: baseSettings.fontWeight,
+                      fontStyle: baseSettings.fontStyle,
+                      lineHeight: baseSettings.lineHeight,
+                      targetLines: 'auto'
+                  });
+
                   const newDialogue: PlacedDialogue = {
                       id: Math.random().toString(36).substr(2, 9),
-                      text: formatTextCase(selectedText, defaultTextCase),
+                      text: formattedCutText,
                       x: pendingTextPosition.x,
                       y: Math.min(95, pendingTextPosition.y + 12),
                       scale: 1.0,
-                      width: 25,
-                      ...baseSettings
+                      ...baseSettings,
+                      width: cutSmartWrap.width,
+                      lineWrap: cutSmartWrap.lineWrap
                   };
 
                   const newState = {
@@ -3835,7 +3941,85 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   const currentSizePreset = currentTextData ? Math.round(currentTextData.fontSize) : Math.round(defaultFontSize); const currentStrokePreset = currentTextData ? (currentTextData.strokeWidth || 0) : defaultStrokeWidth; const currentLineHeightPreset = currentTextData ? (currentTextData.lineHeight || 0) : defaultLineHeight; const currentAlign = currentTextData ? (currentTextData.textAlign || 'center') : 'center'; const currentShape = currentTextData ? (currentTextData.shape || defaultShape) : defaultShape; const currentPadX = currentTextData ? (currentTextData.paddingX || 0) : defaultPaddingX; const currentPadY = currentTextData ? (currentTextData.paddingY || 0) : defaultPaddingY;
   const currentWidth = currentTextData ? currentTextData.width : 20; const currentScaleVal = currentTextData ? (currentTextData.scale || 1.0) : 1.0; const currentFontSizeVal = currentTextData ? currentTextData.fontSize : defaultFontSize;
-  const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultFontSize(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true); }; const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); }; const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); }; const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); }; const handleFontWeightToggle = () => { const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold'; setDefaultFontWeight(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true); }; const handleFontStyleToggle = () => { const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic'; setDefaultFontStyle(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true); }; const handleCaseToggle = () => { let next: 'uppercase' | 'lowercase' | 'sentence' = 'uppercase'; if (defaultTextCase === 'uppercase') next = 'lowercase'; else if (defaultTextCase === 'lowercase') next = 'sentence'; else next = 'uppercase'; setDefaultTextCase(next); if (selectedTextId && selectedPageName && currentTextData) { const nextTxt = formatTextCase(currentTextData.text, next); handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt }, true); } }; 
+  const handleSizePreset = (e: React.ChangeEvent<HTMLSelectElement>) => {
+      const val = parseInt(e.target.value);
+      setDefaultFontSize(val);
+      if (selectedTextId && selectedPageName) {
+          if (currentTextData && currentTextData.text) {
+              const smartWrap = calculateSmartDialogueWrap(currentTextData.text, {
+                  fontSize: val,
+                  fontFamily: currentTextData.fontFamily || defaultFontFamily,
+                  fontWeight: currentTextData.fontWeight || defaultFontWeight,
+                  fontStyle: currentTextData.fontStyle || defaultFontStyle,
+                  lineHeight: currentTextData.lineHeight ?? defaultLineHeight,
+                  targetLines: 'auto'
+              });
+              handleUpdateText(selectedPageName, selectedTextId, { fontSize: val, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
+          } else {
+              handleUpdateText(selectedPageName, selectedTextId, { fontSize: val }, true);
+          }
+      }
+  };
+  const handleStrokePreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultStrokeWidth(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { strokeWidth: val }, true); };
+  const handleLineHeightPreset = (e: React.ChangeEvent<HTMLSelectElement>) => { const val = parseInt(e.target.value); setDefaultLineHeight(val); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { lineHeight: val }, true); };
+  const cycleAlignment = () => { const modes: import('../types').TextAlign[] = ['left', 'center', 'right']; const next = modes[(modes.indexOf(currentAlign) + 1) % modes.length]; setDefaultTextAlign(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textAlign: next }, true); };
+  const handleFontWeightToggle = () => {
+      const next = (currentTextData?.fontWeight === 'bold' || (!currentTextData && defaultFontWeight === 'bold')) ? 'normal' : 'bold';
+      setDefaultFontWeight(next);
+      if (selectedTextId && selectedPageName) {
+          if (currentTextData && currentTextData.text) {
+              const smartWrap = calculateSmartDialogueWrap(currentTextData.text, {
+                  fontSize: currentTextData.fontSize,
+                  fontFamily: currentTextData.fontFamily || defaultFontFamily,
+                  fontWeight: next,
+                  fontStyle: currentTextData.fontStyle || defaultFontStyle,
+                  lineHeight: currentTextData.lineHeight ?? defaultLineHeight,
+                  targetLines: 'auto'
+              });
+              handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
+          } else {
+              handleUpdateText(selectedPageName, selectedTextId, { fontWeight: next }, true);
+          }
+      }
+  };
+  const handleFontStyleToggle = () => {
+      const next = (currentTextData?.fontStyle === 'italic' || (!currentTextData && defaultFontStyle === 'italic')) ? 'normal' : 'italic';
+      setDefaultFontStyle(next);
+      if (selectedTextId && selectedPageName) {
+          if (currentTextData && currentTextData.text) {
+              const smartWrap = calculateSmartDialogueWrap(currentTextData.text, {
+                  fontSize: currentTextData.fontSize,
+                  fontFamily: currentTextData.fontFamily || defaultFontFamily,
+                  fontWeight: currentTextData.fontWeight || defaultFontWeight,
+                  fontStyle: next,
+                  lineHeight: currentTextData.lineHeight ?? defaultLineHeight,
+                  targetLines: 'auto'
+              });
+              handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
+          } else {
+              handleUpdateText(selectedPageName, selectedTextId, { fontStyle: next }, true);
+          }
+      }
+  };
+  const handleCaseToggle = () => {
+      let next: 'uppercase' | 'lowercase' | 'sentence' = 'uppercase';
+      if (defaultTextCase === 'uppercase') next = 'lowercase';
+      else if (defaultTextCase === 'lowercase') next = 'sentence';
+      else next = 'uppercase';
+      setDefaultTextCase(next);
+      if (selectedTextId && selectedPageName && currentTextData) {
+          const nextTxt = formatTextCase(currentTextData.text, next);
+          const smartWrap = calculateSmartDialogueWrap(nextTxt, {
+              fontSize: currentTextData.fontSize,
+              fontFamily: currentTextData.fontFamily || defaultFontFamily,
+              fontWeight: currentTextData.fontWeight || defaultFontWeight,
+              fontStyle: currentTextData.fontStyle || defaultFontStyle,
+              lineHeight: currentTextData.lineHeight ?? defaultLineHeight,
+              targetLines: 'auto'
+          });
+          handleUpdateText(selectedPageName, selectedTextId, { text: nextTxt, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
+      }
+  }; 
   const handleBgColorToggle = () => { const current = currentTextData?.backgroundColor || (!currentTextData && defaultBgColor) || 'white'; let next: BackgroundColor = 'white'; if (current === 'white') next = 'black'; else if (current === 'black') next = 'transparent'; else if (current === 'transparent') next = 'auto'; else next = 'white'; setDefaultBgColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: next }, true); if (next === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } }; 
   const handleSetBgColor = (color: BackgroundColor) => { setDefaultBgColor(color); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { backgroundColor: color }, true); if (color === 'auto') { setIsEyedropperMode(true); setShowToolsMenu(false); setShowSizeMenu(false); } else { setIsEyedropperMode(false); } setActiveStyleDropdown(null); };
   const handleTextColorToggle = () => { const current = currentTextData?.textColor || (!currentTextData && defaultTextColor) || 'auto'; let next = 'auto'; if (current === 'auto') next = 'black'; else if (current === 'black') next = 'white'; else if (current === 'white') next = 'red'; else next = 'auto'; setDefaultTextColor(next); if (selectedTextId && selectedPageName) handleUpdateText(selectedPageName, selectedTextId, { textColor: next }, true); }; 
@@ -3845,9 +4029,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const numVal = val === 'auto' ? 'auto' : parseInt(val); 
       setDefaultLineWrap(numVal); 
       if (selectedTextId && selectedPageName && currentTextData) { 
-          const lines = typeof numVal === 'number' ? numVal : 1;
-          const newWidth = calculateWidthForLines(currentTextData.text, lines, currentTextData.fontSize); 
-          handleUpdateText(selectedPageName, selectedTextId, { width: newWidth, lineWrap: numVal }, true); 
+          const smartWrap = calculateSmartDialogueWrap(currentTextData.text, {
+              fontSize: currentTextData.fontSize,
+              fontFamily: currentTextData.fontFamily || defaultFontFamily,
+              fontWeight: currentTextData.fontWeight || defaultFontWeight,
+              fontStyle: currentTextData.fontStyle || defaultFontStyle,
+              lineHeight: currentTextData.lineHeight ?? defaultLineHeight,
+              targetLines: numVal
+          });
+          handleUpdateText(selectedPageName, selectedTextId, { width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true); 
       } 
   };
   const toggleShape = () => { 
@@ -5360,27 +5550,29 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                                   lineWrap: defaultLineWrap
                                               };
 
-                                              let finalLineWrap = baseSettings.lineWrap;
-                                              if (wordCount > 3) {
-                                                  finalLineWrap = 4;
-                                              } else {
-                                                  finalLineWrap = 1;
-                                              }
-
+                                              const formattedShapeText = formatTextCase(textToPaste, defaultTextCase);
                                               const effectiveWidth = shape.width * (shape.scale || 1.0);
                                               const calculatedFontSize = Math.max(1.2, Math.min(baseSettings.fontSize, effectiveWidth * 0.12));
+                                              const shapeSmartWrap = calculateSmartDialogueWrap(formattedShapeText, {
+                                                  fontSize: calculatedFontSize,
+                                                  fontFamily: baseSettings.fontFamily,
+                                                  fontWeight: baseSettings.fontWeight,
+                                                  fontStyle: baseSettings.fontStyle,
+                                                  lineHeight: baseSettings.lineHeight,
+                                                  targetLines: 'auto'
+                                              });
 
                                               // Create a NEW dialogue object on top of the shape
                                               const newId = Math.random().toString(36).substr(2, 9);
                                               const newText: PlacedDialogue = {
                                                   id: newId,
-                                                  text: formatTextCase(textToPaste, defaultTextCase),
+                                                  text: formattedShapeText,
                                                   lText: lTextToPaste,
                                                   x: shape.x,
                                                   y: shape.y,
                                                   fontSize: calculatedFontSize,
                                                   scale: 1.0,
-                                                  width: effectiveWidth,
+                                                  width: shapeSmartWrap.width,
                                                   rotation: shape.rotation || 0,
                                                   shape: shape.shape || baseSettings.shape,
                                                   textAlign: baseSettings.textAlign,
@@ -5391,7 +5583,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                                   fontStyle: baseSettings.fontStyle,
                                                   fontWeight: baseSettings.fontWeight,
                                                   fontFamily: baseSettings.fontFamily,
-                                                  lineHeight: baseSettings.lineHeight
+                                                  lineHeight: baseSettings.lineHeight,
+                                                  lineWrap: shapeSmartWrap.lineWrap
                                               };
 
                                               // Mark the shape as "filled" in the manager without changing its text

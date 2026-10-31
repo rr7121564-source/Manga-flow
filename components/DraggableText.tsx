@@ -508,7 +508,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
         left: `${stateRef.current.x}%`,
         top: `${stateRef.current.y + offsetY}%`,
         width: `${stateRef.current.width}%`,
-        height: `${stateRef.current.height}%`,
+        height: textData.text === "" && textData.height ? `${textData.height}%` : 'auto',
         minWidth: '0px',
         maxWidth: '100%',
         minHeight: '1em', // Ensure there's some height
@@ -615,8 +615,8 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 fontSize: `${Math.max(1, pixelFontSize)}px`, 
                 lineHeight: cssLineHeight,
                 whiteSpace: 'pre-wrap', 
-                overflowWrap: 'anywhere',
-                wordBreak: 'break-word',
+                overflowWrap: 'break-word',
+                wordBreak: 'normal',
                 textAlign: textData.textAlign || 'center',
                 fontStyle: textData.fontStyle || 'normal',
                 fontWeight: textData.fontWeight || 'normal',
@@ -627,8 +627,8 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 color: textColor,
                 width: '100%',
                 minWidth: 0,
-                overflowWrap: 'anywhere',
-                wordBreak: 'break-word',
+                overflowWrap: 'break-word',
+                wordBreak: 'normal',
                 whiteSpace: 'pre-wrap',
                 textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
             }}>

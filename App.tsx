@@ -61,9 +61,12 @@ const App: React.FC = () => {
   // --- Navigation Handlers ---
 
   const handleChapterSelect = (chapter: MangaChapter, mode: ReadingMode = 'webtoon') => {
+    const savedPageIndex = (typeof chapter.lastOpenedPageIndex === 'number' && chapter.lastOpenedPageIndex >= 0)
+      ? chapter.lastOpenedPageIndex
+      : 0;
     setSelectedChapter(chapter);
     setReadingMode('webtoon');
-    setSelectedPageIndex(0);
+    setSelectedPageIndex(savedPageIndex);
     setViewState(ViewState.READER);
     saveNavState({ viewState: ViewState.READER, selectedChapterId: chapter.id, readingMode: 'webtoon' });
   };

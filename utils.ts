@@ -1315,16 +1315,29 @@ export const parsePositionalTextScript = (
           return;
         }
 
+        const targetFontSize = options?.defaultFontSize ?? 2.2;
+        const targetFontFamily = options?.defaultFontFamily || 'CCWildWords';
+        const targetFontStyle = (options?.defaultFontStyle as 'normal' | 'italic') || 'normal';
+        const targetFontWeight = (options?.defaultFontWeight as 'normal' | 'bold') || 'normal';
+        const targetLineHeight = options?.defaultLineHeight ?? 1;
+
+        const smartWrap = calculateSmartDialogueWrap(cleanedDialogueText, {
+          fontSize: targetFontSize,
+          fontFamily: targetFontFamily,
+          fontStyle: targetFontStyle,
+          fontWeight: targetFontWeight,
+          lineHeight: targetLineHeight
+        });
+
         const dialogueItem: PlacedDialogue = {
           id: `p${currentPage}_d${lineCounter}_${Math.random().toString(36).substring(2, 7)}`,
           text: cleanedDialogueText,
           lText: extractedLText,
           x: Number(xPercent.toFixed(3)),
           y: Number(yPercent.toFixed(3)),
-          fontSize: options?.defaultFontSize ?? 2.2,
+          fontSize: targetFontSize,
           scale: 1.0,
-          width: Number(((estWidthPx / currentPageW) * 100).toFixed(3)),
-          height: Number(((estHeightPx / currentPageH) * 100).toFixed(3)),
+          width: smartWrap.width,
           rotation: 0,
           shape: options?.defaultShape || 'rectangle',
           textAlign: options?.defaultTextAlign || 'center',
@@ -1333,10 +1346,11 @@ export const parsePositionalTextScript = (
           textColor: options?.defaultTextColor || '#000000',
           paddingX: options?.defaultPaddingX ?? 4,
           paddingY: options?.defaultPaddingY ?? 4,
-          fontStyle: (options?.defaultFontStyle as 'normal' | 'italic') || 'normal',
-          fontWeight: (options?.defaultFontWeight as 'normal' | 'bold') || 'normal',
-          fontFamily: options?.defaultFontFamily || 'CCWildWords',
-          lineHeight: options?.defaultLineHeight ?? 1
+          fontStyle: targetFontStyle,
+          fontWeight: targetFontWeight,
+          fontFamily: targetFontFamily,
+          lineHeight: targetLineHeight,
+          lineWrap: smartWrap.lineWrap
         };
 
         if (!placedTextsMap[currentPage]) {
@@ -1645,4 +1659,416 @@ export const getWithoutTranslateText = (
   }
 
   return rawText;
+};
+
+export interface SmartWrapOptions {
+  fontSize: number; // Percentage of page width (e.g., 2.2)
+  fontFamily?: string;
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  lineHeight?: number;
+  targetLines?: number | 'auto';
+  bubbleWidthPct?: number;
+  bubbleHeightPct?: number;
+}
+
+export interface SmartWrapResult {
+  width: number; // Optimal container width (% of page width)
+  lineWrap: number; // Calculated line count
+}
+
+let sharedMeasureCanvas: HTMLCanvasElement | null = null;
+let sharedMeasureSpan: HTMLSpanElement | null = null;
+const wordWidthCache = new Map<string, number>();
+
+/**
+ * Professional Manga/Webtoon Dialogue Auto-Wrap Engine.
+ * Measures exact word widths using both DOM CSS layout and Canvas 2D on a 1000px reference scale,
+ * determines natural comic-bubble line counts (1, 2, 3, 4+ lines) without artificial width squeezing,
+ * balances line lengths, avoids orphan last lines, and adds a verified DOM safety margin
+ * so dialogues never spill into extra unintended lines.
+ */
+export const calculateSmartDialogueWrap = (
+  text: string,
+  options: SmartWrapOptions
+): SmartWrapResult => {
+  const cleanText = (text || '').replace(/\r\n/g, '\n').trim();
+  const fSize = Math.max(0.8, options.fontSize || 2.2);
+
+  if (!cleanText) {
+    return { width: 15, lineWrap: 1 };
+  }
+
+  // Reference 1000px page width -> 10px = 1% page width
+  const REF_PAGE_WIDTH = 1000;
+  const fontSizePx = (fSize / 100) * REF_PAGE_WIDTH;
+  const fontStyle = options.fontStyle === 'italic' ? 'italic' : 'normal';
+  const fontWeight = options.fontWeight === 'bold' ? 'bold' : 'normal';
+  const fontFamily = options.fontFamily
+    ? `"${options.fontFamily}", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`
+    : '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+
+  let ctx: CanvasRenderingContext2D | null = null;
+  let domSpan: HTMLSpanElement | null = null;
+
+  if (typeof document !== 'undefined') {
+    if (!sharedMeasureCanvas) {
+      sharedMeasureCanvas = document.createElement('canvas');
+    }
+    ctx = sharedMeasureCanvas.getContext('2d');
+    if (ctx) {
+      ctx.font = `${fontStyle} ${fontWeight} ${Math.max(1, fontSizePx)}px ${fontFamily}`;
+    }
+
+    if (document.body) {
+      if (!sharedMeasureSpan || !document.body.contains(sharedMeasureSpan)) {
+        sharedMeasureSpan = document.createElement('span');
+        sharedMeasureSpan.id = '__manga_smart_wrap_measurer';
+        sharedMeasureSpan.style.position = 'fixed';
+        sharedMeasureSpan.style.top = '-9999px';
+        sharedMeasureSpan.style.left = '-9999px';
+        sharedMeasureSpan.style.visibility = 'hidden';
+        sharedMeasureSpan.style.pointerEvents = 'none';
+        sharedMeasureSpan.style.whiteSpace = 'pre';
+        sharedMeasureSpan.style.padding = '0';
+        sharedMeasureSpan.style.margin = '0';
+        sharedMeasureSpan.style.border = 'none';
+        sharedMeasureSpan.style.lineHeight = '1';
+        document.body.appendChild(sharedMeasureSpan);
+      }
+      domSpan = sharedMeasureSpan;
+      domSpan.style.fontFamily = fontFamily;
+      domSpan.style.fontSize = `${Math.max(1, fontSizePx)}px`;
+      domSpan.style.fontWeight = fontWeight;
+      domSpan.style.fontStyle = fontStyle;
+    }
+  }
+
+  const fontCacheKey = `${fontStyle}|${fontWeight}|${fontSizePx.toFixed(2)}|${options.fontFamily || ''}`;
+
+  const measurePx = (str: string): number => {
+    const cacheKey = `${fontCacheKey}::${str}`;
+    const cached = wordWidthCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let canvasW = 0;
+    if (ctx) {
+      canvasW = ctx.measureText(str).width;
+    }
+
+    let domW = 0;
+    if (domSpan) {
+      domSpan.textContent = str;
+      domW = domSpan.getBoundingClientRect().width;
+    }
+
+    const fallbackW = str.length * fontSizePx * 0.65;
+    // Use the maximum of DOM CSS width and Canvas 2D width + 2.5% subpixel cushion
+    const measured = Math.max(canvasW, domW, canvasW === 0 && domW === 0 ? fallbackW : 0) * 1.025;
+
+    if (wordWidthCache.size > 2500) {
+      wordWidthCache.clear();
+    }
+    wordWidthCache.set(cacheKey, measured);
+    return measured;
+  };
+
+  // Tokenize into atomic words matching browser CSS & zipService wrapTextAndMeasure
+  const rawWords = cleanText.replace(/\s+/g, ' ').split(' ').filter(Boolean);
+  const atomicWords: string[] = [];
+  rawWords.forEach(w => {
+    if (w.includes('-') && w.length > 1) {
+      const parts = w.split('-');
+      parts.forEach((p, idx) => {
+        if (idx < parts.length - 1) atomicWords.push(p + '-');
+        else if (p.length > 0) atomicWords.push(p);
+      });
+    } else {
+      atomicWords.push(w);
+    }
+  });
+
+  const wordCount = atomicWords.length;
+  if (wordCount === 0) {
+    return { width: 15, lineWrap: 1 };
+  }
+
+  const wordWidths = atomicWords.map(w => measurePx(w));
+  const spaceWidth = Math.max(measurePx(' '), fontSizePx * 0.28);
+  const maxSingleWordWidthPx = Math.max(...wordWidths);
+
+  // Total width if placed on a single line
+  let totalSingleLineWidthPx = wordWidths[0];
+  for (let i = 1; i < wordCount; i++) {
+    const sep = atomicWords[i - 1].endsWith('-') ? 0 : spaceWidth;
+    totalSingleLineWidthPx += sep + wordWidths[i];
+  }
+  const totalSingleLineWidthPct = totalSingleLineWidthPx / 10;
+  const charCount = cleanText.replace(/\s+/g, ' ').length;
+
+  // 1. Dialogues that belong on 1 single line
+  const isForcedSingleLine = options.targetLines === 1;
+  const isAutoSingleLine =
+    (options.targetLines === undefined || options.targetLines === 'auto') &&
+    (wordCount === 1 ||
+      (wordCount === 2 && charCount <= 20) ||
+      (wordCount === 3 && charCount <= 18) ||
+      (wordCount === 4 && charCount <= 16));
+
+  if (isForcedSingleLine || isAutoSingleLine) {
+    // Generous buffer so 1-line dialogues NEVER wrap onto 2 or 3 lines in DOM
+    const safeSingleWidthPx =
+      totalSingleLineWidthPx * 1.15 + Math.max(14, fontSizePx * 0.65);
+    const pct = Number(Math.max(6, Math.min(92, safeSingleWidthPx / 10)).toFixed(2));
+    return { width: pct, lineWrap: 1 };
+  }
+
+  // 2. Determine natural comic/manga line count (2, 3, 4, 5+ lines)
+  let idealLines = 2;
+  if (typeof options.targetLines === 'number' && options.targetLines >= 2) {
+    idealLines = Math.min(wordCount, options.targetLines);
+  } else {
+    // Natural word + character count rhythm so:
+    // - 3..7 words (up to 45 chars) -> 2 lines
+    // - 8..14 words (up to 84 chars) -> 3 lines
+    // - 15..21 words (up to 125 chars) -> 4 lines
+    // - 22..28 words (up to 165 chars) -> 5 lines
+    if ((wordCount <= 7 && charCount <= 45) || charCount <= 36) {
+      idealLines = 2;
+    } else if ((wordCount <= 14 && charCount <= 84) || charCount <= 72) {
+      idealLines = 3;
+    } else if ((wordCount <= 21 && charCount <= 125) || charCount <= 110) {
+      idealLines = 4;
+    } else if ((wordCount <= 28 && charCount <= 165) || charCount <= 150) {
+      idealLines = 5;
+    } else {
+      idealLines = Math.min(10, Math.ceil(charCount / 32));
+    }
+
+    // Only increase line count if a single line would exceed 80% of the entire page width
+    const minLinesForPage = Math.ceil(totalSingleLineWidthPct / 80);
+    if (minLinesForPage > idealLines) {
+      idealLines = minLinesForPage;
+    }
+    idealLines = Math.max(2, Math.min(wordCount, idealLines));
+  }
+
+  // Greedy wrap simulator matching CSS & zipService wrapTextAndMeasure
+  interface SimulatedWrap {
+    linesCount: number;
+    lineWidths: number[];
+    lineWordCounts: number[];
+    lineEndsWithHyphen: boolean[];
+    firstWordNextLineWidths: number[];
+    maxW: number;
+    signature: string;
+  }
+
+  const simulateGreedyWrap = (limitPx: number): SimulatedWrap => {
+    const lineWidths: number[] = [];
+    const lineWordCounts: number[] = [];
+    const lineEndsWithHyphen: boolean[] = [];
+    const firstWordNextLineWidths: number[] = [];
+
+    let curW = wordWidths[0];
+    let curWords = 1;
+    let maxW = curW;
+
+    for (let i = 1; i < wordCount; i++) {
+      const prevEndsHyphen = atomicWords[i - 1].endsWith('-');
+      const sep = prevEndsHyphen ? 0 : spaceWidth;
+      const testW = curW + sep + wordWidths[i];
+
+      if (testW <= limitPx + 0.05) {
+        curW = testW;
+        curWords++;
+        if (curW > maxW) maxW = curW;
+      } else {
+        lineWidths.push(curW);
+        lineWordCounts.push(curWords);
+        lineEndsWithHyphen.push(prevEndsHyphen);
+        firstWordNextLineWidths.push(wordWidths[i]);
+
+        curW = wordWidths[i];
+        curWords = 1;
+        if (curW > maxW) maxW = curW;
+      }
+    }
+
+    lineWidths.push(curW);
+    lineWordCounts.push(curWords);
+    lineEndsWithHyphen.push(atomicWords[wordCount - 1].endsWith('-'));
+
+    return {
+      linesCount: lineWidths.length,
+      lineWidths,
+      lineWordCounts,
+      lineEndsWithHyphen,
+      firstWordNextLineWidths,
+      maxW,
+      signature: lineWordCounts.join(',')
+    };
+  };
+
+  // 3. Collect all critical word-slice width thresholds across the full needed width range
+  const candidateWidthsSet = new Set<number>();
+  const upperLimitPx = Math.max(
+    maxSingleWordWidthPx + 20,
+    Math.min(totalSingleLineWidthPx + 20, 880)
+  );
+
+  for (let i = 0; i < wordCount; i++) {
+    let sliceW = 0;
+    for (let j = i; j < wordCount; j++) {
+      if (j === i) {
+        sliceW = wordWidths[j];
+      } else {
+        const sep = atomicWords[j - 1].endsWith('-') ? 0 : spaceWidth;
+        sliceW += sep + wordWidths[j];
+      }
+      if (sliceW >= maxSingleWordWidthPx && sliceW <= upperLimitPx) {
+        candidateWidthsSet.add(Math.ceil(sliceW));
+      }
+    }
+  }
+
+  const steps = 36;
+  for (let s = 0; s <= steps; s++) {
+    const w = maxSingleWordWidthPx + ((upperLimitPx - maxSingleWordWidthPx) * s) / steps;
+    candidateWidthsSet.add(Math.ceil(w));
+  }
+
+  const candidateWidths = Array.from(candidateWidthsSet).sort((a, b) => a - b);
+  const evaluatedSignatures = new Set<string>();
+
+  let bestWrap: SimulatedWrap | null = null;
+  let bestScore = Infinity;
+
+  for (const candW of candidateWidths) {
+    const sim = simulateGreedyWrap(candW);
+    if (evaluatedSignatures.has(sim.signature)) continue;
+    evaluatedSignatures.add(sim.signature);
+
+    const m = sim.linesCount;
+    const maxW = Math.max(1, sim.maxW);
+
+    let score = 0;
+
+    // A. Strict adherence to idealLines (never allow 3 lines to become 5-6 lines or 2 lines to become 3-4)
+    if (m === 1 && wordCount >= 2) {
+      score += 500;
+    }
+    if (m > idealLines) {
+      score += (m - idealLines) * 220;
+    } else if (m < idealLines) {
+      score += (idealLines - m) * 160;
+    }
+
+    // B. Orphan / short last line penalty
+    if (m >= 2) {
+      const lastW = sim.lineWidths[m - 1];
+      const lastRatio = lastW / maxW;
+      const lastWords = sim.lineWordCounts[m - 1];
+
+      if (lastWords === 1 && wordCount >= 4 && lastRatio < 0.55) {
+        score += 75 * (0.60 - lastRatio);
+      } else if (lastRatio < 0.45) {
+        score += 45 * (0.50 - lastRatio);
+      }
+
+      // Avoid bottom-heavy pyramid where last line is much wider than second-to-last line
+      const prevW = sim.lineWidths[m - 2];
+      if (lastW > prevW * 1.20) {
+        score += 35 * (lastW / Math.max(1, prevW) - 1.12);
+      }
+    }
+
+    // C. Line width balance across all lines
+    if (m === 2) {
+      const diffRatio = Math.abs(sim.lineWidths[0] - sim.lineWidths[1]) / maxW;
+      score += diffRatio * 65;
+    } else if (m >= 3) {
+      const ratios = sim.lineWidths.map(w => w / maxW);
+      const avgR = ratios.reduce((acc, r) => acc + r, 0) / m;
+      const variance = ratios.reduce((acc, r) => acc + Math.pow(r - avgR, 2), 0) / m;
+      const stdDev = Math.sqrt(variance);
+      score += stdDev * 60;
+
+      for (let i = 0; i < m - 1; i++) {
+        if (ratios[i] < 0.65) {
+          score += (0.70 - ratios[i]) * 45;
+        }
+      }
+
+      // Prefer diamond/oval contour (middle lines slightly wider than or equal to outer lines)
+      for (let i = 1; i < m - 1; i++) {
+        const minNeighbor = Math.min(sim.lineWidths[i - 1], sim.lineWidths[i + 1]);
+        if (sim.lineWidths[i] < minNeighbor * 0.88) {
+          score += 30;
+        }
+      }
+    }
+
+    // D. Prefer wraps with a wider stability gap (minJumpW - maxW) so DOM rendering has ample breathing room
+    let candMinJumpW = Infinity;
+    for (let i = 0; i < m - 1; i++) {
+      const sep = sim.lineEndsWithHyphen[i] ? 0 : spaceWidth;
+      const jumpW = sim.lineWidths[i] + sep + sim.firstWordNextLineWidths[i];
+      if (jumpW < candMinJumpW) candMinJumpW = jumpW;
+    }
+    if (candMinJumpW <= maxW + fontSizePx * 0.25) {
+      score += 28;
+    }
+
+    if (score < bestScore) {
+      bestScore = score;
+      bestWrap = sim;
+    }
+  }
+
+  if (!bestWrap) {
+    bestWrap = simulateGreedyWrap(Math.max(maxSingleWordWidthPx, totalSingleLineWidthPx / idealLines));
+  }
+
+  // 4. Compute safe container width with generous DOM buffer so lines NEVER break into extra lines
+  let minJumpW = Infinity;
+  for (let i = 0; i < bestWrap.linesCount - 1; i++) {
+    const sep = bestWrap.lineEndsWithHyphen[i] ? 0 : spaceWidth;
+    const jumpW = bestWrap.lineWidths[i] + sep + bestWrap.firstWordNextLineWidths[i];
+    if (jumpW < minJumpW) {
+      minJumpW = jumpW;
+    }
+  }
+
+  const minSafeBufferPx = Math.max(14, bestWrap.maxW * 0.085, fontSizePx * 0.50);
+  let finalWidthPx: number;
+
+  if (minJumpW < Infinity && minJumpW > bestWrap.maxW + minSafeBufferPx) {
+    const gap = minJumpW - bestWrap.maxW;
+    const bufferPx = Math.min(Math.max(minSafeBufferPx, gap * 0.58), gap - 3);
+    finalWidthPx = bestWrap.maxW + bufferPx;
+  } else {
+    finalWidthPx = bestWrap.maxW + minSafeBufferPx;
+  }
+
+  // Final DOM overflow guard: even if the device browser renders glyphs 7% wider,
+  // ensure the container width never causes linesCount to exceed bestWrap.linesCount
+  const targetMaxLines = bestWrap.linesCount;
+  let guardAttempts = 0;
+  while (
+    guardAttempts < 8 &&
+    simulateGreedyWrap(finalWidthPx * 0.93).linesCount > targetMaxLines &&
+    finalWidthPx < 900
+  ) {
+    finalWidthPx = Math.ceil(finalWidthPx * 1.05 + 4);
+    guardAttempts++;
+  }
+
+  const finalWidthPct = Number(Math.max(6, Math.min(92, finalWidthPx / 10)).toFixed(2));
+  return {
+    width: finalWidthPct,
+    lineWrap: targetMaxLines
+  };
 };

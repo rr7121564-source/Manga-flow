@@ -201,18 +201,40 @@ export const getChapters = (): MangaChapter[] => {
 };
 
 // Save exact progress
-export const saveChapterProgress = (_chapterId: string, _pageName: string, _offsetY: number, _mode: ReadingMode) => {
-    // No-op
+export const saveChapterProgress = (chapterId: string, pageName: string, offsetY: number, mode: ReadingMode) => {
+    try {
+        const raw = safeGetItem(STORAGE_KEYS.PROGRESS);
+        const map: Record<string, ChapterProgress> = raw ? JSON.parse(raw) : {};
+        map[chapterId] = { pageName, offsetY, mode };
+        safeSetItem(STORAGE_KEYS.PROGRESS, JSON.stringify(map));
+    } catch (e) {
+        console.warn("Failed to save chapter progress", e);
+    }
 };
 
 // Get exact progress
-export const getChapterProgress = (_chapterId: string): ChapterProgress | null => {
-    return null;
+export const getChapterProgress = (chapterId: string): ChapterProgress | null => {
+    try {
+        const raw = safeGetItem(STORAGE_KEYS.PROGRESS);
+        if (!raw) return null;
+        const map: Record<string, ChapterProgress> = JSON.parse(raw);
+        return map[chapterId] || null;
+    } catch (e) {
+        return null;
+    }
 };
 
 // Delete chapter progress
-export const deleteChapterProgress = (_chapterId: string) => {
-    // No-op
+export const deleteChapterProgress = (chapterId: string) => {
+    try {
+        const raw = safeGetItem(STORAGE_KEYS.PROGRESS);
+        if (!raw) return;
+        const map: Record<string, ChapterProgress> = JSON.parse(raw);
+        delete map[chapterId];
+        safeSetItem(STORAGE_KEYS.PROGRESS, JSON.stringify(map));
+    } catch (e) {
+        console.warn("Failed to delete chapter progress", e);
+    }
 };
 
 // Emergency Reset / Rollback
