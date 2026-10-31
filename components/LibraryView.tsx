@@ -373,6 +373,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [ocrSrtResult, setOcrSrtResult] = useState<{ srtContent: string; srtFileName: string } | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  // Multiple Chapters Import Selection States
+  interface PendingChapterItem {
+    id: string;
+    file: File;
+    name: string;
+    displayName: string;
+    chapterNumber: number;
+  }
+
+  interface PendingImportData {
+    items: PendingChapterItem[];
+    scripts: ScriptFile[];
+  }
+
+  const [pendingImportData, setPendingImportData] = useState<PendingImportData | null>(null);
+  const [selectedImportChapterIds, setSelectedImportChapterIds] = useState<Set<string>>(new Set());
+
   // Pre-load fonts for export functionality
   useEffect(() => {
     loadAllFontsToDocument();
@@ -469,6 +486,225 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (translatingChapter) {
       handleStartTranslate(translatingChapter);
     }
+  };
+
+  const handleToggleChapterSelect = (id: string) => {
+    setSelectedImportChapterIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllImportChapters = () => {
+    if (!pendingImportData) return;
+    setSelectedImportChapterIds(new Set(pendingImportData.items.map(item => item.id)));
+  };
+
+  const handleDeselectAllImportChapters = () => {
+    setSelectedImportChapterIds(new Set());
+  };
+
+  const handleCancelPendingImport = () => {
+    setPendingImportData(null);
+    setSelectedImportChapterIds(new Set());
+    updateImportProgress(null);
+  };
+
+  const processSelectedChapters = async (
+    chaptersToProcess: { file: File; name: string }[],
+    initialScripts: ScriptFile[]
+  ) => {
+    const totalChapters = chaptersToProcess.length;
+    if (totalChapters === 0) return;
+
+    // Strictly sort in natural sequential order (Chapter 1, Chapter 2, Chapter 3...) so processing starts from 1 and never middle
+    chaptersToProcess.sort((a, b) => {
+      const numA = parseChapterName(a.name).number;
+      const numB = parseChapterName(b.name).number;
+      if (numA !== numB) return numA - numB;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    });
+
+    const accumulatedScripts = [...initialScripts];
+
+    for (let i = 0; i < totalChapters; i++) {
+      const zipItem = chaptersToProcess[i];
+      const rawFile = zipItem.file;
+      let finalFile = rawFile;
+
+      updateImportProgress({
+        total: totalChapters,
+        completed: i,
+        currentChapterName: zipItem.name,
+        stageProgress: 0,
+        statusMessage: `Processing "${zipItem.name}" (${i + 1}/${totalChapters})...`,
+        isComplete: false
+      });
+
+      // Reshape / partition if targetPageCount > 0
+      if (targetPageCount > 0) {
+        try {
+          finalFile = await reshapeZipToPageCount(rawFile, targetPageCount, (percent, msg) => {
+            updateImportProgress({
+              total: totalChapters,
+              completed: i,
+              currentChapterName: zipItem.name,
+              stageProgress: percent,
+              statusMessage: `"${zipItem.name}": ${msg} (${percent}%)`,
+              isComplete: false
+            });
+          });
+        } catch (err) {
+          console.warn(`Reshaping failed for ${zipItem.name}, using original:`, err);
+        }
+      }
+
+      // Extract internal scripts from this chapter zip
+      try {
+        const internalScripts = await extractScriptsFromZip(finalFile);
+        internalScripts.forEach(s => {
+          const uniqueName = `${zipItem.name.replace('.zip', '')} - ${s.name}`;
+          accumulatedScripts.push({ name: uniqueName, content: s.content });
+        });
+      } catch (e) {
+        console.warn(`Failed to extract scripts from ${zipItem.name}`, e);
+      }
+
+      // Check if chapter already had edits in state and needs remapping
+      let remappedEdits: RemapEditsResult | null = null;
+      const existingChap = chapters.find(c => c.originalName === zipItem.name);
+      if (existingChap?.file && finalFile && existingChap.file !== finalFile) {
+        remappedEdits = await remapChapterEdits(
+          existingChap.file,
+          finalFile,
+          existingChap.placedTexts,
+          existingChap.drawings,
+          existingChap.bubbleSelections,
+          existingChap.history
+        );
+      }
+
+      // IMMEDIATELY ADD/UPDATE THIS CHAPTER IN STATE SO IT APPEARS IN THE LIST RIGHT NOW!
+      setChapters(prev => {
+        const updatedChapters = [...prev];
+
+        // Rebuild global scripts list
+        const scriptMap = new Map<string, ScriptFile>();
+        updatedChapters.forEach(c => {
+          if (c.availableScripts) c.availableScripts.forEach(s => scriptMap.set(s.name, s));
+        });
+        accumulatedScripts.forEach(s => scriptMap.set(s.name, s));
+
+        const globalScripts = Array.from(scriptMap.values()).sort((a, b) => {
+          const numA = parseChapterName(a.name).number;
+          const numB = parseChapterName(b.name).number;
+          if (numA !== numB) return numA - numB;
+          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        });
+
+        // Sync all existing chapters
+        for (let idx = 0; idx < updatedChapters.length; idx++) {
+          const c = updatedChapters[idx];
+          const { number } = parseChapterName(c.originalName);
+          const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
+          updatedChapters[idx] = {
+            ...c,
+            availableScripts: globalScripts,
+            script: matchingScript ? matchingScript.content : c.script,
+            scriptFileName: matchingScript ? matchingScript.name : c.scriptFileName
+          };
+        }
+
+        // Insert or update current chapter
+        const { displayName, number } = parseChapterName(zipItem.name);
+        const existingIndex = updatedChapters.findIndex(c => c.originalName === zipItem.name);
+
+        let defaultScript: ScriptLine[] | undefined = undefined;
+        const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
+        if (matchingScript) {
+          defaultScript = matchingScript.content;
+        }
+
+        if (existingIndex !== -1) {
+          const existingChapter = updatedChapters[existingIndex];
+          const chosenScript = existingChapter.script || defaultScript;
+          const chosenScriptName = existingChapter.scriptFileName || (existingChapter.script ? undefined : (matchingScript ? matchingScript.name : undefined));
+          const chosenRawText = existingChapter.rawText || (existingChapter.script ? undefined : (matchingScript ? matchingScript.rawText : undefined));
+          updatedChapters[existingIndex] = {
+            ...existingChapter,
+            file: finalFile,
+            rawOriginalFile: rawFile,
+            placedTexts: remappedEdits ? remappedEdits.placedTexts : existingChapter.placedTexts,
+            drawings: remappedEdits ? remappedEdits.drawings : existingChapter.drawings,
+            bubbleSelections: remappedEdits ? remappedEdits.bubbleSelections : existingChapter.bubbleSelections,
+            history: remappedEdits ? remappedEdits.history : existingChapter.history,
+            script: chosenScript,
+            scriptFileName: chosenScriptName,
+            rawText: chosenRawText,
+            availableScripts: globalScripts
+          };
+        } else {
+          updatedChapters.push({
+            id: Math.random().toString(36).substr(2, 9),
+            originalName: zipItem.name,
+            file: finalFile,
+            rawOriginalFile: rawFile,
+            displayName: displayName,
+            chapterNumber: number,
+            script: defaultScript,
+            scriptFileName: matchingScript ? matchingScript.name : undefined,
+            rawText: matchingScript ? matchingScript.rawText : undefined,
+            availableScripts: globalScripts
+          });
+        }
+
+        return sortChapters(updatedChapters);
+      });
+
+      updateImportProgress({
+        total: totalChapters,
+        completed: i + 1,
+        currentChapterName: zipItem.name,
+        stageProgress: 100,
+        statusMessage: `"${zipItem.name}" ready to open and edit!`,
+        isComplete: i + 1 === totalChapters
+      });
+    }
+
+    // All chapters completed
+    updateImportProgress({
+      total: totalChapters,
+      completed: totalChapters,
+      currentChapterName: '',
+      stageProgress: 100,
+      statusMessage: `All ${totalChapters} selected chapters successfully imported and ready to edit!`,
+      isComplete: true
+    });
+
+    setTimeout(() => {
+      updateImportProgress(null);
+    }, 3500);
+  };
+
+  const handleConfirmSelectedChaptersImport = async () => {
+    if (!pendingImportData) return;
+    const selectedList = pendingImportData.items
+      .filter(item => selectedImportChapterIds.has(item.id))
+      .map(item => ({ file: item.file, name: item.name }));
+
+    if (selectedList.length === 0) {
+      alert("Please select at least one chapter to import.");
+      return;
+    }
+
+    const scripts = pendingImportData.scripts;
+    setPendingImportData(null);
+    await processSelectedChapters(selectedList, scripts);
   };
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -597,7 +833,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             return;
         }
 
-        // 3. Progressive Chapter Processing: as soon as each chapter completes slicing, it is added to the list immediately!
+        // 3. Sequential Sorting & Processing
         // Strictly sort in natural sequential order (Chapter 1, Chapter 2, Chapter 3...) so processing starts from 1 and never middle
         chapterZipsToProcess.sort((a, b) => {
           const numA = parseChapterName(a.name).number;
@@ -606,163 +842,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
         });
 
-        for (let i = 0; i < totalChapters; i++) {
-          const zipItem = chapterZipsToProcess[i];
-          const rawFile = zipItem.file;
-          let finalFile = rawFile;
-
-          updateImportProgress({
-            total: totalChapters,
-            completed: i,
-            currentChapterName: zipItem.name,
-            stageProgress: 0,
-            statusMessage: `Processing "${zipItem.name}" (${i + 1}/${totalChapters})...`,
-            isComplete: false
+        // If multiple chapters are detected in the ZIP (or multiple ZIPs selected),
+        // show chapter selection modal before processing so user can deselect any unwanted chapters!
+        if (totalChapters > 1) {
+          const pendingItems: PendingChapterItem[] = chapterZipsToProcess.map((item, idx) => {
+            const parsed = parseChapterName(item.name);
+            return {
+              id: `pending_${idx}_${item.name}`,
+              file: item.file,
+              name: item.name,
+              displayName: parsed.displayName,
+              chapterNumber: parsed.number
+            };
           });
 
-          // Reshape / partition if targetPageCount > 0
-          if (targetPageCount > 0) {
-            try {
-              finalFile = await reshapeZipToPageCount(rawFile, targetPageCount, (percent, msg) => {
-                updateImportProgress({
-                  total: totalChapters,
-                  completed: i,
-                  currentChapterName: zipItem.name,
-                  stageProgress: percent,
-                  statusMessage: `"${zipItem.name}": ${msg} (${percent}%)`,
-                  isComplete: false
-                });
-              });
-            } catch (err) {
-              console.warn(`Reshaping failed for ${zipItem.name}, using original:`, err);
-            }
-          }
-
-          // Extract internal scripts from this chapter zip
-          try {
-            const internalScripts = await extractScriptsFromZip(finalFile);
-            internalScripts.forEach(s => {
-              const uniqueName = `${zipItem.name.replace('.zip', '')} - ${s.name}`;
-              loadedScripts.push({ name: uniqueName, content: s.content });
-            });
-          } catch (e) {
-            console.warn(`Failed to extract scripts from ${zipItem.name}`, e);
-          }
-
-          // Check if chapter already had edits in state and needs remapping
-          let remappedEdits: RemapEditsResult | null = null;
-          const existingChap = chapters.find(c => c.originalName === zipItem.name);
-          if (existingChap?.file && finalFile && existingChap.file !== finalFile) {
-            remappedEdits = await remapChapterEdits(
-              existingChap.file,
-              finalFile,
-              existingChap.placedTexts,
-              existingChap.drawings,
-              existingChap.bubbleSelections,
-              existingChap.history
-            );
-          }
-
-          // IMMEDIATELY ADD/UPDATE THIS CHAPTER IN STATE SO IT APPEARS IN THE LIST RIGHT NOW!
-          setChapters(prev => {
-            const updatedChapters = [...prev];
-
-            // Rebuild global scripts list
-            const scriptMap = new Map<string, ScriptFile>();
-            updatedChapters.forEach(c => {
-              if (c.availableScripts) c.availableScripts.forEach(s => scriptMap.set(s.name, s));
-            });
-            loadedScripts.forEach(s => scriptMap.set(s.name, s));
-
-            const globalScripts = Array.from(scriptMap.values()).sort((a, b) => {
-              const numA = parseChapterName(a.name).number;
-              const numB = parseChapterName(b.name).number;
-              if (numA !== numB) return numA - numB;
-              return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-            });
-
-            // Sync all existing chapters
-            for (let idx = 0; idx < updatedChapters.length; idx++) {
-              const c = updatedChapters[idx];
-              const { number } = parseChapterName(c.originalName);
-              const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
-              updatedChapters[idx] = {
-                ...c,
-                availableScripts: globalScripts,
-                script: matchingScript ? matchingScript.content : c.script,
-                scriptFileName: matchingScript ? matchingScript.name : c.scriptFileName
-              };
-            }
-
-            // Insert or update current chapter
-            const { displayName, number } = parseChapterName(zipItem.name);
-            const existingIndex = updatedChapters.findIndex(c => c.originalName === zipItem.name);
-
-            let defaultScript: ScriptLine[] | undefined = undefined;
-            const matchingScript = globalScripts.find(s => parseChapterName(s.name).number === number);
-            if (matchingScript) {
-              defaultScript = matchingScript.content;
-            }
-
-            if (existingIndex !== -1) {
-              const existingChapter = updatedChapters[existingIndex];
-              const chosenScript = existingChapter.script || defaultScript;
-              const chosenScriptName = existingChapter.scriptFileName || (existingChapter.script ? undefined : (matchingScript ? matchingScript.name : undefined));
-              const chosenRawText = existingChapter.rawText || (existingChapter.script ? undefined : (matchingScript ? matchingScript.rawText : undefined));
-              updatedChapters[existingIndex] = {
-                ...existingChapter,
-                file: finalFile,
-                rawOriginalFile: rawFile,
-                placedTexts: remappedEdits ? remappedEdits.placedTexts : existingChapter.placedTexts,
-                drawings: remappedEdits ? remappedEdits.drawings : existingChapter.drawings,
-                bubbleSelections: remappedEdits ? remappedEdits.bubbleSelections : existingChapter.bubbleSelections,
-                history: remappedEdits ? remappedEdits.history : existingChapter.history,
-                script: chosenScript,
-                scriptFileName: chosenScriptName,
-                rawText: chosenRawText,
-                availableScripts: globalScripts
-              };
-            } else {
-              updatedChapters.push({
-                id: Math.random().toString(36).substr(2, 9),
-                originalName: zipItem.name,
-                file: finalFile,
-                rawOriginalFile: rawFile,
-                displayName: displayName,
-                chapterNumber: number,
-                script: defaultScript,
-                scriptFileName: matchingScript ? matchingScript.name : undefined,
-                rawText: matchingScript ? matchingScript.rawText : undefined,
-                availableScripts: globalScripts
-              });
-            }
-
-            return sortChapters(updatedChapters);
+          // All selected by default
+          setSelectedImportChapterIds(new Set(pendingItems.map(p => p.id)));
+          setPendingImportData({
+            items: pendingItems,
+            scripts: loadedScripts
           });
-
-          updateImportProgress({
-            total: totalChapters,
-            completed: i + 1,
-            currentChapterName: zipItem.name,
-            stageProgress: 100,
-            statusMessage: `"${zipItem.name}" ready to open and edit!`,
-            isComplete: i + 1 === totalChapters
-          });
+          updateImportProgress(null);
+          return;
         }
 
-        // All chapters completed
-        updateImportProgress({
-          total: totalChapters,
-          completed: totalChapters,
-          currentChapterName: '',
-          stageProgress: 100,
-          statusMessage: `All ${totalChapters} chapters successfully imported and ready to edit!`,
-          isComplete: true
-        });
-
-        setTimeout(() => {
-          updateImportProgress(null);
-        }, 3500);
+        // Single chapter imports directly without selection modal
+        await processSelectedChapters(chapterZipsToProcess, loadedScripts);
 
       } catch (error) {
         console.error("Import failed", error);
@@ -1596,6 +1701,143 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 className="flex-1 min-h-[48px] px-4 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white rounded-xl text-xs font-semibold shadow-lg shadow-indigo-600/30 transition-all flex items-center justify-center gap-2"
               >
                 <span>💾</span> Save Settings
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Chapter Selection Modal for Multiple Chapters Import */}
+      {pendingImportData && (
+        <div className="fixed inset-0 z-[10500] bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+          <div className="bg-[#111827] border border-slate-700/80 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+            {/* Modal Header */}
+            <div className="p-4 sm:p-5 border-b border-slate-800 bg-[#0F172A] flex items-center justify-between flex-shrink-0">
+              <div className="flex items-center gap-2.5">
+                <span className="text-2xl select-none">📚</span>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                    Select Chapters to Import
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-[11px] font-semibold">
+                      {selectedImportChapterIds.size} / {pendingImportData.items.length}
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Zip ke sabhi chapters select hain. Jo import nahi karna use uncheck karein.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelPendingImport}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors active:scale-95 font-bold"
+                title="Cancel Import"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Quick Actions (Select All / Deselect All) */}
+            <div className="px-4 py-2.5 bg-[#1E293B]/70 border-b border-slate-800 flex items-center justify-between flex-shrink-0">
+              <span className="text-xs font-medium text-slate-300">
+                Quick Selection:
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSelectAllImportChapters}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-indigo-300 hover:text-indigo-200 text-xs font-semibold transition-all active:scale-95 flex items-center gap-1.5 min-h-[36px]"
+                >
+                  <span>✅</span> Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeselectAllImportChapters}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-all active:scale-95 flex items-center gap-1.5 min-h-[36px]"
+                >
+                  <span>⬜</span> Deselect All
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Chapter List */}
+            <div className="p-3 sm:p-4 overflow-y-auto flex-1 space-y-2">
+              {pendingImportData.items.map((item, idx) => {
+                const isSelected = selectedImportChapterIds.has(item.id);
+                const chapterNoStr = (item.chapterNumber !== undefined && item.chapterNumber < 9999)
+                  ? `CH ${String(item.chapterNumber).padStart(2, '0')}`
+                  : `#${String(idx + 1).padStart(2, '0')}`;
+
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => handleToggleChapterSelect(item.id)}
+                    className={`min-h-[52px] p-3 rounded-xl border flex items-center justify-between gap-3 cursor-pointer select-none transition-all active:scale-[0.99] ${
+                      isSelected
+                        ? 'bg-indigo-600/10 border-indigo-500/50 hover:bg-indigo-600/15'
+                        : 'bg-[#1E293B]/40 border-slate-700/60 hover:bg-[#1E293B]/70 opacity-60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {/* Checkbox */}
+                      <div
+                        className={`w-6 h-6 rounded-lg flex items-center justify-center font-bold text-xs flex-shrink-0 transition-all ${
+                          isSelected
+                            ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
+                            : 'border-2 border-slate-500 bg-slate-800 text-transparent'
+                        }`}
+                      >
+                        {isSelected ? '✓' : ''}
+                      </div>
+
+                      <span className="text-lg select-none flex-shrink-0">📖</span>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs sm:text-sm font-semibold text-white truncate">
+                          {item.displayName || item.name}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono truncate">
+                          {item.name}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Chapter Tag Badge */}
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold tracking-wider flex-shrink-0 ${
+                        isSelected
+                          ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                          : 'bg-slate-800 text-slate-400 border border-slate-700'
+                      }`}
+                    >
+                      {chapterNoStr}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Modal Footer Actions */}
+            <div className="p-4 border-t border-slate-800 bg-[#0F172A] flex items-center justify-between gap-3 flex-shrink-0">
+              <button
+                type="button"
+                onClick={handleCancelPendingImport}
+                className="min-h-[48px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs sm:text-sm font-semibold border border-slate-700 transition-all active:scale-95 flex items-center justify-center gap-1.5"
+              >
+                <span>✕</span> Cancel
+              </button>
+
+              <button
+                type="button"
+                disabled={selectedImportChapterIds.size === 0}
+                onClick={handleConfirmSelectedChaptersImport}
+                className={`flex-1 min-h-[48px] px-5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold shadow-lg transition-all flex items-center justify-center gap-2 ${
+                  selectedImportChapterIds.size > 0
+                    ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30 active:scale-95'
+                    : 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed opacity-60'
+                }`}
+              >
+                <span>⬇️</span> Import Selected ({selectedImportChapterIds.size})
               </button>
             </div>
           </div>
