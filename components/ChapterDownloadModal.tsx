@@ -1,9 +1,12 @@
 import React from 'react';
 import { MangaChapter } from '../types';
+import { getCustomWatermarkText } from '../services/watermarkService';
 
 interface ChapterDownloadModalProps {
   isOpen: boolean;
   chapter: MangaChapter | null;
+  exportPageCount?: number;
+  watermarkText?: string;
   onClose: () => void;
   onSelectFormat: (chapter: MangaChapter, format: 'zip' | 'pdf') => void;
 }
@@ -11,15 +14,15 @@ interface ChapterDownloadModalProps {
 export const ChapterDownloadModal: React.FC<ChapterDownloadModalProps> = ({
   isOpen,
   chapter,
+  exportPageCount = 0,
+  watermarkText,
   onClose,
   onSelectFormat,
 }) => {
   if (!isOpen || !chapter) return null;
 
   const chapTitle = chapter.displayName || `Chapter ${chapter.chapterNumber}`;
-  const hasEdits =
-    (chapter.placedTexts && Object.keys(chapter.placedTexts).length > 0) ||
-    (chapter.drawings && Object.keys(chapter.drawings).length > 0);
+  const effectiveWatermark = watermarkText !== undefined ? watermarkText : getCustomWatermarkText();
 
   return (
     <div
@@ -50,15 +53,37 @@ export const ChapterDownloadModal: React.FC<ChapterDownloadModalProps> = ({
           </button>
         </div>
 
-        {/* Status notice */}
-        <div className="bg-slate-800/60 border border-slate-700/50 rounded-xl px-3 py-2 text-xs text-slate-300 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 truncate">
-            <span>🛡️</span>
-            <span className="truncate">Watermark: <strong className="text-white font-mono font-semibold">TELEGRAM : @IPXEMPIRE</strong></span>
+        {/* Status badges (Export Slice & Watermark) */}
+        <div className="flex flex-col gap-2">
+          {/* Export Slice status */}
+          <div className="bg-slate-800/60 border border-slate-700/50 rounded-xl px-3 py-2 text-xs text-slate-300 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 truncate">
+              <span>✂️</span>
+              <span className="truncate">Export Pages: <strong className="text-white font-mono">{exportPageCount > 0 ? `${exportPageCount} Pages (Auto-sliced)` : 'Same as Edit / Original'}</strong></span>
+            </div>
+            <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono shrink-0 font-semibold ${
+              exportPageCount > 0 
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' 
+                : 'bg-slate-700 text-slate-300'
+            }`}>
+              {exportPageCount > 0 ? `${exportPageCount} Pgs` : 'Original'}
+            </span>
           </div>
-          <span className="text-[10px] bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 px-2 py-0.5 rounded-full font-mono shrink-0">
-            Active
-          </span>
+
+          {/* Watermark notice */}
+          <div className="bg-slate-800/60 border border-slate-700/50 rounded-xl px-3 py-2 text-xs text-slate-300 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 truncate">
+              <span>🛡️</span>
+              <span className="truncate">Watermark: <strong className="text-white font-mono font-semibold truncate">{effectiveWatermark.trim() ? effectiveWatermark : '(None / Disabled)'}</strong></span>
+            </div>
+            <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono shrink-0 font-semibold ${
+              effectiveWatermark.trim()
+                ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                : 'bg-slate-700 text-slate-400'
+            }`}>
+              {effectiveWatermark.trim() ? 'Active' : 'Off'}
+            </span>
+          </div>
         </div>
 
         {/* Format Options */}

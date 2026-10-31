@@ -200,7 +200,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     onBackgroundImportChange?.(state);
   };
 
-  // Target Page Count for auto-slice/merge (0 = original natural pages)
+  // 1. Target Page Count for auto-slice/merge in Editor/Library (0 = original natural pages)
   const [targetPageCount, setTargetPageCount] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('mangaFlow_targetPageCount');
@@ -214,11 +214,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return 0;
   });
 
-  const [isSlicePresetOpen, setIsSlicePresetOpen] = useState(false);
+  // 2. Export Target Page Count (0 = same as edit / original, or 18..30)
+  const [exportPageCount, setExportPageCount] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('mangaFlow_exportPageCount');
+      if (saved !== null) {
+        const val = parseInt(saved, 10);
+        return isNaN(val) ? 0 : Math.max(0, val);
+      }
+    } catch (e) {
+      console.warn('Failed to load exportPageCount', e);
+    }
+    return 0;
+  });
 
-  const handleSelectSlicePreset = (val: number) => {
-    setIsSlicePresetOpen(false);
-    handleTargetPageCountChange(val.toString());
+  const handleExportPageCountChange = (count: number) => {
+    setExportPageCount(count);
+    try {
+      localStorage.setItem('mangaFlow_exportPageCount', count.toString());
+    } catch (e) {
+      console.warn('Failed to save exportPageCount', e);
+    }
   };
 
   const handleTargetPageCountChange = async (valStr: string) => {
@@ -331,6 +347,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // Custom Export Watermark States
   const [watermarkText, setWatermarkText] = useState<string>(() => getCustomWatermarkText());
   const [inputWatermarkValue, setInputWatermarkValue] = useState<string>(() => getCustomWatermarkText());
+
+  // Settings modal input states for page slices
+  const [inputTargetPageCount, setInputTargetPageCount] = useState<number>(() => targetPageCount);
+  const [inputExportPageCount, setInputExportPageCount] = useState<number>(() => exportPageCount);
 
   const handleImportApiKeyChange = (keyVal: string) => {
     const trimmed = keyVal.trim();
@@ -784,22 +804,71 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   };
 
   const handleExecuteDownload = async (chapter: MangaChapter, format: 'zip' | 'pdf') => {
-    const hasEdits =
-      (chapter.placedTexts && Object.keys(chapter.placedTexts).length > 0) ||
-      (chapter.drawings && Object.keys(chapter.drawings).length > 0);
+    setProcessingState({ id: chapter.id, percent: 0, message: 'Preparing chapter for export...' });
 
-    if (format === 'zip') {
-      setProcessingState({ id: chapter.id, percent: 0, message: 'Creating watermarked ZIP...' });
+    try {
+      let exportZip = chapter.file;
+      let exportPlacedTexts = chapter.placedTexts || {};
+      let exportDrawings = chapter.drawings || {};
 
-      try {
+      // Check if user set a custom Export Slice (> 0)
+      if (exportPageCount > 0) {
+        setProcessingState({ id: chapter.id, percent: 5, message: `Checking pages for ${exportPageCount} page export...` });
+
+        const currentImageNames = await getZipFileNames(chapter.file);
+        if (currentImageNames.length !== exportPageCount) {
+          const rawBase = chapter.rawOriginalFile || chapter.file;
+          setProcessingState({
+            id: chapter.id,
+            percent: 10,
+            message: `Slicing pages to ${exportPageCount} for export...`
+          });
+
+          const reshapedExportFile = await reshapeZipToPageCount(
+            rawBase,
+            exportPageCount,
+            (percent, msg) => {
+              setProcessingState({
+                id: chapter.id,
+                percent: Math.min(42, Math.round(10 + percent * 0.32)),
+                message: `Export slicing: ${msg} (${percent}%)`
+              });
+            }
+          );
+
+          setProcessingState({
+            id: chapter.id,
+            percent: 45,
+            message: 'Preserving text positions & drawings on export pages...'
+          });
+
+          // Remap all edits accurately onto the new export page layout
+          const remapped = await remapChapterEdits(
+            chapter.file,
+            reshapedExportFile,
+            chapter.placedTexts,
+            chapter.drawings,
+            chapter.bubbleSelections,
+            chapter.history
+          );
+
+          exportZip = reshapedExportFile;
+          exportPlacedTexts = remapped.placedTexts;
+          exportDrawings = remapped.drawings;
+        }
+      }
+
+      if (format === 'zip') {
+        setProcessingState({ id: chapter.id, percent: 50, message: 'Creating watermarked ZIP...' });
+
         const newZipBlob = await generateEditedZip(
-          chapter.file,
-          chapter.placedTexts || {},
-          chapter.drawings || {},
+          exportZip,
+          exportPlacedTexts,
+          exportDrawings,
           (percent) =>
             setProcessingState({
               id: chapter.id,
-              percent,
+              percent: Math.min(99, Math.round(50 + percent * 0.49)),
               message: `Watermarking ZIP (${percent}%)...`
             })
         );
@@ -825,22 +894,20 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         } else {
           alert('Failed to create ZIP.');
         }
-      } catch (err) {
-        console.error(err);
-        alert('Error during ZIP processing.');
-      } finally {
-        setProcessingState(null);
-      }
-    } else if (format === 'pdf') {
-      // PDF export with custom page heights - zero cut-offs
-      setProcessingState({ id: chapter.id, percent: 0, message: 'Preparing PDF pages...' });
+      } else if (format === 'pdf') {
+        // PDF export with custom page heights - zero cut-offs
+        setProcessingState({ id: chapter.id, percent: 50, message: 'Preparing PDF pages...' });
 
-      try {
         const pdfBlob = await generateChapterPdf(
-          chapter.file,
-          chapter.placedTexts || {},
-          chapter.drawings || {},
-          (percent, message) => setProcessingState({ id: chapter.id, percent, message })
+          exportZip,
+          exportPlacedTexts,
+          exportDrawings,
+          (percent, message) =>
+            setProcessingState({
+              id: chapter.id,
+              percent: Math.min(99, Math.round(50 + percent * 0.49)),
+              message
+            })
         );
 
         if (pdfBlob) {
@@ -864,12 +931,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         } else {
           alert('Failed to create PDF.');
         }
-      } catch (err) {
-        console.error(err);
-        alert('Error during PDF processing.');
-      } finally {
-        setProcessingState(null);
       }
+    } catch (err) {
+      console.error('Export failed:', err);
+      alert('Error during export processing.');
+    } finally {
+      setProcessingState(null);
     }
   };
 
@@ -926,139 +993,58 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </div>
       )}
 
-      <div className="bg-black/60 backdrop-blur-md p-6 rounded-2xl shadow-2xl mb-6 border border-white/20">
-        <div className="flex justify-between items-center mb-4">
-            <h1 className="text-2xl sm:text-3xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight truncate mr-2">
+      <div className="bg-black/60 backdrop-blur-md p-4 sm:p-6 rounded-2xl shadow-2xl mb-6 border border-white/20">
+        {/* Top Header Row: Title & Action Badges */}
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 tracking-tight truncate">
               MangaFlow Studio
             </h1>
-            <div className="flex items-center gap-2 shrink-0">
-              {/* Target Page Count Preset Selector */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setIsSlicePresetOpen(!isSlicePresetOpen);
-                  }}
-                  className="flex items-center gap-1.5 bg-slate-900/90 hover:bg-slate-850 border border-slate-700/80 hover:border-indigo-500/50 active:scale-95 rounded-lg px-2.5 py-1.5 shadow-sm transition-all text-xs font-medium text-slate-200"
-                  title="Target Page Slice Preset (Tap to change)"
-                >
-                  <span className="text-xs select-none">📄</span>
-                  <span className="hidden sm:inline text-[11px] text-slate-400">Slice:</span>
-                  <span className="font-mono font-bold text-indigo-400">
-                    {targetPageCount === 0 ? '0 (Default)' : `${targetPageCount} Pgs`}
-                  </span>
-                  <span className="text-[9px] text-slate-400 select-none">▼</span>
-                </button>
-
-                {isSlicePresetOpen && (
-                  <>
-                    <div 
-                      className="fixed inset-0 z-[100]" 
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setIsSlicePresetOpen(false);
-                      }} 
-                    />
-                    <div 
-                      className="absolute right-0 top-full mt-2 z-[101] w-72 bg-slate-900 border border-slate-700 rounded-xl p-3 shadow-2xl backdrop-blur-md animate-in fade-in zoom-in-95 duration-150"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="flex items-center justify-between border-b border-slate-800 pb-2 mb-2.5">
-                        <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                          <span>📄</span> Page Slice Presets
-                        </span>
-                        <button 
-                          type="button"
-                          onClick={() => setIsSlicePresetOpen(false)}
-                          className="text-slate-400 hover:text-white text-xs px-1.5 py-0.5 rounded hover:bg-slate-800 transition-colors"
-                        >
-                          ✕
-                        </button>
-                      </div>
-
-                      {/* 0 (Default / Original) Option */}
-                      <button
-                        type="button"
-                        onClick={() => handleSelectSlicePreset(0)}
-                        className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-xs font-semibold mb-2.5 transition-all active:scale-95 ${
-                          targetPageCount === 0
-                            ? 'bg-indigo-600 text-white shadow-md ring-1 ring-indigo-400'
-                            : 'bg-slate-800/90 hover:bg-slate-800 text-slate-300 border border-slate-700/60'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2">
-                          <span>🔄</span>
-                          <span>0 (Default / Original Pages)</span>
-                        </span>
-                        {targetPageCount === 0 && <span className="text-white text-xs font-bold">✓</span>}
-                      </button>
-
-                      {/* 18 to 30 Numbers Grid */}
-                      <div className="text-[11px] font-semibold text-slate-400 mb-1.5 px-0.5 flex items-center justify-between">
-                        <span>Slice to Pages (18 - 30):</span>
-                        <span className="text-[10px] text-slate-500 font-mono">Auto Merge/Cut</span>
-                      </div>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {[18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].map((num) => {
-                          const isSelected = targetPageCount === num;
-                          return (
-                            <button
-                              key={num}
-                              type="button"
-                              onClick={() => handleSelectSlicePreset(num)}
-                              className={`h-10 flex items-center justify-center rounded-lg text-xs font-mono font-bold transition-all active:scale-90 ${
-                                isSelected
-                                  ? 'bg-indigo-600 text-white shadow-md ring-1 ring-indigo-400'
-                                  : 'bg-slate-800 hover:bg-slate-750 hover:border-indigo-500/40 text-slate-300 border border-slate-700/60'
-                              }`}
-                            >
-                              {num}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {/* Settings & Config Button (API Key & Watermark) */}
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setInputKeyValue(importApiKey);
-                  setInputWatermarkValue(watermarkText);
-                  setShowKeyText(false);
-                  setKeySaveSuccess(false);
-                  setIsApiKeyModalOpen(true);
-                }}
-                className={`relative flex items-center justify-center w-8 h-8 rounded-lg border transition-all active:scale-95 shadow-sm ${
-                  importApiKey.trim()
-                    ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-300 shadow-amber-500/10'
-                    : 'bg-slate-800/80 border-slate-700/80 hover:bg-slate-700/80 text-gray-400'
-                }`}
-                title="Settings (API Key & Export Watermark)"
-                aria-label="Settings and Watermark Configuration"
-              >
-                <span className="text-sm select-none leading-none">🔑</span>
-                {importApiKey.trim() && (
-                  <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                  </span>
-                )}
-              </button>
-            </div>
+            <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5">
+              Production Chapter Translator & Webtoon Slicer
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Settings Button (Top-right, icon-only) */}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setInputKeyValue(importApiKey);
+                setInputWatermarkValue(watermarkText);
+                setInputTargetPageCount(targetPageCount);
+                setInputExportPageCount(exportPageCount);
+                setShowKeyText(false);
+                setKeySaveSuccess(false);
+                setIsApiKeyModalOpen(true);
+              }}
+              className={`relative flex items-center justify-center w-10 h-10 rounded-xl border transition-all active:scale-95 shadow-sm ${
+                importApiKey.trim()
+                  ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-300 shadow-amber-500/10'
+                  : 'bg-slate-800/90 border-slate-700/80 hover:bg-slate-750 text-gray-200'
+              }`}
+              title="Settings (Page Slices, Watermark & API Key)"
+              aria-label="Settings"
+            >
+              <span className="text-lg select-none leading-none">⚙️</span>
+              {importApiKey.trim() && (
+                <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 border border-slate-900"></span>
+                </span>
+              )}
+            </button>
+          </div>
         </div>
+
+        {/* Upload Dropzone */}
         <div 
           onClick={() => fileInputRef.current?.click()}
-          className="border-2 border-dashed border-white/20 rounded-xl p-8 flex flex-col items-center justify-center cursor-pointer hover:border-blue-500/50 hover:bg-white/5 active:scale-95 transition-all duration-300 group"
+          className="border-2 border-dashed border-white/20 rounded-xl p-6 sm:p-7 flex flex-col items-center justify-center cursor-pointer hover:border-blue-500/50 hover:bg-white/5 active:scale-95 transition-all duration-300 group"
         >
-          <Upload className="w-12 h-12 text-gray-400 group-hover:text-blue-400 mb-3 transition-colors" />
-          <p className="text-lg font-medium text-gray-300">Tap to import</p>
-          <p className="text-xs text-gray-400 mt-1">Supports ZIP and Script files</p>
+          <Upload className="w-10 h-10 text-gray-400 group-hover:text-blue-400 mb-2 transition-colors" />
+          <p className="text-base font-semibold text-gray-200">Tap to import chapters</p>
+          <p className="text-xs text-gray-400 mt-0.5">Supports ZIP (Main/Chapter) and Script files (.txt, .json, .srt)</p>
           <input 
             type="file" 
             ref={fileInputRef} 
@@ -1238,6 +1224,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       <ChapterDownloadModal
         isOpen={Boolean(downloadModalChapter)}
         chapter={downloadModalChapter}
+        exportPageCount={exportPageCount}
+        watermarkText={watermarkText}
         onClose={() => setDownloadModalChapter(null)}
         onSelectFormat={handleExecuteDownload}
       />
@@ -1290,7 +1278,142 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
             {/* Modal Scrollable Content */}
             <div className="overflow-y-auto flex-1 pr-1 space-y-4">
-              {/* SECTION 1: Export Watermark Settings */}
+              {/* SECTION 1: Page Slice Settings (Edit & Export) */}
+              <div className="bg-[#1E293B]/70 border border-slate-700/80 rounded-xl p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg select-none">✂️</span>
+                    <h4 className="text-sm font-bold text-white">Page Slicing (Webtoon & Manga)</h4>
+                  </div>
+                  <span className="text-[10px] bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold px-2 py-0.5 rounded-full font-mono">
+                    Presets: 0 | 18–30
+                  </span>
+                </div>
+
+                <p className="text-xs text-slate-400 mb-3.5 leading-relaxed">
+                  Chapter ke pages ko merge aur auto-slice karne ke liye preset select karein. Reading/Edit aur Export ke liye alag-alag select kar sakte hain.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Option 1: Edit / Reader Slice */}
+                  <div className="bg-[#0F172A]/80 border border-slate-700/80 rounded-xl p-3 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1">
+                          <span>✏️</span> Edit / Reader Slice
+                        </span>
+                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold ${
+                          inputTargetPageCount === 0
+                            ? 'bg-slate-700 text-slate-300'
+                            : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
+                        }`}>
+                          {inputTargetPageCount === 0 ? '0 (Original)' : `${inputTargetPageCount} Pgs`}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 mb-2.5 leading-snug">
+                        Library me open aur edit karte time partition.
+                      </p>
+                    </div>
+
+                    <div>
+                      <select
+                        value={inputTargetPageCount}
+                        onChange={(e) => {
+                          setInputTargetPageCount(parseInt(e.target.value, 10));
+                          setKeySaveSuccess(false);
+                        }}
+                        className="w-full bg-[#1E293B] border border-slate-600 hover:border-indigo-400 text-white rounded-lg px-2.5 py-2 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-indigo-500 transition-all cursor-pointer mb-2"
+                      >
+                        <option value={0}>0 (Default / Original Natural Pages)</option>
+                        {[18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].map(n => (
+                          <option key={n} value={n}>{n} Pages</option>
+                        ))}
+                      </select>
+
+                      {/* Quick preset buttons */}
+                      <div className="flex flex-wrap gap-1">
+                        {[0, 18, 20, 22, 24, 26, 28, 30].map(val => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => {
+                              setInputTargetPageCount(val);
+                              setKeySaveSuccess(false);
+                            }}
+                            className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-all ${
+                              inputTargetPageCount === val
+                                ? 'bg-indigo-600 text-white shadow-sm'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {val === 0 ? '0 (Nat)' : val}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Option 2: Export Slice */}
+                  <div className="bg-[#0F172A]/80 border border-slate-700/80 rounded-xl p-3 flex flex-col justify-between">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1">
+                          <span>📦</span> Export Slice (ZIP/PDF)
+                        </span>
+                        <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full font-bold ${
+                          inputExportPageCount === 0
+                            ? 'bg-slate-700 text-slate-300'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        }`}>
+                          {inputExportPageCount === 0 ? '0 (Same as Edit)' : `${inputExportPageCount} Pgs`}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 mb-2.5 leading-snug">
+                        ZIP / PDF download ke time auto-sliced pages.
+                      </p>
+                    </div>
+
+                    <div>
+                      <select
+                        value={inputExportPageCount}
+                        onChange={(e) => {
+                          setInputExportPageCount(parseInt(e.target.value, 10));
+                          setKeySaveSuccess(false);
+                        }}
+                        className="w-full bg-[#1E293B] border border-slate-600 hover:border-amber-400 text-white rounded-lg px-2.5 py-2 text-xs font-medium focus:outline-none focus:ring-1 focus:ring-amber-500 transition-all cursor-pointer mb-2"
+                      >
+                        <option value={0}>0 (Same as Edit / Current Pages)</option>
+                        {[18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30].map(n => (
+                          <option key={n} value={n}>{n} Pages</option>
+                        ))}
+                      </select>
+
+                      {/* Quick preset buttons */}
+                      <div className="flex flex-wrap gap-1">
+                        {[0, 18, 20, 22, 24, 26, 28, 30].map(val => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => {
+                              setInputExportPageCount(val);
+                              setKeySaveSuccess(false);
+                            }}
+                            className={`px-2 py-1 rounded text-[10px] font-mono font-bold transition-all ${
+                              inputExportPageCount === val
+                                ? 'bg-amber-600 text-white shadow-sm'
+                                : 'bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {val === 0 ? '0 (Edit)' : val}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* SECTION 2: Export Watermark Settings */}
               <div className="bg-[#1E293B]/70 border border-slate-700/80 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
@@ -1375,7 +1498,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               </div>
 
-              {/* SECTION 2: Gemini API Key */}
+              {/* SECTION 3: Gemini API Key */}
               <div className="bg-[#1E293B]/70 border border-slate-700/80 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
@@ -1433,7 +1556,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               {/* Save success feedback message */}
               {keySaveSuccess && (
                 <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs flex items-center gap-2 animate-in fade-in">
-                  <span>✅</span> Settings aur Watermark successfully save ho gaye hain! Export par yahi watermark apply hoga.
+                  <span>✅</span> Settings, Page Slices aur Watermark successfully save ho gaye hain!
                 </div>
               )}
             </div>
@@ -1459,6 +1582,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 onClick={() => {
                   handleImportApiKeyChange(inputKeyValue);
                   handleSaveWatermark(inputWatermarkValue);
+                  if (inputTargetPageCount !== targetPageCount) {
+                    handleTargetPageCountChange(inputTargetPageCount.toString());
+                  }
+                  if (inputExportPageCount !== exportPageCount) {
+                    handleExportPageCountChange(inputExportPageCount);
+                  }
                   setKeySaveSuccess(true);
                   setTimeout(() => {
                     setIsApiKeyModalOpen(false);
