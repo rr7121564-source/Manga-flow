@@ -120,7 +120,7 @@ const PageItem = React.memo(({
             justifyContent: 'center',
             position: 'relative',
             overflow: 'hidden', 
-            backgroundColor: '#000',
+            backgroundColor: '#1e2430',
             touchAction: shouldLockScroll ? 'none' : 'manipulation'
           }
         : { 
@@ -173,7 +173,7 @@ const PageItem = React.memo(({
                 containerRef.current = el;
                 setPageRef(pageName, el); 
             }} 
-            className={`${removePageGap ? 'bg-transparent' : 'bg-gray-900'} overflow-hidden`} 
+            className={`overflow-hidden ${removePageGap ? '' : 'shadow-xl ring-1 ring-white/15'}`} 
             style={containerStyle}
         >
             {imageSrc ? (
@@ -1450,6 +1450,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const overlayDirtyRectRef = useRef<{ minX: number, minY: number, maxX: number, maxY: number } | null>(null);
   const drawingRafIdRef = useRef<number | null>(null);
   const transformRafIdRef = useRef<number | null>(null);
+  const momentumRafIdRef = useRef<number | null>(null);
 
   // View State (Ref-based for performance)
   const [scale, setScale] = useState(1);
@@ -1661,6 +1662,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               history: historyRef.current, // Save stack
               historyIndex: historyIndexRef.current // Save position
           });
+
+          // Cancel any running animations
+          if (momentumRafIdRef.current) cancelAnimationFrame(momentumRafIdRef.current);
+          if (transformRafIdRef.current) cancelAnimationFrame(transformRafIdRef.current);
 
           // Memory Cleanup: Revoke all blob URLs created in this session for this chapter
           Object.values(imagesRef.current).forEach(url => {
@@ -3229,6 +3234,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const handleZoomReset = () => {
+      if (momentumRafIdRef.current) {
+          cancelAnimationFrame(momentumRafIdRef.current);
+          momentumRafIdRef.current = null;
+      }
       const container = containerRef.current;
       const content = contentRef.current;
       if (!container || !content) return;
@@ -4083,7 +4092,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   // Gesture Logic...
-  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0, activeDrawColor: null as string | null });
+  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0, activeDrawColor: null as string | null, lastPointerX: 0, lastPointerY: 0, lastPointerTime: 0, velocityX: 0, velocityY: 0 });
   const getDistance = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
   const getCenter = (p1: React.PointerEvent, p2: React.PointerEvent) => ({ x: (p1.clientX + p2.clientX) / 2, y: (p1.clientY + p2.clientY) / 2 });
   const getAngle = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.atan2(p2.clientY - p1.clientY, p2.clientX - p1.clientX) * (180 / Math.PI);
@@ -4198,6 +4207,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
+    if (momentumRafIdRef.current) {
+        cancelAnimationFrame(momentumRafIdRef.current);
+        momentumRafIdRef.current = null;
+    }
     const target = e.target as HTMLElement;
     activePointers.current.set(e.pointerId, e);
     const pointers = Array.from(activePointers.current.values()) as React.PointerEvent[];
@@ -4348,28 +4361,40 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           (e.target as HTMLElement).setPointerCapture(e.pointerId);
       } catch {}
 
+      if (transformRafIdRef.current) {
+          cancelAnimationFrame(transformRafIdRef.current);
+          transformRafIdRef.current = null;
+      }
+      if (momentumRafIdRef.current) {
+          cancelAnimationFrame(momentumRafIdRef.current);
+          momentumRafIdRef.current = null;
+      }
+      if (contentRef.current) {
+          contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
+      }
+
       gestureState.current.isPinching = true; 
       gestureState.current.isDragging = false; 
       gestureState.current.isDraggingText = false;
-      gestureState.current.initialDistance = getDistance(pointers[0], pointers[1]); 
+      gestureState.current.potentialTextDrag = false;
+      gestureState.current.velocityX = 0;
+      gestureState.current.velocityY = 0;
+      gestureState.current.initialDistance = Math.max(1, getDistance(pointers[0], pointers[1])); 
       gestureState.current.initialScale = viewStateRef.current.scale;
       
       const center = getCenter(pointers[0], pointers[1]);
       
-      if (containerRef.current && contentRef.current) {
+      if (containerRef.current) {
          const containerRect = containerRef.current.getBoundingClientRect();
-         const contentRect = contentRef.current.getBoundingClientRect();
-         const centerX = center.x - containerRect.left;
-         const centerY = center.y - containerRect.top;
-         const contentLeft = contentRect.left - containerRect.left;
-         const contentTop = contentRect.top - containerRect.top;
+         const focalX = center.x - containerRect.left;
+         const focalY = center.y - containerRect.top;
+         const curScale = viewStateRef.current.scale || 1;
 
-         gestureState.current.pinchPointX = (centerX - contentLeft) / (viewStateRef.current.scale || 1);
-         gestureState.current.pinchPointY = (centerY - contentTop) / (viewStateRef.current.scale || 1);
+         // Direct affine anchor calculation: unscaled content point invariant under pinch
+         gestureState.current.pinchPointX = (focalX - viewStateRef.current.translate.x) / curScale;
+         gestureState.current.pinchPointY = (focalY - viewStateRef.current.translate.y) / curScale;
          gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
          gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
-         gestureState.current.initialContentLeft = contentLeft;
-         gestureState.current.initialContentTop = contentTop;
       } else {
          gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
          gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
@@ -4383,6 +4408,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             gestureState.current.isDragging = true; 
             gestureState.current.initialTranslateX = viewStateRef.current.translate.x; 
             gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
+            gestureState.current.lastPointerX = pointers[0].clientX;
+            gestureState.current.lastPointerY = pointers[0].clientY;
+            gestureState.current.lastPointerTime = performance.now();
+            gestureState.current.velocityX = 0;
+            gestureState.current.velocityY = 0;
           }
         }
     }
@@ -4500,17 +4530,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       
       if (containerRef.current && contentRef.current) {
           const containerRect = containerRef.current.getBoundingClientRect();
-          const centerX = currentCenter.x - containerRect.left;
-          const centerY = currentCenter.y - containerRect.top;
+          const currentFocalX = currentCenter.x - containerRect.left;
+          const currentFocalY = currentCenter.y - containerRect.top;
           
-          const targetLeft = centerX - (gestureState.current.pinchPointX * newScale);
-          const targetTop = centerY - (gestureState.current.pinchPointY * newScale);
-          
-          const deltaX = targetLeft - (gestureState.current.initialContentLeft || 0);
-          const deltaY = targetTop - (gestureState.current.initialContentTop || 0);
-          
-          let newTx = gestureState.current.initialTranslateX + deltaX;
-          let newTy = gestureState.current.initialTranslateY + deltaY;
+          // Pure focal invariant: point under fingers stays strictly anchored without drifting
+          let newTx = currentFocalX - (gestureState.current.pinchPointX * newScale);
+          let newTy = currentFocalY - (gestureState.current.pinchPointY * newScale);
 
           viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy }, rotation: 0 };
 
@@ -4526,12 +4551,27 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       
     } else if (gestureState.current.isDragging && pointers.length === 1) {
       e.preventDefault();
+      
+      const now = performance.now();
+      const dt = now - gestureState.current.lastPointerTime;
+      if (dt > 8) {
+          const instVx = (pointers[0].clientX - gestureState.current.lastPointerX) / dt;
+          const instVy = (pointers[0].clientY - gestureState.current.lastPointerY) / dt;
+          gestureState.current.velocityX = gestureState.current.velocityX * 0.35 + instVx * 0.65;
+          gestureState.current.velocityY = gestureState.current.velocityY * 0.35 + instVy * 0.65;
+          gestureState.current.lastPointerTime = now;
+          gestureState.current.lastPointerX = pointers[0].clientX;
+          gestureState.current.lastPointerY = pointers[0].clientY;
+      }
+
       const dx = pointers[0].clientX - gestureState.current.startX;
       const dy = pointers[0].clientY - gestureState.current.startY;
       
+      // High-sensitivity responsive panning (1.35x) matching default page size feel
+      const panSensitivity = 1.35;
       const currentScale = viewStateRef.current.scale;
-      const newTx = gestureState.current.initialTranslateX + dx;
-      const newTy = gestureState.current.initialTranslateY + dy;
+      const newTx = gestureState.current.initialTranslateX + (dx * panSensitivity);
+      const newTy = gestureState.current.initialTranslateY + (dy * panSensitivity);
       
       viewStateRef.current = { scale: currentScale, translate: { x: newTx, y: newTy }, rotation: 0 };
 
@@ -4539,7 +4579,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           transformRafIdRef.current = requestAnimationFrame(() => {
               transformRafIdRef.current = null;
               if (contentRef.current) {
-                  contentRef.current.style.transform = `translate3d(${newTx}px, ${newTy}px, 0px) scale(${currentScale})`;
+                  contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
               }
           });
       }
@@ -4709,6 +4749,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     if (activePointers.current.size < 2) {
         if (gestureState.current.isPinching) {
             gestureState.current.isPinching = false;
+            if (transformRafIdRef.current) {
+                cancelAnimationFrame(transformRafIdRef.current);
+                transformRafIdRef.current = null;
+            }
+            if (contentRef.current) {
+                contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
+            }
             // Sync React state with the ref values we calculated during move
             setScale(viewStateRef.current.scale);
             setTranslate(viewStateRef.current.translate);
@@ -4722,6 +4769,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                     gestureState.current.startY = remainingPointer.clientY;
                     gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
                     gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
+                    gestureState.current.lastPointerX = remainingPointer.clientX;
+                    gestureState.current.lastPointerY = remainingPointer.clientY;
+                    gestureState.current.lastPointerTime = performance.now();
+                    gestureState.current.velocityX = 0;
+                    gestureState.current.velocityY = 0;
                     if (Math.abs(viewStateRef.current.scale - 1) > 0.01 || mode === 'manga') {
                         gestureState.current.isDragging = true;
                     }
@@ -4734,8 +4786,58 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         gestureState.current.wasMultiTouch = false;
         if (gestureState.current.isDragging) {
             gestureState.current.isDragging = false;
-            setTranslate(viewStateRef.current.translate);
-            setRotation(0);
+            
+            const now = performance.now();
+            const timeSinceLastMove = now - gestureState.current.lastPointerTime;
+            const vx = gestureState.current.velocityX;
+            const vy = gestureState.current.velocityY;
+            const speed = Math.hypot(vx, vy);
+
+            // Natural kinetic momentum fling (matching the fluid sensitivity of default page size)
+            if (timeSinceLastMove < 120 && speed > 0.1) {
+                const momentumMultiplier = 16.0;
+                let currentVx = vx * momentumMultiplier;
+                let currentVy = vy * momentumMultiplier;
+                
+                const maxV = 45;
+                const currentSpeed = Math.hypot(currentVx, currentVy);
+                if (currentSpeed > maxV) {
+                    currentVx = (currentVx / currentSpeed) * maxV;
+                    currentVy = (currentVy / currentSpeed) * maxV;
+                }
+
+                const stepMomentum = () => {
+                    if (gestureState.current.isDragging || activePointers.current.size > 0 || gestureState.current.isPinching) {
+                        momentumRafIdRef.current = null;
+                        return;
+                    }
+                    
+                    currentVx *= 0.93;
+                    currentVy *= 0.93;
+                    
+                    if (Math.hypot(currentVx, currentVy) < 0.2) {
+                        momentumRafIdRef.current = null;
+                        setTranslate(viewStateRef.current.translate);
+                        setRotation(0);
+                        return;
+                    }
+                    
+                    viewStateRef.current.translate.x += currentVx;
+                    viewStateRef.current.translate.y += currentVy;
+                    
+                    if (contentRef.current) {
+                        contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
+                    }
+                    
+                    momentumRafIdRef.current = requestAnimationFrame(stepMomentum);
+                };
+
+                if (momentumRafIdRef.current) cancelAnimationFrame(momentumRafIdRef.current);
+                momentumRafIdRef.current = requestAnimationFrame(stepMomentum);
+            } else {
+                setTranslate(viewStateRef.current.translate);
+                setRotation(0);
+            }
         }
         if (containerRef.current && mode !== 'manga') {
             const isStillZoomed = Math.abs(viewStateRef.current.scale - 1) > 0.01 || Math.abs(viewStateRef.current.translate.x) > 1 || Math.abs(viewStateRef.current.translate.y) > 1;
@@ -4863,7 +4965,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   return (
     <div 
-        className={`fixed inset-0 bg-black overflow-hidden touch-none select-none z-50 font-sans ${isDrawingMode ? 'cursor-crosshair' : ''}`}
+        className={`fixed inset-0 bg-[#1e2430] overflow-hidden touch-none select-none z-50 font-sans ${isDrawingMode ? 'cursor-crosshair' : ''}`}
         // FORCE TOUCH ACTION NONE FOR DRAWING OR TEXT DRAGGING
         style={{ touchAction: shouldLockScroll ? 'none' : 'auto' }}
     >
@@ -5799,7 +5901,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
       <div 
         ref={containerRef} 
-        className={`w-full h-full relative bg-black ${mode === 'manga' ? 'flex items-center justify-center overflow-hidden' : 'overflow-y-auto overflow-x-visible'}`} 
+        className={`w-full h-full relative bg-[#1e2430] ${mode === 'manga' ? 'flex items-center justify-center overflow-hidden' : 'overflow-y-auto overflow-x-visible'}`} 
         onScroll={handleScroll} 
         onPointerDown={onPointerDown} 
         onPointerMove={onPointerMove} 
@@ -5824,7 +5926,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 WebkitBackfaceVisibility: 'hidden'
             }}
         >
-            <div className={`flex relative ${removePageGap ? 'gap-0' : 'gap-1'} ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
+            <div className={`flex relative ${removePageGap ? 'gap-0 shadow-2xl ring-1 ring-white/15' : 'gap-1'} ${mode === 'manga' ? 'flex-row h-full' : 'flex-col w-full max-w-3xl pb-40'}`}>
                 {(mode === 'manga' && allPages[currentPageIndex] ? [allPages[currentPageIndex]] : allPages).map((pageName) => {
                     const index = allPages.indexOf(pageName);
                     return (

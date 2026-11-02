@@ -1539,27 +1539,64 @@ export const scrambleWord = (word: string, seed: number = 0): string => {
     return `${leading}${chars[1]}${chars[0]}${trailing}`;
   }
 
-  const shuffled = deterministicShuffle(chars, seed);
-  // Ensure it doesn't match original if chars are not all identical
+  let shuffled = deterministicShuffle(chars, seed);
+  // Ensure letters are actually shifted/scrambled if chars are not all identical
   if (shuffled === core && chars.some(c => c !== chars[0])) {
     const swapped = [...chars];
     const temp = swapped[0];
-    swapped[0] = swapped[swapped.length - 1];
-    swapped[swapped.length - 1] = temp;
-    return `${leading}${swapped.join('')}${trailing}`;
+    swapped[0] = swapped[1];
+    swapped[1] = temp;
+    shuffled = swapped.join('');
   }
 
   return `${leading}${shuffled}${trailing}`;
 };
 
 export const scrambleDialogueText = (text: string): string => {
-  if (!text) return text;
-  return text;
+  if (!text || typeof text !== 'string') return text;
+
+  // Split preserving whitespace and linebreaks
+  const tokens = text.split(/(\s+)/);
+
+  // Identify tokens that contain actual word characters
+  const wordIndices: number[] = [];
+  tokens.forEach((token, idx) => {
+    if (token.trim().length > 0) {
+      wordIndices.push(idx);
+    }
+  });
+
+  const totalWords = wordIndices.length;
+  if (totalWords === 0) return text;
+
+  // Rule:
+  // "start ke 1 ya 2 word sahi dikhe aur last ke bich ke words random ho is tarah"
+  // - If 1 word total: scramble that word (e.g. "Text" -> "etxt")
+  // - If 2 words total: keep 1st word intact, scramble 2nd word
+  // - If 3 or more words: keep 1st and 2nd words intact, scramble 3rd word onwards
+  const keepNormalCount = totalWords === 1 ? 0 : (totalWords === 2 ? 1 : 2);
+
+  // Deterministic seed based on text content so it never flickers on re-render
+  let baseSeed = 0;
+  for (let i = 0; i < text.length; i++) {
+    baseSeed = ((baseSeed << 5) - baseSeed + text.charCodeAt(i)) | 0;
+  }
+
+  const resultTokens = [...tokens];
+  wordIndices.forEach((tokenIdx, wordSeq) => {
+    if (wordSeq >= keepNormalCount) {
+      const wordToken = tokens[tokenIdx];
+      const wordSeed = Math.abs(baseSeed + wordSeq * 7919);
+      resultTokens[tokenIdx] = scrambleWord(wordToken, wordSeed);
+    }
+  });
+
+  return resultTokens.join('');
 };
 
 /**
  * Gets the masked text for placed dialogues on the canvas:
- * Returns normal dialogue text.
+ * Uses scrambleDialogueText to randomize letters while preserving the start words.
  */
 export const getMaskedText = (
   text: string, 
@@ -1567,7 +1604,7 @@ export const getMaskedText = (
   _scriptLines?: ScriptLine[]
 ): string => {
   if (!text) return text;
-  return text;
+  return scrambleDialogueText(text);
 };
 
 /**

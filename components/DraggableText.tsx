@@ -382,7 +382,15 @@ export const DraggableText = React.memo<DraggableTextProps>(({
           const dxPercent = (dx / pageWidth) * 100;
           const adjustedDelta = dxPercent / stateRef.current.scale;
           
-          stateRef.current.width = Math.max(5, Math.min(90, interactionRef.current.initialWidth + adjustedDelta));
+          const targetWidth = Math.max(5, Math.min(95, interactionRef.current.initialWidth + adjustedDelta));
+          let currentX = stateRef.current.x;
+          if (currentX + targetWidth / 2 > 100) {
+              currentX = Math.max(targetWidth / 2, 100 - targetWidth / 2);
+          } else if (currentX - targetWidth / 2 < 0) {
+              currentX = targetWidth / 2;
+          }
+          stateRef.current.width = targetWidth;
+          stateRef.current.x = currentX;
           updateDOM();
       } 
       else if (type === 'resizing_scale') {
@@ -425,7 +433,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
       }
 
       if (type === 'resizing_width') {
-          onUpdate(pageName, textData.id, { width: stateRef.current.width });
+          onUpdate(pageName, textData.id, { width: stateRef.current.width, x: stateRef.current.x });
           onResizeEnd?.();
       } else if (type === 'resizing_scale') {
           onUpdate(pageName, textData.id, { scale: stateRef.current.scale });
@@ -503,7 +511,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
       data-page-name={pageName}
       data-rotation={stateRef.current.rotation}
       data-scale={stateRef.current.scale}
-      className={`draggable-text absolute z-10 select-none flex items-center justify-center ${isDrawingMode ? 'pointer-events-none' : ''}`}
+      className={`draggable-text absolute ${isSelected ? 'z-30' : 'z-10'} select-none flex items-center justify-center ${isDrawingMode ? 'pointer-events-none' : ''}`}
       style={{
         left: `${stateRef.current.x}%`,
         top: `${stateRef.current.y + offsetY}%`,
@@ -632,7 +640,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 whiteSpace: 'pre-wrap',
                 textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
             }}>
-                {textData.text}
+                {isScrambleModeOn ? scrambleDialogueText(textData.text) : textData.text}
             </div>
 
             {/* Serial Number Badge in Center */}
