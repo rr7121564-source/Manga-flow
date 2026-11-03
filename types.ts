@@ -138,6 +138,6 @@ export interface OnlineWebFont {
   cssUrl: string;
   woff2Url?: string;
   ttfUrl?: string;
-  previewUrl: string;
+  previewUrl?: string;
   addedAt?: number;
 }

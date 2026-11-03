@@ -17,17 +17,19 @@ export interface NavState {
 
 export const clearAllDataOnStart = () => {
     try {
-        // Preserve user settings, presets & Gemini API key across app restarts, clear transient keys only
+        // Preserve user settings, presets, Gemini API key, and custom online fonts across app restarts
         const savedSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
         const savedFavFonts = localStorage.getItem(STORAGE_KEYS.FAV_FONTS);
         const savedAiSettings = localStorage.getItem('mangaFlow_aiSettings');
         const savedApiKey = localStorage.getItem('mangaFlow_geminiApiKey');
+        const savedOnlineFonts = localStorage.getItem('manga_flow_online_fonts');
         localStorage.clear();
         sessionStorage.clear();
         if (savedSettings) localStorage.setItem(STORAGE_KEYS.SETTINGS, savedSettings);
         if (savedFavFonts) localStorage.setItem(STORAGE_KEYS.FAV_FONTS, savedFavFonts);
         if (savedAiSettings) localStorage.setItem('mangaFlow_aiSettings', savedAiSettings);
         if (savedApiKey) localStorage.setItem('mangaFlow_geminiApiKey', savedApiKey);
+        if (savedOnlineFonts) localStorage.setItem('manga_flow_online_fonts', savedOnlineFonts);
     } catch (e) {
         console.error("Failed to clear browser storage", e);
     }

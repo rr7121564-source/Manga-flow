@@ -262,32 +262,51 @@ function getDB(): Promise<IDBDatabase> {
     });
 }
 
-export const saveFontToDB = async (name: string, data: ArrayBuffer): Promise<void> => {
+export interface CustomFontRecord {
+    name: string;
+    data?: ArrayBuffer | null;
+    cssUrl?: string | null;
+    type?: 'file' | 'web';
+    addedAt?: number;
+}
+
+export const saveFontToDB = async (name: string, data?: ArrayBuffer | null, cssUrl?: string | null, type: 'file' | 'web' = 'file'): Promise<void> => {
     const db = await getDB();
     return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         const store = tx.objectStore(STORE_NAME);
-        const req = store.put({ name, data });
+        const req = store.put({ name, data: data || null, cssUrl: cssUrl || null, type, addedAt: Date.now() });
         req.onsuccess = () => resolve();
         req.onerror = () => reject(req.error);
     });
 };
 
 export const deleteFontFromDB = async (name: string): Promise<void> => {
-    const db = await getDB();
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        const req = store.delete(name);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-    });
+    try {
+        const db = await getDB();
+        await new Promise<void>((resolve, reject) => {
+            const tx = db.transaction(STORE_NAME, 'readwrite');
+            const store = tx.objectStore(STORE_NAME);
+            const req = store.delete(name);
+            req.onsuccess = () => resolve();
+            req.onerror = () => reject(req.error);
+        });
+    } catch (err) {
+        console.error("Failed to delete font from IndexedDB", err);
+    }
+    
+    // Also delete from saved online fonts
+    deleteOnlineFont(name);
+
+    // Remove any link or style tag injected for this font
+    const links = document.querySelectorAll(`link[data-font-name="${name}"], style[data-font-name="${name}"]`);
+    links.forEach(el => el.remove());
 };
 
 export const loadCustomFontsFromDB = async (): Promise<string[]> => {
     try {
         const db = await getDB();
-        const records: { name: string, data: ArrayBuffer }[] = await new Promise((resolve, reject) => {
+        const records: CustomFontRecord[] = await new Promise((resolve, reject) => {
             const tx = db.transaction(STORE_NAME, 'readonly');
             const store = tx.objectStore(STORE_NAME);
             const req = store.getAll();
@@ -296,17 +315,47 @@ export const loadCustomFontsFromDB = async (): Promise<string[]> => {
         });
 
         const loadedNames: string[] = [];
+        const seenNames = new Set<string>();
+
+        // 1. Process IndexedDB custom font records (both device files and web fonts)
         for (const record of records) {
             try {
-                const fontFace = new FontFace(record.name, record.data);
-                const loadedFace = await fontFace.load();
-                document.fonts.add(loadedFace);
-                loadedNames.push(record.name);
-                console.log(`Loaded custom font from DB: ${record.name}`);
+                if (record.cssUrl) {
+                    injectWebFont(record.name, record.cssUrl);
+                    try {
+                        await document.fonts.load(`16px "${record.name}"`, "Manga Text");
+                    } catch {}
+                    loadedNames.push(record.name);
+                    seenNames.add(record.name);
+                    console.log(`Loaded custom web font from DB: ${record.name}`);
+                } else if (record.data) {
+                    const fontFace = new FontFace(record.name, record.data);
+                    const loadedFace = await fontFace.load();
+                    document.fonts.add(loadedFace);
+                    loadedNames.push(record.name);
+                    seenNames.add(record.name);
+                    console.log(`Loaded custom file font from DB: ${record.name}`);
+                }
             } catch (err) {
                 console.error(`Failed to load custom font from DB: ${record.name}`, err);
             }
         }
+
+        // 2. Also ensure any preserved online web fonts from localStorage are loaded & synced
+        const savedOnline = getSavedOnlineFonts();
+        for (const font of savedOnline) {
+            if (!seenNames.has(font.fontName)) {
+                injectWebFont(font.fontName, font.cssUrl);
+                try {
+                    await document.fonts.load(`16px "${font.fontName}"`, "Manga Text");
+                } catch {}
+                loadedNames.push(font.fontName);
+                seenNames.add(font.fontName);
+                // Sync to IndexedDB for dual persistence
+                saveFontToDB(font.fontName, null, font.cssUrl, 'web').catch(() => {});
+            }
+        }
+
         return loadedNames;
     } catch (err) {
         console.error("Failed to load custom fonts from IndexedDB", err);
@@ -329,7 +378,7 @@ export const saveFont = async (file: File): Promise<string> => {
                 
                 console.log(`Custom font loaded: ${fontName}`);
                 // Save permanently to IndexedDB
-                await saveFontToDB(fontName, buffer);
+                await saveFontToDB(fontName, buffer, null, 'file');
                 resolve(fontName);
             } catch (err) {
                 console.error("Failed to load custom font", err);
@@ -362,58 +411,173 @@ export const injectWebFont = (fontName: string, cssUrl: string) => {
   console.log(`[OnlineFont] Injected stylesheet for "${fontName}": ${cssUrl}`);
 };
 
-// Extract OnlineWebFont info from URL / HTML snippet / Hash string
-export const extractOnlineWebFont = (input: string): OnlineWebFont | null => {
+export interface ParsedWebFont {
+  fontName: string;
+  cssUrl: string;
+  hash?: string;
+  isDirectFontFile?: boolean;
+}
+
+export const parseWebFontInput = (input: string, userCustomName?: string): ParsedWebFont | null => {
   if (!input || !input.trim()) return null;
-  const str = input.trim();
+  let str = input.trim();
 
-  // 32-character hexadecimal MD5 hash match
+  let cssUrl = '';
+  let detectedName = '';
+
+  // 1. Check for HTML <link ... href="..." ...> tag
+  const linkHrefMatch = str.match(/<link[^>]+href=["']([^"']+)["']/i);
+  if (linkHrefMatch && linkHrefMatch[1]) {
+    cssUrl = linkHrefMatch[1].trim();
+  }
+
+  // 2. Check for CSS @import url(...)
+  if (!cssUrl) {
+    const importMatch = str.match(/@import\s+(?:url\()?["']?([^"')]+)["']?\)?/i);
+    if (importMatch && importMatch[1]) {
+      cssUrl = importMatch[1].trim();
+    }
+  }
+
+  // 3. Check for standalone URL http:// or https:// or //
+  if (!cssUrl) {
+    const urlMatch = str.match(/(?:https?:)?\/\/[^\s"'<>]+/i);
+    if (urlMatch && urlMatch[0]) {
+      cssUrl = urlMatch[0].trim();
+    }
+  }
+
+  // Normalize protocol-relative URL (e.g. //db.onlinewebfonts.com/...)
+  if (cssUrl && cssUrl.startsWith('//')) {
+    cssUrl = 'https:' + cssUrl;
+  }
+
+  // 4. Check for OnlineWebFonts download URL: https://www.onlinewebfonts.com/download/<hash>
+  const onlinewebDownloadMatch = str.match(/onlinewebfonts\.com\/download\/([a-f0-9]{32})/i);
   const hashMatch = str.match(/[a-f0-9]{32}/i);
-  if (!hashMatch) return null;
 
-  const hash = hashMatch[0].toLowerCase();
+  // If no direct url found but a 32-char hash is present
+  if (!cssUrl && hashMatch) {
+    const hash = hashMatch[0].toLowerCase();
+    const family = (userCustomName || `OnlineFont-${hash.slice(0, 6)}`).trim();
+    const encodedFamily = encodeURIComponent(family).replace(/%20/g, '+');
+    cssUrl = `https://db.onlinewebfonts.com/c/${hash}?family=${encodedFamily}`;
+    detectedName = family;
+  } else if (onlinewebDownloadMatch && onlinewebDownloadMatch[1]) {
+    const hash = onlinewebDownloadMatch[1].toLowerCase();
+    const family = (userCustomName || `OnlineFont-${hash.slice(0, 6)}`).trim();
+    const encodedFamily = encodeURIComponent(family).replace(/%20/g, '+');
+    cssUrl = `https://db.onlinewebfonts.com/c/${hash}?family=${encodedFamily}`;
+    detectedName = family;
+  }
 
-  // Try to find family parameter in URL or @import or CSS link
-  const familyMatch = str.match(/family=([^&"'\s)]+)/i);
-  let fontName = '';
+  if (!cssUrl) return null;
 
-  if (familyMatch && familyMatch[1]) {
-    try {
-      fontName = decodeURIComponent(familyMatch[1]).replace(/\+/g, ' ').trim();
-    } catch {
-      fontName = familyMatch[1].replace(/\+/g, ' ').trim();
+  // Detect font name if not yet found
+  if (!detectedName) {
+    // Check family parameter in URL (e.g. ?family=Komika+Boo+V2 or family=Bangers:wght@400)
+    const familyMatch = cssUrl.match(/[?&]family=([^&"'\s)]+)/i);
+    if (familyMatch && familyMatch[1]) {
+      try {
+        let rawFamily = decodeURIComponent(familyMatch[1]).replace(/\+/g, ' ').trim();
+        // Google fonts format often has family=Roboto:ital,wght@... or family=Roboto&...
+        rawFamily = rawFamily.split(':')[0].split('&')[0].trim();
+        if (rawFamily) detectedName = rawFamily;
+      } catch {
+        detectedName = familyMatch[1].replace(/\+/g, ' ').split(':')[0].trim();
+      }
     }
   }
 
-  // If family name is missing or empty, clean from string or fallback
-  if (!fontName) {
-    const cleaned = str
-      .replace(/https?:\/\/[^\s]+/gi, '')
-      .replace(/[a-f0-9]{32}/gi, '')
-      .replace(/[@import|url|link|rel|stylesheet|family|download|fonts|image|square|=|;|"|'|(|)]/gi, ' ')
-      .trim();
-    if (cleaned && cleaned.length > 2 && cleaned.length < 40) {
-      fontName = cleaned;
-    } else {
-      fontName = `OnlineFont-${hash.slice(0, 6)}`;
+  // Check HTML title attribute or var-title attribute
+  if (!detectedName) {
+    const titleMatch = str.match(/(?:title|var-title)=["']([^"']+)["']/i);
+    if (titleMatch && titleMatch[1]) {
+      detectedName = titleMatch[1].trim();
     }
   }
 
-  fontName = fontName.replace(/\s+/g, ' ');
+  // Check direct font file name (.ttf, .otf, .woff, .woff2)
+  const isDirectFile = /\.(?:woff2|woff|ttf|otf)(?:\?[^"'\s]*)?$/i.test(cssUrl);
+  if (!detectedName && isDirectFile) {
+    const fileNameMatch = cssUrl.match(/\/([^\/?#]+)\.(?:woff2|woff|ttf|otf)/i);
+    if (fileNameMatch && fileNameMatch[1]) {
+      try {
+        detectedName = decodeURIComponent(fileNameMatch[1]).replace(/[-_+]/g, ' ').trim();
+      } catch {
+        detectedName = fileNameMatch[1].replace(/[-_+]/g, ' ').trim();
+      }
+    }
+  }
 
-  const encodedFamily = encodeURIComponent(fontName).replace(/%20/g, '+');
-  const cssUrl = `https://db.onlinewebfonts.com/c/${hash}?family=${encodedFamily}`;
-  const woff2Url = `https://db.onlinewebfonts.com/t/${hash}.woff2`;
-  const ttfUrl = `https://db.onlinewebfonts.com/t/${hash}.ttf`;
-  const previewUrl = `https://pic.onlinewebfonts.com/fonts/image/square/${hash}.jpg`;
+  // If user provided an explicit custom name, it always takes precedence
+  const finalFontName = (userCustomName && userCustomName.trim()) 
+    ? userCustomName.trim() 
+    : (detectedName || (hashMatch ? `OnlineFont-${hashMatch[0].slice(0, 6)}` : 'CustomWebFont'));
 
   return {
-    hash,
+    fontName: finalFontName,
+    cssUrl,
+    hash: hashMatch ? hashMatch[0].toLowerCase() : undefined,
+    isDirectFontFile: isDirectFile
+  };
+};
+
+export const addWebFontService = async (input: string, customName?: string): Promise<{ fontName: string; cssUrl: string }> => {
+  const parsed = parseWebFontInput(input, customName);
+  if (!parsed || !parsed.cssUrl) {
+    throw new Error("Invalid font web link. Please paste a valid web font URL or <link> tag.");
+  }
+
+  const { fontName, cssUrl, isDirectFontFile, hash } = parsed;
+
+  if (isDirectFontFile) {
+    // Inject dynamic @font-face style
+    const styleId = `font-face-${encodeURIComponent(fontName)}`;
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      styleEl.dataset.fontName = fontName;
+      styleEl.innerHTML = `@font-face { font-family: "${fontName}"; src: url("${cssUrl}"); font-display: swap; }`;
+      document.head.appendChild(styleEl);
+    }
+  } else {
+    // Inject CSS stylesheet link
+    injectWebFont(fontName, cssUrl);
+  }
+
+  // Preload and resolve font with document.fonts
+  try {
+    await document.fonts.load(`16px "${fontName}"`, "Manga Text");
+  } catch (err) {
+    console.warn(`Font load probe completed for ${fontName}:`, err);
+  }
+
+  // Dual-layer persistence:
+  // 1. Save in IndexedDB FontDatabase
+  await saveFontToDB(fontName, null, cssUrl, 'web');
+
+  // 2. Save in localStorage for redundancy
+  const onlineFontObj: OnlineWebFont = {
+    hash: hash || fontName.toLowerCase().replace(/\s+/g, '-'),
     fontName,
     cssUrl,
-    woff2Url,
-    ttfUrl,
-    previewUrl,
+    addedAt: Date.now()
+  };
+  saveOnlineFont(onlineFontObj);
+
+  return { fontName, cssUrl };
+};
+
+// Extract OnlineWebFont info from URL / HTML snippet / Hash string
+export const extractOnlineWebFont = (input: string): OnlineWebFont | null => {
+  const parsed = parseWebFontInput(input);
+  if (!parsed) return null;
+  return {
+    hash: parsed.hash || parsed.fontName.toLowerCase().replace(/\s+/g, '-'),
+    fontName: parsed.fontName,
+    cssUrl: parsed.cssUrl,
     addedAt: Date.now()
   };
 };

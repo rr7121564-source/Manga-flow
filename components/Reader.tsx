@@ -6,7 +6,7 @@ import { detectBubbleArea } from '../services/magicWand';
 import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap } from '../utils';
 import { getAiSettings, saveAiSettings } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
-import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
+import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB, addWebFontService, parseWebFontInput } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
 
 // --- Memoized Page Component ---
@@ -433,10 +433,8 @@ const SliderControlsPanel: React.FC<SliderControlsPanelProps> = ({
   const [localPadX, setLocalPadX] = useState(0);
   const [localWidth, setLocalWidth] = useState(20);
   const [localScale, setLocalScale] = useState(1.0);
-  const [isLineWrapDropdownOpen, setIsLineWrapDropdownOpen] = useState(false);
 
   useEffect(() => {
-    setIsLineWrapDropdownOpen(false);
     if (currentTextData) {
       setLocalPadY(currentTextData.paddingY !== undefined ? currentTextData.paddingY : defaultPaddingY);
       setLocalPadX(currentTextData.paddingX !== undefined ? currentTextData.paddingX : defaultPaddingX);
@@ -707,75 +705,9 @@ const SliderControlsPanel: React.FC<SliderControlsPanelProps> = ({
                 </div>
             </div>
 
-            {/* Right Column: Line Wrap Selection Button */}
-            <div className="flex justify-end">
-                <div className="relative">
-                    <button 
-                        onClick={(e) => {
-                            e.stopPropagation();
-                            e.preventDefault();
-                            setIsLineWrapDropdownOpen(!isLineWrapDropdownOpen);
-                            setIsBottomPresetDropdownOpen(false);
-                        }}
-                        className="bg-slate-800 hover:bg-slate-750 border border-white/10 text-slate-200 hover:text-white font-bold text-[10px] px-2.5 py-1.5 rounded-full shadow-lg flex items-center gap-1 whitespace-nowrap transition-all active:scale-95"
-                        title="Select exact line wrap count (1 to 6 or Auto)"
-                    >
-                        <span>📄 {currentTextData?.lineWrap && typeof currentTextData.lineWrap === 'number' ? `${currentTextData.lineWrap} L` : 'Auto'}</span>
-                        {isLineWrapDropdownOpen ? <ChevronUp className="w-3 h-3 text-slate-400" /> : <ChevronDown className="w-3 h-3 text-slate-400" />}
-                    </button>
-
-                    {isLineWrapDropdownOpen && (
-                        <div 
-                            className="absolute bottom-full mb-2 right-0 bg-slate-950/95 backdrop-blur-md border border-slate-800 rounded-2xl shadow-2xl p-1.5 flex flex-col gap-0.5 w-36 z-[2600] animate-in fade-in slide-in-from-bottom-2 duration-150 no-scrollbar"
-                            onClick={(e) => e.stopPropagation()}
-                        >
-                            <div className="text-[9px] text-slate-500 font-bold px-2 py-1 uppercase tracking-wider border-b border-slate-900 mb-0.5">
-                                Line Wrap
-                            </div>
-                            {[
-                                { label: 'Auto Wrap', val: 'auto' as const },
-                                { label: '1 Line', val: 1 as const },
-                                { label: '2 Lines', val: 2 as const },
-                                { label: '3 Lines', val: 3 as const },
-                                { label: '4 Lines', val: 4 as const },
-                                { label: '5 Lines', val: 5 as const },
-                                { label: '6 Lines', val: 6 as const },
-                            ].map((opt) => {
-                                const isSelected = (currentTextData?.lineWrap || 'auto') === opt.val;
-                                return (
-                                    <button
-                                        key={String(opt.val)}
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            e.preventDefault();
-                                            setIsLineWrapDropdownOpen(false);
-                                            if (selectedTextId && currentTextData?.text) {
-                                                const smartWrap = calculateSmartDialogueWrap(currentTextData.text, {
-                                                    fontSize: currentTextData.fontSize || defaultFontSize,
-                                                    fontFamily: currentTextData.fontFamily || 'Inter',
-                                                    fontWeight: currentTextData.fontWeight || 'normal',
-                                                    fontStyle: currentTextData.fontStyle || 'normal',
-                                                    lineHeight: currentTextData.lineHeight || 1.2,
-                                                    targetLines: opt.val
-                                                });
-                                                handleUpdateText(selectedPageName, selectedTextId, {
-                                                    lineWrap: opt.val,
-                                                    width: smartWrap.width
-                                                }, true);
-                                            }
-                                        }}
-                                        className={`text-left w-full px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center justify-between ${
-                                            isSelected ? 'bg-indigo-600 text-white' : 'hover:bg-slate-900 text-slate-300'
-                                        }`}
-                                    >
-                                        <span>{opt.label}</span>
-                                        {isSelected && <span className="text-[10px]">✓</span>}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
-                </div>
+            {/* Right Column: Empty column to balance the 3-column grid centering */}
+            <div className="flex justify-end opacity-0 pointer-events-none select-none">
+                <div className="w-[85px]"></div>
             </div>
         </div>
 
@@ -1185,6 +1117,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [fontToDelete, setFontToDelete] = useState<string | null>(null);
   const [showSaveToast, setShowSaveToast] = useState(false);
   const fontListRef = useRef<HTMLDivElement>(null);
+
+  // Custom Font Upload & Web Font State
+  const [showFontUploadSourceModal, setShowFontUploadSourceModal] = useState(false);
+  const [showWebFontModal, setShowWebFontModal] = useState(false);
+  const [webFontUrlInput, setWebFontUrlInput] = useState('');
+  const [webFontCustomName, setWebFontCustomName] = useState('');
+  const [isAddingWebFont, setIsAddingWebFont] = useState(false);
+  const [webFontError, setWebFontError] = useState<string | null>(null);
+  const fontFileInputRef = useRef<HTMLInputElement>(null);
 
   const initialSettings = getGlobalSettings();
   const [defaultFontSize, setDefaultFontSize] = useState<number>(initialSettings.fontSize); 
@@ -2893,6 +2834,51 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       console.error(err);
       setShowImportToast("Failed to load font file.");
       setTimeout(() => setShowImportToast(null), 3000);
+    }
+  };
+
+  const handleAddWebFont = async () => {
+    if (!webFontUrlInput.trim()) {
+      setWebFontError("Please enter or paste a font web link");
+      return;
+    }
+    setIsAddingWebFont(true);
+    setWebFontError(null);
+    try {
+      const res = await addWebFontService(webFontUrlInput.trim(), webFontCustomName.trim() || undefined);
+      const fontName = res.fontName;
+      setAvailableFonts(prev => {
+        const unique = new Set([fontName, ...prev]);
+        return Array.from(unique);
+      });
+      setDefaultFontFamily(fontName);
+      if (selectedTextId && selectedPageName) {
+        const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
+        if (currentText && currentText.text) {
+          const smartWrap = calculateSmartDialogueWrap(currentText.text, {
+            fontSize: currentText.fontSize,
+            fontFamily: fontName,
+            fontWeight: currentText.fontWeight,
+            fontStyle: currentText.fontStyle,
+            lineHeight: currentText.lineHeight,
+            targetLines: 'auto'
+          });
+          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
+        } else {
+          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true);
+        }
+      }
+      setShowImportToast(`Web font "${fontName}" added successfully!`);
+      setTimeout(() => setShowImportToast(null), 3000);
+      setWebFontUrlInput('');
+      setWebFontCustomName('');
+      setShowWebFontModal(false);
+      setShowFontUploadSourceModal(false);
+    } catch (err: any) {
+      console.error(err);
+      setWebFontError(err?.message || "Failed to load web font. Check link and try again.");
+    } finally {
+      setIsAddingWebFont(false);
     }
   };
   const handleFontSelect = (fontName: string) => {
@@ -6346,11 +6332,25 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <p className="text-xs text-slate-500 mt-0.5">Choose typography for dialogue</p>
                       </div>
                       <div className="flex items-center gap-2.5">
-                          <label className="cursor-pointer px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 rounded-full text-white transition-all flex items-center gap-1.5 text-xs font-bold shadow-lg shadow-indigo-600/15">
+                          <button 
+                              type="button"
+                              onClick={() => setShowFontUploadSourceModal(true)}
+                              className="cursor-pointer px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 rounded-full text-white transition-all flex items-center gap-1.5 text-xs font-bold shadow-lg shadow-indigo-600/15"
+                              title="Upload font from device or web"
+                          >
                               <Upload className="w-3.5 h-3.5" />
-                              Upload
-                              <input type="file" accept=".ttf,.otf,.woff,.woff2" className="hidden" onChange={handleCustomFontUpload} />
-                          </label>
+                              <span>Upload</span>
+                          </button>
+                          <input 
+                              ref={fontFileInputRef} 
+                              type="file" 
+                              accept=".ttf,.otf,.woff,.woff2" 
+                              className="hidden" 
+                              onChange={(e) => {
+                                  handleCustomFontUpload(e);
+                                  setShowFontUploadSourceModal(false);
+                              }} 
+                          />
                           <button onClick={() => setShowFontList(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-900 rounded-full transition-all">
                               <X className="w-5 h-5" />
                           </button>
@@ -6533,6 +6533,241 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   </div>
               </div>
           </div>
+      )}
+
+      {/* Font Upload Source Selection Modal (Device vs Web) */}
+      {showFontUploadSourceModal && (
+        <div 
+          className="fixed inset-0 z-[3200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-150"
+          onClick={() => setShowFontUploadSourceModal(false)}
+        >
+          <div 
+            className="bg-[#111827] border border-slate-700/80 rounded-3xl w-full max-w-sm p-6 shadow-2xl flex flex-col gap-4 animate-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+              <div>
+                <h3 className="text-white font-bold text-base leading-tight">Upload Font</h3>
+                <p className="text-xs text-slate-400 mt-0.5">Select font source</p>
+              </div>
+              <button 
+                type="button"
+                onClick={() => setShowFontUploadSourceModal(false)}
+                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-xs"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Option Cards */}
+            <div className="flex flex-col gap-2.5 pt-1">
+              {/* Option 1: Device */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFontUploadSourceModal(false);
+                  fontFileInputRef.current?.click();
+                }}
+                className="w-full min-h-[56px] p-3.5 bg-slate-800/80 hover:bg-slate-800 active:scale-98 rounded-2xl border border-slate-700/60 hover:border-indigo-500/50 flex items-center gap-3.5 text-left transition-all group"
+              >
+                <div className="w-10 h-10 rounded-xl bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-xl shrink-0 group-hover:scale-105 transition-transform">
+                  📱
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-bold text-white group-hover:text-indigo-300 transition-colors">
+                    Device
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">
+                    Upload .ttf, .otf, .woff file from device
+                  </div>
+                </div>
+                <span className="text-slate-500 text-xs shrink-0">➜</span>
+              </button>
+
+              {/* Option 2: Web */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowFontUploadSourceModal(false);
+                  setWebFontError(null);
+                  setShowWebFontModal(true);
+                }}
+                className="w-full min-h-[56px] p-3.5 bg-slate-800/80 hover:bg-slate-800 active:scale-98 rounded-2xl border border-slate-700/60 hover:border-indigo-500/50 flex items-center gap-3.5 text-left transition-all group"
+              >
+                <div className="w-10 h-10 rounded-xl bg-purple-600/20 text-purple-400 border border-purple-500/30 flex items-center justify-center text-xl shrink-0 group-hover:scale-105 transition-transform">
+                  🌐
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm font-bold text-white group-hover:text-purple-300 transition-colors">
+                    Web Link
+                  </div>
+                  <div className="text-[11px] text-slate-400 truncate">
+                    OnlineWebFonts, Google Fonts, or CSS web link
+                  </div>
+                </div>
+                <span className="text-slate-500 text-xs shrink-0">➜</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Web Font Modal */}
+      {showWebFontModal && (
+        <div 
+          className="fixed inset-0 z-[3250] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-150"
+          onClick={() => {
+            if (!isAddingWebFont) setShowWebFontModal(false);
+          }}
+        >
+          <div 
+            className="bg-[#0F172A] border border-slate-700/80 rounded-3xl w-full max-w-md p-5 sm:p-6 shadow-2xl flex flex-col gap-4 animate-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <span className="text-2xl">🌐</span>
+                <div>
+                  <h3 className="text-white font-bold text-base leading-tight">Add Web Font</h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">Enter font web link to import</p>
+                </div>
+              </div>
+              <button 
+                type="button"
+                disabled={isAddingWebFont}
+                onClick={() => setShowWebFontModal(false)}
+                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-xs"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Inputs Container */}
+            <div className="flex flex-col gap-3.5">
+              {/* Web Link Input */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                    Font Web Link / HTML Tag
+                  </label>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const clipText = await navigator.clipboard.readText();
+                        if (clipText && clipText.trim()) {
+                          setWebFontUrlInput(clipText.trim());
+                          const parsed = parseWebFontInput(clipText.trim());
+                          if (parsed?.fontName && !webFontCustomName) {
+                            setWebFontCustomName(parsed.fontName);
+                          }
+                          setWebFontError(null);
+                        }
+                      } catch {}
+                    }}
+                    className="text-[10px] text-indigo-400 hover:text-indigo-300 font-semibold flex items-center gap-1 active:scale-95"
+                  >
+                    <span>📋</span>
+                    <span>Paste</span>
+                  </button>
+                </div>
+                <div className="relative">
+                  <textarea
+                    rows={3}
+                    autoFocus
+                    value={webFontUrlInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setWebFontUrlInput(val);
+                      setWebFontError(null);
+                      const parsed = parseWebFontInput(val);
+                      if (parsed?.fontName && (!webFontCustomName || webFontCustomName.startsWith('OnlineFont-') || webFontCustomName.startsWith('CustomWebFont'))) {
+                        setWebFontCustomName(parsed.fontName);
+                      }
+                    }}
+                    placeholder="https://db.onlinewebfonts.com/c/57948085ef8c93d2b77a19080f9a3bb4?family=Komika+Boo+V2&#10;or <link href=&quot;...&quot; rel=&quot;stylesheet&quot;/>"
+                    className="w-full bg-[#111827] border border-slate-700 rounded-2xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono resize-none transition-all leading-relaxed"
+                  />
+                  {webFontUrlInput && (
+                    <button
+                      type="button"
+                      onClick={() => setWebFontUrlInput('')}
+                      className="absolute top-2.5 right-2.5 text-xs text-slate-400 hover:text-white p-1"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Font Name Input */}
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                  Font Name <span className="text-slate-500 font-normal lowercase">(auto-detected or custom)</span>
+                </label>
+                <input
+                  type="text"
+                  value={webFontCustomName}
+                  onChange={(e) => setWebFontCustomName(e.target.value)}
+                  placeholder="e.g. Komika Boo V2"
+                  className="w-full min-h-[44px] bg-[#111827] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-medium transition-all"
+                />
+              </div>
+
+              {/* Info / Quick Tip */}
+              <div className="p-3 bg-slate-900/80 border border-slate-800 rounded-xl text-[11px] text-slate-400 leading-relaxed flex items-start gap-2">
+                <span className="text-sm shrink-0">💡</span>
+                <span>
+                  OnlineWebFonts link (jaise <code className="text-indigo-300">db.onlinewebfonts.com/c/...</code>), Google Fonts link, ya CSS stylesheet link paste karein. Yeh font permanent save rahega jab tak aap khud delete na karein.
+                </span>
+              </div>
+
+              {/* Error Message */}
+              {webFontError && (
+                <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded-xl text-xs text-red-300 flex items-center gap-2">
+                  <span>⚠️</span>
+                  <span>{webFontError}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex items-center gap-2.5 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={isAddingWebFont}
+                onClick={() => setShowWebFontModal(false)}
+                className="flex-1 min-h-[44px] py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition-all active:scale-95 flex items-center justify-center"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isAddingWebFont || !webFontUrlInput.trim()}
+                onClick={handleAddWebFont}
+                className={`flex-1 min-h-[44px] py-2.5 rounded-2xl text-xs font-bold shadow-lg transition-all active:scale-95 flex items-center justify-center gap-2 ${
+                  isAddingWebFont || !webFontUrlInput.trim()
+                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                    : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30'
+                }`}
+              >
+                {isAddingWebFont ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Loading...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>➕</span>
+                    <span>Add Font</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Bottom Shape Change/Size Sliders (Always visible when a text box is selected) */}
