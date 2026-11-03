@@ -1855,9 +1855,8 @@ export const calculateSmartDialogueWrap = (
       (wordCount === 4 && charCount <= 16));
 
   if (isForcedSingleLine || isAutoSingleLine) {
-    // Generous buffer so 1-line dialogues NEVER wrap onto 2 or 3 lines in DOM
-    const safeSingleWidthPx =
-      totalSingleLineWidthPx * 1.15 + Math.max(14, fontSizePx * 0.65);
+    // Precise tight buffer for 1-line dialogues
+    const safeSingleWidthPx = totalSingleLineWidthPx + Math.max(3, fontSizePx * 0.15);
     const pct = Number(Math.max(6, Math.min(92, safeSingleWidthPx / 10)).toFixed(2));
     return { width: pct, lineWrap: 1 };
   }
@@ -2069,39 +2068,10 @@ export const calculateSmartDialogueWrap = (
     bestWrap = simulateGreedyWrap(Math.max(maxSingleWordWidthPx, totalSingleLineWidthPx / idealLines));
   }
 
-  // 4. Compute safe container width with generous DOM buffer so lines NEVER break into extra lines
-  let minJumpW = Infinity;
-  for (let i = 0; i < bestWrap.linesCount - 1; i++) {
-    const sep = bestWrap.lineEndsWithHyphen[i] ? 0 : spaceWidth;
-    const jumpW = bestWrap.lineWidths[i] + sep + bestWrap.firstWordNextLineWidths[i];
-    if (jumpW < minJumpW) {
-      minJumpW = jumpW;
-    }
-  }
-
-  const minSafeBufferPx = Math.max(14, bestWrap.maxW * 0.085, fontSizePx * 0.50);
-  let finalWidthPx: number;
-
-  if (minJumpW < Infinity && minJumpW > bestWrap.maxW + minSafeBufferPx) {
-    const gap = minJumpW - bestWrap.maxW;
-    const bufferPx = Math.min(Math.max(minSafeBufferPx, gap * 0.58), gap - 3);
-    finalWidthPx = bestWrap.maxW + bufferPx;
-  } else {
-    finalWidthPx = bestWrap.maxW + minSafeBufferPx;
-  }
-
-  // Final DOM overflow guard: even if the device browser renders glyphs 7% wider,
-  // ensure the container width never causes linesCount to exceed bestWrap.linesCount
+  // 4. Compute tight container width matching the longest line cleanly
+  const minSafeBufferPx = Math.max(2, fontSizePx * 0.15);
+  const finalWidthPx = bestWrap.maxW + minSafeBufferPx;
   const targetMaxLines = bestWrap.linesCount;
-  let guardAttempts = 0;
-  while (
-    guardAttempts < 8 &&
-    simulateGreedyWrap(finalWidthPx * 0.93).linesCount > targetMaxLines &&
-    finalWidthPx < 900
-  ) {
-    finalWidthPx = Math.ceil(finalWidthPx * 1.05 + 4);
-    guardAttempts++;
-  }
 
   const finalWidthPct = Number(Math.max(6, Math.min(92, finalWidthPx / 10)).toFixed(2));
   return {

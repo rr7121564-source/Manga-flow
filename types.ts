@@ -131,3 +131,13 @@ export enum ViewState {
   PAGE_LIST = 'PAGE_LIST',
   READER = 'READER',
 }
+
+export interface OnlineWebFont {
+  hash: string;
+  fontName: string;
+  cssUrl: string;
+  woff2Url?: string;
+  ttfUrl?: string;
+  previewUrl: string;
+  addedAt?: number;
+}

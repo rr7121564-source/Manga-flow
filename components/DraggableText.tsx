@@ -223,7 +223,8 @@ export const DraggableText = React.memo<DraggableTextProps>(({
     if (elementRef.current) {
         elementRef.current.style.left = `${x}%`;
         elementRef.current.style.top = `${y + offsetY}%`;
-        elementRef.current.style.width = `${width}%`;
+        elementRef.current.style.width = textData.text ? 'fit-content' : `${width}%`;
+        elementRef.current.style.maxWidth = `${width}%`;
         elementRef.current.style.height = 'auto';
         const skewX = textData.skewX || 0;
         const skewY = textData.skewY || 0;
@@ -269,7 +270,8 @@ export const DraggableText = React.memo<DraggableTextProps>(({
             const el = peer as HTMLElement;
             el.style.left = `${x}%`;
             el.style.top = `${y + peerOffsetY}%`;
-            el.style.width = `${width}%`;
+            el.style.width = textData.text ? 'fit-content' : `${width}%`;
+            el.style.maxWidth = `${width}%`;
             el.style.height = 'auto';
             el.style.transform = `translate(-50%, -50%) scale(${textScale}) rotate(${rotation}deg)`;
             el.setAttribute('data-scale', textScale.toString());
@@ -515,10 +517,10 @@ export const DraggableText = React.memo<DraggableTextProps>(({
       style={{
         left: `${stateRef.current.x}%`,
         top: `${stateRef.current.y + offsetY}%`,
-        width: `${stateRef.current.width}%`,
+        width: textData.text ? 'fit-content' : `${stateRef.current.width}%`,
         height: textData.text === "" && textData.height ? `${textData.height}%` : 'auto',
         minWidth: '0px',
-        maxWidth: '100%',
+        maxWidth: `${stateRef.current.width}%`,
         minHeight: '1em', // Ensure there's some height
         transform: `translate(-50%, -50%) scale(${stateRef.current.scale}) rotate(${stateRef.current.rotation}deg)`,
         transformOrigin: 'center center',

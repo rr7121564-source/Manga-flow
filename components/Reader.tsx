@@ -433,8 +433,10 @@ const SliderControlsPanel: React.FC<SliderControlsPanelProps> = ({
   const [localPadX, setLocalPadX] = useState(0);
   const [localWidth, setLocalWidth] = useState(20);
   const [localScale, setLocalScale] = useState(1.0);
+  const [isLineWrapDropdownOpen, setIsLineWrapDropdownOpen] = useState(false);
 
   useEffect(() => {
+    setIsLineWrapDropdownOpen(false);
     if (currentTextData) {
       setLocalPadY(currentTextData.paddingY !== undefined ? currentTextData.paddingY : defaultPaddingY);
       setLocalPadX(currentTextData.paddingX !== undefined ? currentTextData.paddingX : defaultPaddingX);
@@ -705,9 +707,75 @@ const SliderControlsPanel: React.FC<SliderControlsPanelProps> = ({
                 </div>
             </div>
 
-            {/* Right Column: Empty column to balance the 3-column grid centering */}
-            <div className="flex justify-end opacity-0 pointer-events-none select-none">
-                <div className="w-[85px]"></div>
+            {/* Right Column: Line Wrap Selection Button */}
+            <div className="flex justify-end">
+                <div className="relative">
+                    <button 
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            setIsLineWrapDropdownOpen(!isLineWrapDropdownOpen);
+                            setIsBottomPresetDropdownOpen(false);
+                        }}
+                        className="bg-slate-800 hover:bg-slate-750 border border-white/10 text-slate-200 hover:text-white font-bold text-[10px] px-2.5 py-1.5 rounded-full shadow-lg flex items-center gap-1 whitespace-nowrap transition-all active:scale-95"
+                        title="Select exact line wrap count (1 to 6 or Auto)"
+                    >
+                        <span>📄 {currentTextData?.lineWrap && typeof currentTextData.lineWrap === 'number' ? `${currentTextData.lineWrap} L` : 'Auto'}</span>
+                        {isLineWrapDropdownOpen ? <ChevronUp className="w-3 h-3 text-slate-400" /> : <ChevronDown className="w-3 h-3 text-slate-400" />}
+                    </button>
+
+                    {isLineWrapDropdownOpen && (
+                        <div 
+                            className="absolute bottom-full mb-2 right-0 bg-slate-950/95 backdrop-blur-md border border-slate-800 rounded-2xl shadow-2xl p-1.5 flex flex-col gap-0.5 w-36 z-[2600] animate-in fade-in slide-in-from-bottom-2 duration-150 no-scrollbar"
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div className="text-[9px] text-slate-500 font-bold px-2 py-1 uppercase tracking-wider border-b border-slate-900 mb-0.5">
+                                Line Wrap
+                            </div>
+                            {[
+                                { label: 'Auto Wrap', val: 'auto' as const },
+                                { label: '1 Line', val: 1 as const },
+                                { label: '2 Lines', val: 2 as const },
+                                { label: '3 Lines', val: 3 as const },
+                                { label: '4 Lines', val: 4 as const },
+                                { label: '5 Lines', val: 5 as const },
+                                { label: '6 Lines', val: 6 as const },
+                            ].map((opt) => {
+                                const isSelected = (currentTextData?.lineWrap || 'auto') === opt.val;
+                                return (
+                                    <button
+                                        key={String(opt.val)}
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            e.preventDefault();
+                                            setIsLineWrapDropdownOpen(false);
+                                            if (selectedTextId && currentTextData?.text) {
+                                                const smartWrap = calculateSmartDialogueWrap(currentTextData.text, {
+                                                    fontSize: currentTextData.fontSize || defaultFontSize,
+                                                    fontFamily: currentTextData.fontFamily || 'Inter',
+                                                    fontWeight: currentTextData.fontWeight || 'normal',
+                                                    fontStyle: currentTextData.fontStyle || 'normal',
+                                                    lineHeight: currentTextData.lineHeight || 1.2,
+                                                    targetLines: opt.val
+                                                });
+                                                handleUpdateText(selectedPageName, selectedTextId, {
+                                                    lineWrap: opt.val,
+                                                    width: smartWrap.width
+                                                }, true);
+                                            }
+                                        }}
+                                        className={`text-left w-full px-2.5 py-1.5 rounded-xl text-xs font-bold transition-colors flex items-center justify-between ${
+                                            isSelected ? 'bg-indigo-600 text-white' : 'hover:bg-slate-900 text-slate-300'
+                                        }`}
+                                    >
+                                        <span>{opt.label}</span>
+                                        {isSelected && <span className="text-[10px]">✓</span>}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
+                </div>
             </div>
         </div>
 
@@ -4092,7 +4160,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   // Gesture Logic...
-  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0, activeDrawColor: null as string | null, lastPointerX: 0, lastPointerY: 0, lastPointerTime: 0, velocityX: 0, velocityY: 0 });
+  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, contentOriginX: 0, contentOriginY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0, activeDrawColor: null as string | null, lastPointerX: 0, lastPointerY: 0, lastPointerTime: 0, velocityX: 0, velocityY: 0 });
   const getDistance = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
   const getCenter = (p1: React.PointerEvent, p2: React.PointerEvent) => ({ x: (p1.clientX + p2.clientX) / 2, y: (p1.clientY + p2.clientY) / 2 });
   const getAngle = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.atan2(p2.clientY - p1.clientY, p2.clientX - p1.clientX) * (180 / Math.PI);
@@ -4384,15 +4452,18 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       
       const center = getCenter(pointers[0], pointers[1]);
       
-      if (containerRef.current) {
-         const containerRect = containerRef.current.getBoundingClientRect();
-         const focalX = center.x - containerRect.left;
-         const focalY = center.y - containerRect.top;
+      if (containerRef.current && contentRef.current) {
+         const contentRect = contentRef.current.getBoundingClientRect();
          const curScale = viewStateRef.current.scale || 1;
 
-         // Direct affine anchor calculation: unscaled content point invariant under pinch
-         gestureState.current.pinchPointX = (focalX - viewStateRef.current.translate.x) / curScale;
-         gestureState.current.pinchPointY = (focalY - viewStateRef.current.translate.y) / curScale;
+         // Direct affine anchor calculation relative to contentRef bounding box
+         gestureState.current.contentOriginX = contentRect.left - viewStateRef.current.translate.x;
+         gestureState.current.contentOriginY = contentRect.top - viewStateRef.current.translate.y;
+
+         // Calculate focal point in unscaled contentRef local coordinates
+         gestureState.current.pinchPointX = (center.x - contentRect.left) / curScale;
+         gestureState.current.pinchPointY = (center.y - contentRect.top) / curScale;
+
          gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
          gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
       } else {
@@ -4529,13 +4600,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       newScale = Math.max(0.01, newScale);
       
       if (containerRef.current && contentRef.current) {
-          const containerRect = containerRef.current.getBoundingClientRect();
-          const currentFocalX = currentCenter.x - containerRect.left;
-          const currentFocalY = currentCenter.y - containerRect.top;
-          
-          // Pure focal invariant: point under fingers stays strictly anchored without drifting
-          let newTx = currentFocalX - (gestureState.current.pinchPointX * newScale);
-          let newTy = currentFocalY - (gestureState.current.pinchPointY * newScale);
+          // Pure focal invariant: point under 2 fingers stays strictly centered & anchored under finger center without drifting
+          let newTx = currentCenter.x - (gestureState.current.pinchPointX * newScale) - gestureState.current.contentOriginX;
+          let newTy = currentCenter.y - (gestureState.current.pinchPointY * newScale) - gestureState.current.contentOriginY;
 
           viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy }, rotation: 0 };
 
