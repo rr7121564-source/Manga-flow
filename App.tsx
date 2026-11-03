@@ -3,7 +3,7 @@ import { BackgroundImportState, MangaChapter, ViewState, ReadingMode } from './t
 import { LibraryView } from './components/LibraryView';
 import { PageListView } from './components/PageListView';
 import { Reader } from './components/Reader';
-import { loadAllFontsToDocument, initOnlineFonts } from './services/fontService';
+import { loadAllFontsToDocument } from './services/fontService';
 import { getChapters, saveChapters, getNavState, saveNavState, getChaptersFromIDB, clearAllDataOnStart } from './services/storageService';
 import { Loader2, Type } from 'lucide-react';
 import { normalizeText } from './utils';
@@ -21,7 +21,6 @@ const App: React.FC = () => {
   // --- Initial Setup ---
   useEffect(() => {
     loadAllFontsToDocument();
-    initOnlineFonts();
     
     // Clear all browser storage on start/restart so no old data lingers across sessions
     clearAllDataOnStart();

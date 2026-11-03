@@ -428,19 +428,3 @@ export const performInpainting = async (
         img.onerror = () => resolve(null);
     });
 };
-
-export {
-    floodFill,
-    tracePolygon,
-    simplifyRDP,
-    insetPolygon,
-    detectNecksAndSplit,
-    sortMangaReadingOrder,
-    fitTextInPolygon,
-    executeSmartPaste,
-    floodFillBubble,
-    traceBubbleContour,
-    safeInsetPolygon,
-    smartSplitConnectedBubbles,
-    fitTextInBubble
-} from './smartPasteService';
