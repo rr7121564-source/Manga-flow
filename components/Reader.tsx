@@ -6,7 +6,7 @@ import { detectBubbleArea } from '../services/magicWand';
 import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap } from '../utils';
 import { getAiSettings, saveAiSettings } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
-import { loadAllFontsToDocument, saveFont, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB, addWebFontService, parseWebFontInput } from '../services/fontService';
+import { loadAllFontsToDocument, saveFont, saveWebFont, parseFontLinkInput, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
 
 // --- Memoized Page Component ---
@@ -1117,13 +1117,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [fontToDelete, setFontToDelete] = useState<string | null>(null);
   const [showSaveToast, setShowSaveToast] = useState(false);
   const fontListRef = useRef<HTMLDivElement>(null);
-
-  // Custom Font Upload & Web Font State
-  const [showFontUploadSourceModal, setShowFontUploadSourceModal] = useState(false);
+  const [showUploadOptions, setShowUploadOptions] = useState(false);
   const [showWebFontModal, setShowWebFontModal] = useState(false);
-  const [webFontUrlInput, setWebFontUrlInput] = useState('');
-  const [webFontCustomName, setWebFontCustomName] = useState('');
-  const [isAddingWebFont, setIsAddingWebFont] = useState(false);
+  const [webFontUrl, setWebFontUrl] = useState('');
+  const [webFontName, setWebFontName] = useState('');
+  const [isWebFontSubmitting, setIsWebFontSubmitting] = useState(false);
   const [webFontError, setWebFontError] = useState<string | null>(null);
   const fontFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1459,7 +1457,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const overlayDirtyRectRef = useRef<{ minX: number, minY: number, maxX: number, maxY: number } | null>(null);
   const drawingRafIdRef = useRef<number | null>(null);
   const transformRafIdRef = useRef<number | null>(null);
-  const momentumRafIdRef = useRef<number | null>(null);
 
   // View State (Ref-based for performance)
   const [scale, setScale] = useState(1);
@@ -1671,10 +1668,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               history: historyRef.current, // Save stack
               historyIndex: historyIndexRef.current // Save position
           });
-
-          // Cancel any running animations
-          if (momentumRafIdRef.current) cancelAnimationFrame(momentumRafIdRef.current);
-          if (transformRafIdRef.current) cancelAnimationFrame(transformRafIdRef.current);
 
           // Memory Cleanup: Revoke all blob URLs created in this session for this chapter
           Object.values(imagesRef.current).forEach(url => {
@@ -2837,50 +2830,55 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
   };
 
+  const handleWebFontUrlChange = (val: string) => {
+    setWebFontUrl(val);
+    setWebFontError(null);
+    const parsed = parseFontLinkInput(val);
+    if (parsed.familyName && (!webFontName || webFontName === 'Custom Web Font')) {
+      setWebFontName(parsed.familyName);
+    }
+  };
+
   const handleAddWebFont = async () => {
-    if (!webFontUrlInput.trim()) {
-      setWebFontError("Please enter or paste a font web link");
+    if (!webFontUrl.trim()) {
+      setWebFontError("Please enter a font web link or URL.");
       return;
     }
-    setIsAddingWebFont(true);
+    setIsWebFontSubmitting(true);
     setWebFontError(null);
     try {
-      const res = await addWebFontService(webFontUrlInput.trim(), webFontCustomName.trim() || undefined);
-      const fontName = res.fontName;
-      setAvailableFonts(prev => {
-        const unique = new Set([fontName, ...prev]);
-        return Array.from(unique);
-      });
-      setDefaultFontFamily(fontName);
+      const addedName = await saveWebFont(webFontName, webFontUrl);
+      setAvailableFonts(prev => [addedName, ...prev.filter(f => f !== addedName)]);
+      setDefaultFontFamily(addedName);
       if (selectedTextId && selectedPageName) {
         const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
         if (currentText && currentText.text) {
           const smartWrap = calculateSmartDialogueWrap(currentText.text, {
             fontSize: currentText.fontSize,
-            fontFamily: fontName,
+            fontFamily: addedName,
             fontWeight: currentText.fontWeight,
             fontStyle: currentText.fontStyle,
             lineHeight: currentText.lineHeight,
             targetLines: 'auto'
           });
-          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
+          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: addedName, width: smartWrap.width, lineWrap: smartWrap.lineWrap }, true);
         } else {
-          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: fontName }, true);
+          handleUpdateText(selectedPageName, selectedTextId, { fontFamily: addedName }, true);
         }
       }
-      setShowImportToast(`Web font "${fontName}" added successfully!`);
-      setTimeout(() => setShowImportToast(null), 3000);
-      setWebFontUrlInput('');
-      setWebFontCustomName('');
       setShowWebFontModal(false);
-      setShowFontUploadSourceModal(false);
+      setWebFontUrl('');
+      setWebFontName('');
+      setShowImportToast(`Font "${addedName}" added and saved successfully!`);
+      setTimeout(() => setShowImportToast(null), 3000);
     } catch (err: any) {
       console.error(err);
-      setWebFontError(err?.message || "Failed to load web font. Check link and try again.");
+      setWebFontError(err?.message || "Failed to load web font. Please check the URL.");
     } finally {
-      setIsAddingWebFont(false);
+      setIsWebFontSubmitting(false);
     }
   };
+
   const handleFontSelect = (fontName: string) => {
     setDefaultFontFamily(fontName);
     if (selectedTextId && selectedPageName) {
@@ -3288,10 +3286,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const handleZoomReset = () => {
-      if (momentumRafIdRef.current) {
-          cancelAnimationFrame(momentumRafIdRef.current);
-          momentumRafIdRef.current = null;
-      }
       const container = containerRef.current;
       const content = contentRef.current;
       if (!container || !content) return;
@@ -4146,7 +4140,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   // Gesture Logic...
-  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, contentOriginX: 0, contentOriginY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0, activeDrawColor: null as string | null, lastPointerX: 0, lastPointerY: 0, lastPointerTime: 0, velocityX: 0, velocityY: 0 });
+  const gestureState = useRef({ isDragging: false, isPinching: false, wasMultiTouch: false, startX: 0, startY: 0, initialTranslateX: 0, initialTranslateY: 0, initialScale: 1, initialDistance: 0, pinchPointX: 0, pinchPointY: 0, potentialTextDrag: false, isDraggingText: false, draggingTextId: null as string | null, draggingPageName: null as string | null, initialTextX: 0, initialTextY: 0, justFinishedDragging: false, isRotating: false, isDrawing: false, drawingPageName: null as string | null, cachedDragElements: null as HTMLElement[] | null, longPressTimer: null as any, longPressTriggered: false, initialContentLeft: 0, initialContentTop: 0, activeDrawColor: null as string | null });
   const getDistance = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY);
   const getCenter = (p1: React.PointerEvent, p2: React.PointerEvent) => ({ x: (p1.clientX + p2.clientX) / 2, y: (p1.clientY + p2.clientY) / 2 });
   const getAngle = (p1: React.PointerEvent, p2: React.PointerEvent) => Math.atan2(p2.clientY - p1.clientY, p2.clientX - p1.clientX) * (180 / Math.PI);
@@ -4261,10 +4255,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const onPointerDown = (e: React.PointerEvent) => {
-    if (momentumRafIdRef.current) {
-        cancelAnimationFrame(momentumRafIdRef.current);
-        momentumRafIdRef.current = null;
-    }
     const target = e.target as HTMLElement;
     activePointers.current.set(e.pointerId, e);
     const pointers = Array.from(activePointers.current.values()) as React.PointerEvent[];
@@ -4415,43 +4405,28 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           (e.target as HTMLElement).setPointerCapture(e.pointerId);
       } catch {}
 
-      if (transformRafIdRef.current) {
-          cancelAnimationFrame(transformRafIdRef.current);
-          transformRafIdRef.current = null;
-      }
-      if (momentumRafIdRef.current) {
-          cancelAnimationFrame(momentumRafIdRef.current);
-          momentumRafIdRef.current = null;
-      }
-      if (contentRef.current) {
-          contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
-      }
-
       gestureState.current.isPinching = true; 
       gestureState.current.isDragging = false; 
       gestureState.current.isDraggingText = false;
-      gestureState.current.potentialTextDrag = false;
-      gestureState.current.velocityX = 0;
-      gestureState.current.velocityY = 0;
-      gestureState.current.initialDistance = Math.max(1, getDistance(pointers[0], pointers[1])); 
+      gestureState.current.initialDistance = getDistance(pointers[0], pointers[1]); 
       gestureState.current.initialScale = viewStateRef.current.scale;
       
       const center = getCenter(pointers[0], pointers[1]);
       
       if (containerRef.current && contentRef.current) {
+         const containerRect = containerRef.current.getBoundingClientRect();
          const contentRect = contentRef.current.getBoundingClientRect();
-         const curScale = viewStateRef.current.scale || 1;
+         const centerX = center.x - containerRect.left;
+         const centerY = center.y - containerRect.top;
+         const contentLeft = contentRect.left - containerRect.left;
+         const contentTop = contentRect.top - containerRect.top;
 
-         // Direct affine anchor calculation relative to contentRef bounding box
-         gestureState.current.contentOriginX = contentRect.left - viewStateRef.current.translate.x;
-         gestureState.current.contentOriginY = contentRect.top - viewStateRef.current.translate.y;
-
-         // Calculate focal point in unscaled contentRef local coordinates
-         gestureState.current.pinchPointX = (center.x - contentRect.left) / curScale;
-         gestureState.current.pinchPointY = (center.y - contentRect.top) / curScale;
-
+         gestureState.current.pinchPointX = (centerX - contentLeft) / (viewStateRef.current.scale || 1);
+         gestureState.current.pinchPointY = (centerY - contentTop) / (viewStateRef.current.scale || 1);
          gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
          gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
+         gestureState.current.initialContentLeft = contentLeft;
+         gestureState.current.initialContentTop = contentTop;
       } else {
          gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
          gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
@@ -4465,11 +4440,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             gestureState.current.isDragging = true; 
             gestureState.current.initialTranslateX = viewStateRef.current.translate.x; 
             gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
-            gestureState.current.lastPointerX = pointers[0].clientX;
-            gestureState.current.lastPointerY = pointers[0].clientY;
-            gestureState.current.lastPointerTime = performance.now();
-            gestureState.current.velocityX = 0;
-            gestureState.current.velocityY = 0;
           }
         }
     }
@@ -4586,9 +4556,18 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       newScale = Math.max(0.01, newScale);
       
       if (containerRef.current && contentRef.current) {
-          // Pure focal invariant: point under 2 fingers stays strictly centered & anchored under finger center without drifting
-          let newTx = currentCenter.x - (gestureState.current.pinchPointX * newScale) - gestureState.current.contentOriginX;
-          let newTy = currentCenter.y - (gestureState.current.pinchPointY * newScale) - gestureState.current.contentOriginY;
+          const containerRect = containerRef.current.getBoundingClientRect();
+          const centerX = currentCenter.x - containerRect.left;
+          const centerY = currentCenter.y - containerRect.top;
+          
+          const targetLeft = centerX - (gestureState.current.pinchPointX * newScale);
+          const targetTop = centerY - (gestureState.current.pinchPointY * newScale);
+          
+          const deltaX = targetLeft - (gestureState.current.initialContentLeft || 0);
+          const deltaY = targetTop - (gestureState.current.initialContentTop || 0);
+          
+          let newTx = gestureState.current.initialTranslateX + deltaX;
+          let newTy = gestureState.current.initialTranslateY + deltaY;
 
           viewStateRef.current = { scale: newScale, translate: { x: newTx, y: newTy }, rotation: 0 };
 
@@ -4604,27 +4583,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       
     } else if (gestureState.current.isDragging && pointers.length === 1) {
       e.preventDefault();
-      
-      const now = performance.now();
-      const dt = now - gestureState.current.lastPointerTime;
-      if (dt > 8) {
-          const instVx = (pointers[0].clientX - gestureState.current.lastPointerX) / dt;
-          const instVy = (pointers[0].clientY - gestureState.current.lastPointerY) / dt;
-          gestureState.current.velocityX = gestureState.current.velocityX * 0.35 + instVx * 0.65;
-          gestureState.current.velocityY = gestureState.current.velocityY * 0.35 + instVy * 0.65;
-          gestureState.current.lastPointerTime = now;
-          gestureState.current.lastPointerX = pointers[0].clientX;
-          gestureState.current.lastPointerY = pointers[0].clientY;
-      }
-
       const dx = pointers[0].clientX - gestureState.current.startX;
       const dy = pointers[0].clientY - gestureState.current.startY;
       
-      // High-sensitivity responsive panning (1.35x) matching default page size feel
-      const panSensitivity = 1.35;
       const currentScale = viewStateRef.current.scale;
-      const newTx = gestureState.current.initialTranslateX + (dx * panSensitivity);
-      const newTy = gestureState.current.initialTranslateY + (dy * panSensitivity);
+      const newTx = gestureState.current.initialTranslateX + dx;
+      const newTy = gestureState.current.initialTranslateY + dy;
       
       viewStateRef.current = { scale: currentScale, translate: { x: newTx, y: newTy }, rotation: 0 };
 
@@ -4632,7 +4596,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           transformRafIdRef.current = requestAnimationFrame(() => {
               transformRafIdRef.current = null;
               if (contentRef.current) {
-                  contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
+                  contentRef.current.style.transform = `translate3d(${newTx}px, ${newTy}px, 0px) scale(${currentScale})`;
               }
           });
       }
@@ -4802,13 +4766,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     if (activePointers.current.size < 2) {
         if (gestureState.current.isPinching) {
             gestureState.current.isPinching = false;
-            if (transformRafIdRef.current) {
-                cancelAnimationFrame(transformRafIdRef.current);
-                transformRafIdRef.current = null;
-            }
-            if (contentRef.current) {
-                contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
-            }
             // Sync React state with the ref values we calculated during move
             setScale(viewStateRef.current.scale);
             setTranslate(viewStateRef.current.translate);
@@ -4822,11 +4779,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                     gestureState.current.startY = remainingPointer.clientY;
                     gestureState.current.initialTranslateX = viewStateRef.current.translate.x;
                     gestureState.current.initialTranslateY = viewStateRef.current.translate.y;
-                    gestureState.current.lastPointerX = remainingPointer.clientX;
-                    gestureState.current.lastPointerY = remainingPointer.clientY;
-                    gestureState.current.lastPointerTime = performance.now();
-                    gestureState.current.velocityX = 0;
-                    gestureState.current.velocityY = 0;
                     if (Math.abs(viewStateRef.current.scale - 1) > 0.01 || mode === 'manga') {
                         gestureState.current.isDragging = true;
                     }
@@ -4839,58 +4791,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         gestureState.current.wasMultiTouch = false;
         if (gestureState.current.isDragging) {
             gestureState.current.isDragging = false;
-            
-            const now = performance.now();
-            const timeSinceLastMove = now - gestureState.current.lastPointerTime;
-            const vx = gestureState.current.velocityX;
-            const vy = gestureState.current.velocityY;
-            const speed = Math.hypot(vx, vy);
-
-            // Natural kinetic momentum fling (matching the fluid sensitivity of default page size)
-            if (timeSinceLastMove < 120 && speed > 0.1) {
-                const momentumMultiplier = 16.0;
-                let currentVx = vx * momentumMultiplier;
-                let currentVy = vy * momentumMultiplier;
-                
-                const maxV = 45;
-                const currentSpeed = Math.hypot(currentVx, currentVy);
-                if (currentSpeed > maxV) {
-                    currentVx = (currentVx / currentSpeed) * maxV;
-                    currentVy = (currentVy / currentSpeed) * maxV;
-                }
-
-                const stepMomentum = () => {
-                    if (gestureState.current.isDragging || activePointers.current.size > 0 || gestureState.current.isPinching) {
-                        momentumRafIdRef.current = null;
-                        return;
-                    }
-                    
-                    currentVx *= 0.93;
-                    currentVy *= 0.93;
-                    
-                    if (Math.hypot(currentVx, currentVy) < 0.2) {
-                        momentumRafIdRef.current = null;
-                        setTranslate(viewStateRef.current.translate);
-                        setRotation(0);
-                        return;
-                    }
-                    
-                    viewStateRef.current.translate.x += currentVx;
-                    viewStateRef.current.translate.y += currentVy;
-                    
-                    if (contentRef.current) {
-                        contentRef.current.style.transform = `translate3d(${viewStateRef.current.translate.x}px, ${viewStateRef.current.translate.y}px, 0px) scale(${viewStateRef.current.scale})`;
-                    }
-                    
-                    momentumRafIdRef.current = requestAnimationFrame(stepMomentum);
-                };
-
-                if (momentumRafIdRef.current) cancelAnimationFrame(momentumRafIdRef.current);
-                momentumRafIdRef.current = requestAnimationFrame(stepMomentum);
-            } else {
-                setTranslate(viewStateRef.current.translate);
-                setRotation(0);
-            }
+            setTranslate(viewStateRef.current.translate);
+            setRotation(0);
         }
         if (containerRef.current && mode !== 'manga') {
             const isStillZoomed = Math.abs(viewStateRef.current.scale - 1) > 0.01 || Math.abs(viewStateRef.current.translate.x) > 1 || Math.abs(viewStateRef.current.translate.y) > 1;
@@ -5856,7 +5758,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           const currentLine = scriptLines[currentScriptIndex];
                                           if (!currentLine) return "END";
                                           if (isScrambleModeOn) {
-                                              return getWithoutTranslateText(currentLine) || currentLine.text || "END";
+                                              return (currentLine.lText && currentLine.lText.trim())
+                                                  ? currentLine.lText.trim()
+                                                  : (scrambleDialogueText(currentLine.text || "") || "END");
                                           }
                                           return currentLine.text || "END";
                                       })()}"
@@ -5921,7 +5825,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           </div>
                                           <div className="flex-1 font-medium leading-relaxed">
                                               <div className={`break-words ${isPlaced && !isSelected ? 'line-through opacity-85 text-emerald-300/80' : ''}`}>
-                                                  {isScrambleModeOn ? getWithoutTranslateText({ ...line, text: textCleaned }) : textCleaned}
+                                                  {isScrambleModeOn 
+                                                      ? ((line.lText && line.lText.trim()) ? line.lText.trim() : scrambleDialogueText(textCleaned)) 
+                                                      : textCleaned}
                                               </div>
                                           </div>
                                           
@@ -6332,26 +6238,81 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <p className="text-xs text-slate-500 mt-0.5">Choose typography for dialogue</p>
                       </div>
                       <div className="flex items-center gap-2.5">
+                          {/* Upload Dropdown Menu */}
+                          <div className="relative">
+                              <button 
+                                  type="button"
+                                  onClick={(e) => {
+                                      e.stopPropagation();
+                                      setShowUploadOptions(prev => !prev);
+                                  }}
+                                  className="cursor-pointer px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 rounded-full text-white transition-all flex items-center gap-1.5 text-xs font-bold shadow-lg shadow-indigo-600/20 select-none min-h-[44px]"
+                              >
+                                  <span>⬆️</span>
+                                  <span>Upload</span>
+                                  <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${showUploadOptions ? 'rotate-180' : ''}`} />
+                              </button>
+
+                              {/* Hidden native input for Device file upload */}
+                              <input 
+                                  ref={fontFileInputRef} 
+                                  type="file" 
+                                  accept=".ttf,.otf,.woff,.woff2" 
+                                  className="hidden" 
+                                  onChange={(e) => {
+                                      setShowUploadOptions(false);
+                                      handleCustomFontUpload(e);
+                                  }} 
+                              />
+
+                              {/* 2 Options Menu: Device & Web */}
+                              {showUploadOptions && (
+                                  <div 
+                                      className="absolute right-0 top-full mt-2 w-48 bg-[#1E293B] border border-slate-700 rounded-2xl shadow-2xl py-1.5 z-[3200] flex flex-col animate-in fade-in zoom-in-95 duration-150 overflow-hidden"
+                                      onClick={e => e.stopPropagation()}
+                                  >
+                                      <button
+                                          type="button"
+                                          onClick={() => {
+                                              setShowUploadOptions(false);
+                                              fontFileInputRef.current?.click();
+                                          }}
+                                          className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-200 hover:text-white hover:bg-indigo-600/30 flex items-center gap-2.5 transition-colors min-h-[44px]"
+                                      >
+                                          <span className="text-base select-none">📱</span>
+                                          <div className="flex flex-col min-w-0">
+                                              <span>Device</span>
+                                              <span className="text-[10px] text-slate-400 font-normal">TTF / OTF Font File</span>
+                                          </div>
+                                      </button>
+                                      <div className="h-px bg-slate-700/60 my-0.5" />
+                                      <button
+                                          type="button"
+                                          onClick={() => {
+                                              setShowUploadOptions(false);
+                                              setWebFontError(null);
+                                              setShowWebFontModal(true);
+                                          }}
+                                          className="w-full px-4 py-2.5 text-left text-xs font-bold text-slate-200 hover:text-white hover:bg-indigo-600/30 flex items-center gap-2.5 transition-colors min-h-[44px]"
+                                      >
+                                          <span className="text-base select-none">🌐</span>
+                                          <div className="flex flex-col min-w-0">
+                                              <span>Web</span>
+                                              <span className="text-[10px] text-slate-400 font-normal">Font Web Link</span>
+                                          </div>
+                                      </button>
+                                  </div>
+                              )}
+                          </div>
+
                           <button 
                               type="button"
-                              onClick={() => setShowFontUploadSourceModal(true)}
-                              className="cursor-pointer px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 active:scale-95 rounded-full text-white transition-all flex items-center gap-1.5 text-xs font-bold shadow-lg shadow-indigo-600/15"
-                              title="Upload font from device or web"
-                          >
-                              <Upload className="w-3.5 h-3.5" />
-                              <span>Upload</span>
-                          </button>
-                          <input 
-                              ref={fontFileInputRef} 
-                              type="file" 
-                              accept=".ttf,.otf,.woff,.woff2" 
-                              className="hidden" 
-                              onChange={(e) => {
-                                  handleCustomFontUpload(e);
-                                  setShowFontUploadSourceModal(false);
+                              onClick={() => {
+                                  setShowUploadOptions(false);
+                                  setShowFontList(false);
                               }} 
-                          />
-                          <button onClick={() => setShowFontList(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-900 rounded-full transition-all">
+                              className="p-2 text-slate-400 hover:text-white hover:bg-slate-900 rounded-full transition-all min-w-[44px] min-h-[44px] flex items-center justify-center"
+                          >
                               <X className="w-5 h-5" />
                           </button>
                       </div>
@@ -6535,239 +6496,135 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           </div>
       )}
 
-      {/* Font Upload Source Selection Modal (Device vs Web) */}
-      {showFontUploadSourceModal && (
-        <div 
-          className="fixed inset-0 z-[3200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in duration-150"
-          onClick={() => setShowFontUploadSourceModal(false)}
-        >
-          <div 
-            className="bg-[#111827] border border-slate-700/80 rounded-3xl w-full max-w-sm p-6 shadow-2xl flex flex-col gap-4 animate-in zoom-in-95 duration-200"
-            onClick={e => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <div>
-                <h3 className="text-white font-bold text-base leading-tight">Upload Font</h3>
-                <p className="text-xs text-slate-400 mt-0.5">Select font source</p>
-              </div>
-              <button 
-                type="button"
-                onClick={() => setShowFontUploadSourceModal(false)}
-                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-xs"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Option Cards */}
-            <div className="flex flex-col gap-2.5 pt-1">
-              {/* Option 1: Device */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowFontUploadSourceModal(false);
-                  fontFileInputRef.current?.click();
-                }}
-                className="w-full min-h-[56px] p-3.5 bg-slate-800/80 hover:bg-slate-800 active:scale-98 rounded-2xl border border-slate-700/60 hover:border-indigo-500/50 flex items-center gap-3.5 text-left transition-all group"
-              >
-                <div className="w-10 h-10 rounded-xl bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center text-xl shrink-0 group-hover:scale-105 transition-transform">
-                  📱
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-bold text-white group-hover:text-indigo-300 transition-colors">
-                    Device
-                  </div>
-                  <div className="text-[11px] text-slate-400 truncate">
-                    Upload .ttf, .otf, .woff file from device
-                  </div>
-                </div>
-                <span className="text-slate-500 text-xs shrink-0">➜</span>
-              </button>
-
-              {/* Option 2: Web */}
-              <button
-                type="button"
-                onClick={() => {
-                  setShowFontUploadSourceModal(false);
-                  setWebFontError(null);
-                  setShowWebFontModal(true);
-                }}
-                className="w-full min-h-[56px] p-3.5 bg-slate-800/80 hover:bg-slate-800 active:scale-98 rounded-2xl border border-slate-700/60 hover:border-indigo-500/50 flex items-center gap-3.5 text-left transition-all group"
-              >
-                <div className="w-10 h-10 rounded-xl bg-purple-600/20 text-purple-400 border border-purple-500/30 flex items-center justify-center text-xl shrink-0 group-hover:scale-105 transition-transform">
-                  🌐
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-bold text-white group-hover:text-purple-300 transition-colors">
-                    Web Link
-                  </div>
-                  <div className="text-[11px] text-slate-400 truncate">
-                    OnlineWebFonts, Google Fonts, or CSS web link
-                  </div>
-                </div>
-                <span className="text-slate-500 text-xs shrink-0">➜</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Add Web Font Modal */}
       {showWebFontModal && (
-        <div 
-          className="fixed inset-0 z-[3250] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-150"
-          onClick={() => {
-            if (!isAddingWebFont) setShowWebFontModal(false);
-          }}
-        >
           <div 
-            className="bg-[#0F172A] border border-slate-700/80 rounded-3xl w-full max-w-md p-5 sm:p-6 shadow-2xl flex flex-col gap-4 animate-in zoom-in-95 duration-200"
-            onClick={e => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <div className="flex items-center gap-2">
-                <span className="text-2xl">🌐</span>
-                <div>
-                  <h3 className="text-white font-bold text-base leading-tight">Add Web Font</h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Enter font web link to import</p>
-                </div>
-              </div>
-              <button 
-                type="button"
-                disabled={isAddingWebFont}
-                onClick={() => setShowWebFontModal(false)}
-                className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-xs"
-              >
-                ✕
-              </button>
-            </div>
-
-            {/* Inputs Container */}
-            <div className="flex flex-col gap-3.5">
-              {/* Web Link Input */}
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-                    Font Web Link / HTML Tag
-                  </label>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        const clipText = await navigator.clipboard.readText();
-                        if (clipText && clipText.trim()) {
-                          setWebFontUrlInput(clipText.trim());
-                          const parsed = parseWebFontInput(clipText.trim());
-                          if (parsed?.fontName && !webFontCustomName) {
-                            setWebFontCustomName(parsed.fontName);
-                          }
-                          setWebFontError(null);
-                        }
-                      } catch {}
-                    }}
-                    className="text-[10px] text-indigo-400 hover:text-indigo-300 font-semibold flex items-center gap-1 active:scale-95"
-                  >
-                    <span>📋</span>
-                    <span>Paste</span>
-                  </button>
-                </div>
-                <div className="relative">
-                  <textarea
-                    rows={3}
-                    autoFocus
-                    value={webFontUrlInput}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setWebFontUrlInput(val);
+              className="fixed inset-0 z-[3200] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in"
+              onClick={() => {
+                  if (!isWebFontSubmitting) {
+                      setShowWebFontModal(false);
                       setWebFontError(null);
-                      const parsed = parseWebFontInput(val);
-                      if (parsed?.fontName && (!webFontCustomName || webFontCustomName.startsWith('OnlineFont-') || webFontCustomName.startsWith('CustomWebFont'))) {
-                        setWebFontCustomName(parsed.fontName);
-                      }
-                    }}
-                    placeholder="https://db.onlinewebfonts.com/c/57948085ef8c93d2b77a19080f9a3bb4?family=Komika+Boo+V2&#10;or <link href=&quot;...&quot; rel=&quot;stylesheet&quot;/>"
-                    className="w-full bg-[#111827] border border-slate-700 rounded-2xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-mono resize-none transition-all leading-relaxed"
-                  />
-                  {webFontUrlInput && (
-                    <button
-                      type="button"
-                      onClick={() => setWebFontUrlInput('')}
-                      className="absolute top-2.5 right-2.5 text-xs text-slate-400 hover:text-white p-1"
-                    >
-                      ✕
-                    </button>
+                  }
+              }}
+          >
+              <div 
+                  className="bg-[#111827] w-full max-w-md rounded-3xl shadow-2xl border border-slate-700 p-5 sm:p-6 flex flex-col gap-4 text-white animate-in zoom-in-95 duration-200"
+                  onClick={e => e.stopPropagation()}
+              >
+                  {/* Modal Header */}
+                  <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+                      <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-10 h-10 bg-indigo-600/20 text-indigo-400 rounded-xl flex items-center justify-center text-xl border border-indigo-500/30 shrink-0 select-none">
+                              🌐
+                          </div>
+                          <div className="min-w-0">
+                              <h3 className="text-base font-bold text-white truncate">Add Web Font</h3>
+                              <p className="text-xs text-[#94A3B8]">Import font from web link or Google Fonts</p>
+                          </div>
+                      </div>
+                      <button
+                          type="button"
+                          onClick={() => {
+                              if (!isWebFontSubmitting) {
+                                  setShowWebFontModal(false);
+                                  setWebFontError(null);
+                              }
+                          }}
+                          className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center text-sm font-bold transition-colors active:scale-95"
+                          aria-label="Close"
+                      >
+                          ✕
+                      </button>
+                  </div>
+
+                  {/* Error banner */}
+                  {webFontError && (
+                      <div className="p-3 bg-red-950/60 border border-red-500/40 rounded-xl text-red-200 text-xs flex items-center gap-2 animate-in fade-in">
+                          <span className="text-base shrink-0">⚠️</span>
+                          <span className="flex-1 break-words leading-tight">{webFontError}</span>
+                      </div>
                   )}
-                </div>
+
+                  {/* Inputs */}
+                  <div className="flex flex-col gap-3.5">
+                      {/* Web Link Input */}
+                      <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                              <span>🔗</span>
+                              <span>Font Web Link</span>
+                              <span className="text-red-400">*</span>
+                          </label>
+                          <textarea
+                              rows={3}
+                              value={webFontUrl}
+                              onChange={(e) => handleWebFontUrlChange(e.target.value)}
+                              placeholder={`Paste link e.g.:\nhttps://fonts.googleapis.com/css2?family=Bangers&display=swap\nor <link href="..." rel="stylesheet">`}
+                              className="w-full bg-[#1E293B] border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition-all resize-none font-mono"
+                          />
+                          <p className="text-[11px] text-[#94A3B8] leading-tight">
+                              Supports Google Fonts link, OnlineWebFonts URL, @import, or direct font file link.
+                          </p>
+                      </div>
+
+                      {/* Font Family Name Input */}
+                      <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                              <span>✏️</span>
+                              <span>Font Name</span>
+                              <span className="text-slate-500 text-[11px] font-normal">(Auto-detected or custom)</span>
+                          </label>
+                          <input
+                              type="text"
+                              value={webFontName}
+                              onChange={(e) => setWebFontName(e.target.value)}
+                              placeholder="e.g. Bangers, Komika Boo V2"
+                              className="w-full bg-[#1E293B] border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 outline-none focus:border-[#6366F1] focus:ring-1 focus:ring-[#6366F1] transition-all min-h-[44px]"
+                          />
+                      </div>
+
+                      {/* Info Notice */}
+                      <div className="bg-slate-800/40 border border-slate-700/50 rounded-xl p-3 flex items-start gap-2 text-[11px] text-[#94A3B8] leading-relaxed">
+                          <span className="text-sm shrink-0">💾</span>
+                          <span>
+                              Yeh font permanently save ho jayega aur app restart karne par bhi remove nahi hoga jab tak aap khud delete na karein.
+                          </span>
+                      </div>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="flex gap-2.5 pt-2 border-t border-slate-800">
+                      <button
+                          type="button"
+                          onClick={() => {
+                              setShowWebFontModal(false);
+                              setWebFontError(null);
+                          }}
+                          disabled={isWebFontSubmitting}
+                          className="flex-1 min-h-[48px] bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-2xl font-bold text-xs transition-all active:scale-95 disabled:opacity-50"
+                      >
+                          Cancel
+                      </button>
+                      <button
+                          type="button"
+                          onClick={handleAddWebFont}
+                          disabled={isWebFontSubmitting || !webFontUrl.trim()}
+                          className="flex-1 min-h-[48px] bg-[#6366F1] hover:bg-indigo-500 text-white rounded-2xl font-bold text-xs transition-all shadow-lg shadow-indigo-600/25 active:scale-95 disabled:opacity-50 flex items-center justify-center gap-2"
+                      >
+                          {isWebFontSubmitting ? (
+                              <>
+                                  <Loader2 className="w-4 h-4 animate-spin" />
+                                  <span>Loading...</span>
+                              </>
+                          ) : (
+                              <>
+                                  <span>✅</span>
+                                  <span>Add Font</span>
+                              </>
+                          )}
+                      </button>
+                  </div>
               </div>
-
-              {/* Font Name Input */}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-                  Font Name <span className="text-slate-500 font-normal lowercase">(auto-detected or custom)</span>
-                </label>
-                <input
-                  type="text"
-                  value={webFontCustomName}
-                  onChange={(e) => setWebFontCustomName(e.target.value)}
-                  placeholder="e.g. Komika Boo V2"
-                  className="w-full min-h-[44px] bg-[#111827] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 font-medium transition-all"
-                />
-              </div>
-
-              {/* Info / Quick Tip */}
-              <div className="p-3 bg-slate-900/80 border border-slate-800 rounded-xl text-[11px] text-slate-400 leading-relaxed flex items-start gap-2">
-                <span className="text-sm shrink-0">💡</span>
-                <span>
-                  OnlineWebFonts link (jaise <code className="text-indigo-300">db.onlinewebfonts.com/c/...</code>), Google Fonts link, ya CSS stylesheet link paste karein. Yeh font permanent save rahega jab tak aap khud delete na karein.
-                </span>
-              </div>
-
-              {/* Error Message */}
-              {webFontError && (
-                <div className="p-2.5 bg-red-950/40 border border-red-800/60 rounded-xl text-xs text-red-300 flex items-center gap-2">
-                  <span>⚠️</span>
-                  <span>{webFontError}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Modal Actions */}
-            <div className="flex items-center gap-2.5 pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                disabled={isAddingWebFont}
-                onClick={() => setShowWebFontModal(false)}
-                className="flex-1 min-h-[44px] py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition-all active:scale-95 flex items-center justify-center"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isAddingWebFont || !webFontUrlInput.trim()}
-                onClick={handleAddWebFont}
-                className={`flex-1 min-h-[44px] py-2.5 rounded-2xl text-xs font-bold shadow-lg transition-all active:scale-95 flex items-center justify-center gap-2 ${
-                  isAddingWebFont || !webFontUrlInput.trim()
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30'
-                }`}
-              >
-                {isAddingWebFont ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Loading...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>➕</span>
-                    <span>Add Font</span>
-                  </>
-                )}
-              </button>
-            </div>
           </div>
-        </div>
       )}
 
       {/* Bottom Shape Change/Size Sliders (Always visible when a text box is selected) */}
@@ -6823,7 +6680,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               const textToShow = (() => {
                                   if (!activeLine) return "END OF SCRIPT";
                                   const raw = isScrambleModeOn
-                                      ? (getWithoutTranslateText(activeLine) || activeLine.text || "END OF SCRIPT")
+                                      ? ((activeLine.lText && activeLine.lText.trim()) ? activeLine.lText.trim() : (scrambleDialogueText(activeLine.text || "") || "END OF SCRIPT"))
                                       : (activeLine.text || "END OF SCRIPT");
                                   return raw.replace(/[\[\]]/g, '').trim() || "END OF SCRIPT";
                               })();
@@ -7027,7 +6884,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   </div>
                                   <div className="flex-1 leading-relaxed">
                                       <div className={`break-words ${isPlaced && !isSelected ? 'line-through opacity-85 text-emerald-300/80' : ''}`}>
-                                          {isScrambleModeOn ? getWithoutTranslateText(line) : line.text}
+                                          {isScrambleModeOn ? ((line.lText && line.lText.trim()) ? line.lText.trim() : scrambleDialogueText(line.text || "")) : line.text}
                                       </div>
                                   </div>
                                   

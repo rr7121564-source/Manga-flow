@@ -223,8 +223,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
     if (elementRef.current) {
         elementRef.current.style.left = `${x}%`;
         elementRef.current.style.top = `${y + offsetY}%`;
-        elementRef.current.style.width = textData.text ? 'fit-content' : `${width}%`;
-        elementRef.current.style.maxWidth = `${width}%`;
+        elementRef.current.style.width = `${width}%`;
         elementRef.current.style.height = 'auto';
         const skewX = textData.skewX || 0;
         const skewY = textData.skewY || 0;
@@ -270,8 +269,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
             const el = peer as HTMLElement;
             el.style.left = `${x}%`;
             el.style.top = `${y + peerOffsetY}%`;
-            el.style.width = textData.text ? 'fit-content' : `${width}%`;
-            el.style.maxWidth = `${width}%`;
+            el.style.width = `${width}%`;
             el.style.height = 'auto';
             el.style.transform = `translate(-50%, -50%) scale(${textScale}) rotate(${rotation}deg)`;
             el.setAttribute('data-scale', textScale.toString());
@@ -384,15 +382,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
           const dxPercent = (dx / pageWidth) * 100;
           const adjustedDelta = dxPercent / stateRef.current.scale;
           
-          const targetWidth = Math.max(5, Math.min(95, interactionRef.current.initialWidth + adjustedDelta));
-          let currentX = stateRef.current.x;
-          if (currentX + targetWidth / 2 > 100) {
-              currentX = Math.max(targetWidth / 2, 100 - targetWidth / 2);
-          } else if (currentX - targetWidth / 2 < 0) {
-              currentX = targetWidth / 2;
-          }
-          stateRef.current.width = targetWidth;
-          stateRef.current.x = currentX;
+          stateRef.current.width = Math.max(5, Math.min(90, interactionRef.current.initialWidth + adjustedDelta));
           updateDOM();
       } 
       else if (type === 'resizing_scale') {
@@ -435,7 +425,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
       }
 
       if (type === 'resizing_width') {
-          onUpdate(pageName, textData.id, { width: stateRef.current.width, x: stateRef.current.x });
+          onUpdate(pageName, textData.id, { width: stateRef.current.width });
           onResizeEnd?.();
       } else if (type === 'resizing_scale') {
           onUpdate(pageName, textData.id, { scale: stateRef.current.scale });
@@ -513,14 +503,14 @@ export const DraggableText = React.memo<DraggableTextProps>(({
       data-page-name={pageName}
       data-rotation={stateRef.current.rotation}
       data-scale={stateRef.current.scale}
-      className={`draggable-text absolute ${isSelected ? 'z-30' : 'z-10'} select-none flex items-center justify-center ${isDrawingMode ? 'pointer-events-none' : ''}`}
+      className={`draggable-text absolute z-10 select-none flex items-center justify-center ${isDrawingMode ? 'pointer-events-none' : ''}`}
       style={{
         left: `${stateRef.current.x}%`,
         top: `${stateRef.current.y + offsetY}%`,
-        width: textData.text ? 'fit-content' : `${stateRef.current.width}%`,
+        width: `${stateRef.current.width}%`,
         height: textData.text === "" && textData.height ? `${textData.height}%` : 'auto',
         minWidth: '0px',
-        maxWidth: `${stateRef.current.width}%`,
+        maxWidth: '100%',
         minHeight: '1em', // Ensure there's some height
         transform: `translate(-50%, -50%) scale(${stateRef.current.scale}) rotate(${stateRef.current.rotation}deg)`,
         transformOrigin: 'center center',
@@ -642,7 +632,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 whiteSpace: 'pre-wrap',
                 textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
             }}>
-                {isScrambleModeOn ? scrambleDialogueText(textData.text) : textData.text}
+                {isScrambleModeOn ? getMaskedText(textData.text, textData.lText, scriptLines) : textData.text}
             </div>
 
             {/* Serial Number Badge in Center */}

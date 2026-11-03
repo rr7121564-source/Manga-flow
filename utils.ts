@@ -1535,68 +1535,90 @@ export const scrambleWord = (word: string, seed: number = 0): string => {
     return word;
   }
 
+  const isFirstUpper = chars[0] === chars[0].toUpperCase() && chars[0] !== chars[0].toLowerCase();
+  const isSecondLower = chars.length > 1 && chars[1] === chars[1].toLowerCase() && chars[1] !== chars[1].toUpperCase();
+
+  let scrambled: string[];
   if (chars.length === 2) {
-    return `${leading}${chars[1]}${chars[0]}${trailing}`;
+    scrambled = [chars[1], chars[0]];
+  } else if (chars.length === 3) {
+    scrambled = [chars[1], chars[0], chars[2]];
+  } else if (chars.length === 4) {
+    // Specifically matches "Text" -> "etxt"
+    scrambled = [chars[1], chars[0], chars[2], chars[3]];
+    if ((seed % 2) === 1) {
+      scrambled = [chars[1], chars[2], chars[0], chars[3]];
+    }
+  } else {
+    // For longer words, deterministic shuffle
+    scrambled = Array.from(deterministicShuffle(chars, seed));
   }
 
-  let shuffled = deterministicShuffle(chars, seed);
-  // Ensure letters are actually shifted/scrambled if chars are not all identical
-  if (shuffled === core && chars.some(c => c !== chars[0])) {
-    const swapped = [...chars];
-    const temp = swapped[0];
-    swapped[0] = swapped[1];
-    swapped[1] = temp;
-    shuffled = swapped.join('');
+  // Ensure it doesn't match original if chars are not all identical
+  if (scrambled.join('') === core && chars.some(c => c !== chars[0])) {
+    const temp = scrambled[0];
+    scrambled[0] = scrambled[1];
+    scrambled[1] = temp;
   }
 
-  return `${leading}${shuffled}${trailing}`;
+  // Match "Text -> etxt" style: if leading uppercase letter moved, lowercase it
+  if (isFirstUpper && isSecondLower && scrambled[0] !== chars[0]) {
+    scrambled = scrambled.map((c) => (c === chars[0] ? c.toLowerCase() : c));
+  }
+
+  return `${leading}${scrambled.join('')}${trailing}`;
 };
 
 export const scrambleDialogueText = (text: string): string => {
-  if (!text || typeof text !== 'string') return text;
+  if (!text) return text;
 
-  // Split preserving whitespace and linebreaks
+  // Split while preserving all whitespace, newlines, and tabs
   const tokens = text.split(/(\s+)/);
 
-  // Identify tokens that contain actual word characters
+  // Find all word tokens (non-whitespace)
   const wordIndices: number[] = [];
-  tokens.forEach((token, idx) => {
-    if (token.trim().length > 0) {
-      wordIndices.push(idx);
+  tokens.forEach((t, i) => {
+    if (t.trim().length > 0 && /[\p{L}\p{N}]/u.test(t)) {
+      wordIndices.push(i);
     }
   });
 
   const totalWords = wordIndices.length;
   if (totalWords === 0) return text;
 
-  // Rule:
-  // "start ke 1 ya 2 word sahi dikhe aur last ke bich ke words random ho is tarah"
-  // - If 1 word total: scramble that word (e.g. "Text" -> "etxt")
-  // - If 2 words total: keep 1st word intact, scramble 2nd word
-  // - If 3 or more words: keep 1st and 2nd words intact, scramble 3rd word onwards
-  const keepNormalCount = totalWords === 1 ? 0 : (totalWords === 2 ? 1 : 2);
-
-  // Deterministic seed based on text content so it never flickers on re-render
-  let baseSeed = 0;
-  for (let i = 0; i < text.length; i++) {
-    baseSeed = ((baseSeed << 5) - baseSeed + text.charCodeAt(i)) | 0;
+  // Rule: "start ke 1 ya 2 word sahi dikhe aur last ke bich ke words random ho is tarah"
+  // If 1 word total: scramble that word (e.g. "Text" -> "etxt")
+  // If 2 words total: first word intact, second word scrambled
+  // If 3 or more words total: first 2 words intact, all remaining words (middle and last) scrambled
+  let intactCount = 2;
+  if (totalWords === 1) {
+    intactCount = 0;
+  } else if (totalWords === 2) {
+    intactCount = 1;
+  } else {
+    intactCount = 2;
   }
 
   const resultTokens = [...tokens];
-  wordIndices.forEach((tokenIdx, wordSeq) => {
-    if (wordSeq >= keepNormalCount) {
-      const wordToken = tokens[tokenIdx];
-      const wordSeed = Math.abs(baseSeed + wordSeq * 7919);
-      resultTokens[tokenIdx] = scrambleWord(wordToken, wordSeed);
+  let wordCounter = 0;
+
+  for (let i = 0; i < resultTokens.length; i++) {
+    const token = resultTokens[i];
+    if (token.trim().length > 0 && /[\p{L}\p{N}]/u.test(token)) {
+      if (wordCounter >= intactCount) {
+        // Scramble this word
+        resultTokens[i] = scrambleWord(token, wordCounter + 17);
+      }
+      wordCounter++;
     }
-  });
+  }
 
   return resultTokens.join('');
 };
 
 /**
  * Gets the masked text for placed dialogues on the canvas:
- * Uses scrambleDialogueText to randomize letters while preserving the start words.
+ * When mask mode is on, shows scrambled text (start 1-2 words intact, rest randomized).
  */
 export const getMaskedText = (
   text: string, 
@@ -1855,8 +1877,9 @@ export const calculateSmartDialogueWrap = (
       (wordCount === 4 && charCount <= 16));
 
   if (isForcedSingleLine || isAutoSingleLine) {
-    // Precise tight buffer for 1-line dialogues
-    const safeSingleWidthPx = totalSingleLineWidthPx + Math.max(3, fontSizePx * 0.15);
+    // Generous buffer so 1-line dialogues NEVER wrap onto 2 or 3 lines in DOM
+    const safeSingleWidthPx =
+      totalSingleLineWidthPx * 1.15 + Math.max(14, fontSizePx * 0.65);
     const pct = Number(Math.max(6, Math.min(92, safeSingleWidthPx / 10)).toFixed(2));
     return { width: pct, lineWrap: 1 };
   }
@@ -2068,10 +2091,39 @@ export const calculateSmartDialogueWrap = (
     bestWrap = simulateGreedyWrap(Math.max(maxSingleWordWidthPx, totalSingleLineWidthPx / idealLines));
   }
 
-  // 4. Compute tight container width matching the longest line cleanly
-  const minSafeBufferPx = Math.max(2, fontSizePx * 0.15);
-  const finalWidthPx = bestWrap.maxW + minSafeBufferPx;
+  // 4. Compute safe container width with generous DOM buffer so lines NEVER break into extra lines
+  let minJumpW = Infinity;
+  for (let i = 0; i < bestWrap.linesCount - 1; i++) {
+    const sep = bestWrap.lineEndsWithHyphen[i] ? 0 : spaceWidth;
+    const jumpW = bestWrap.lineWidths[i] + sep + bestWrap.firstWordNextLineWidths[i];
+    if (jumpW < minJumpW) {
+      minJumpW = jumpW;
+    }
+  }
+
+  const minSafeBufferPx = Math.max(14, bestWrap.maxW * 0.085, fontSizePx * 0.50);
+  let finalWidthPx: number;
+
+  if (minJumpW < Infinity && minJumpW > bestWrap.maxW + minSafeBufferPx) {
+    const gap = minJumpW - bestWrap.maxW;
+    const bufferPx = Math.min(Math.max(minSafeBufferPx, gap * 0.58), gap - 3);
+    finalWidthPx = bestWrap.maxW + bufferPx;
+  } else {
+    finalWidthPx = bestWrap.maxW + minSafeBufferPx;
+  }
+
+  // Final DOM overflow guard: even if the device browser renders glyphs 7% wider,
+  // ensure the container width never causes linesCount to exceed bestWrap.linesCount
   const targetMaxLines = bestWrap.linesCount;
+  let guardAttempts = 0;
+  while (
+    guardAttempts < 8 &&
+    simulateGreedyWrap(finalWidthPx * 0.93).linesCount > targetMaxLines &&
+    finalWidthPx < 900
+  ) {
+    finalWidthPx = Math.ceil(finalWidthPx * 1.05 + 4);
+    guardAttempts++;
+  }
 
   const finalWidthPct = Number(Math.max(6, Math.min(92, finalWidthPx / 10)).toFixed(2));
   return {
