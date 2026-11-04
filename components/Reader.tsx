@@ -322,15 +322,12 @@ const PageItem = React.memo(({
                         />
                     ))}
 
-                    {/* Dialogue Bounding Rectangles & Serial Markers (Below placed dialogues at zIndex: 8) */}
+                    {/* Numbered Circle Markers (Below dialogues at zIndex: 8) */}
                     {bubbleSelections?.map((marker: BubbleSelection) => {
-                        const invScale = scale && scale > 0.25 ? Math.min(2.0, Math.max(0.65, 1 / Math.sqrt(scale))) : 1;
-                        const rectW = Math.max(3, marker.width || 14);
-                        const rectH = Math.max(1.6, marker.height || 5);
+                        const invScale = scale && scale > 0.25 ? Math.min(2.2, Math.max(0.65, 1 / Math.sqrt(scale))) : 1;
                         return (
                             <div
                                 key={marker.id}
-                                data-marker-id={marker.id}
                                 onClick={(e) => {
                                     if (isMarkerModeOn && onMarkerClick) {
                                         e.stopPropagation();
@@ -340,26 +337,12 @@ const PageItem = React.memo(({
                                 style={{
                                     left: `${marker.x}%`,
                                     top: `${marker.y}%`,
-                                    width: `${rectW}%`,
-                                    height: `${rectH}%`,
-                                    transform: 'translate(-50%, -50%)',
+                                    transform: `translate(-50%, -50%) scale(${invScale})`,
                                     zIndex: 8,
-                                    backgroundColor: 'rgba(99, 102, 241, 0.14)',
-                                    borderColor: '#6366F1',
-                                    borderWidth: '2px',
-                                    borderStyle: 'solid',
-                                    boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.55)',
                                 }}
-                                className={`absolute select-none rounded-md ${isMarkerModeOn ? 'pointer-events-auto cursor-pointer active:opacity-75 transition-opacity' : 'pointer-events-none'}`}
+                                className={`absolute select-none w-6 h-6 rounded-full bg-[#6366F1] border-2 border-white text-white font-extrabold text-[11px] font-mono flex items-center justify-center shadow-lg shadow-black/50 ${isMarkerModeOn ? 'pointer-events-auto cursor-pointer active:scale-90 transition-transform' : 'pointer-events-none'}`}
                             >
-                                <div
-                                    style={{
-                                        transform: `translate(-45%, -45%) scale(${invScale})`,
-                                    }}
-                                    className="absolute top-0 left-0 min-w-[20px] h-5 px-1 rounded-full bg-[#6366F1] border border-white text-white font-extrabold text-[10px] font-mono flex items-center justify-center shadow-md shadow-black/50"
-                                >
-                                    {marker.number}
-                                </div>
+                                {marker.number}
                             </div>
                         );
                     })}
@@ -3416,19 +3399,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const pageRect = pageEl.getBoundingClientRect();
           const boxRect = shapeEl.getBoundingClientRect();
           if (pageRect.width > 0 && pageRect.height > 0) {
+              // Circle marker radius in screen pixels (~14px including border)
+              const circleRadiusPx = 14;
               for (const m of pageMarkers) {
-                  const mHalfW = (Math.max(3, m.width || 14) / 200) * pageRect.width + 6;
-                  const mHalfH = (Math.max(1.6, m.height || 5) / 200) * pageRect.height + 6;
                   const markerScreenX = pageRect.left + (m.x / 100) * pageRect.width;
                   const markerScreenY = pageRect.top + (m.y / 100) * pageRect.height;
 
-                  const mLeft = markerScreenX - mHalfW;
-                  const mRight = markerScreenX + mHalfW;
-                  const mTop = markerScreenY - mHalfH;
-                  const mBottom = markerScreenY + mHalfH;
-
-                  const touchesX = mRight >= boxRect.left && mLeft <= boxRect.right;
-                  const touchesY = mBottom >= boxRect.top && mTop <= boxRect.bottom;
+                  const touchesX = markerScreenX + circleRadiusPx >= boxRect.left && markerScreenX - circleRadiusPx <= boxRect.right;
+                  const touchesY = markerScreenY + circleRadiusPx >= boxRect.top && markerScreenY - circleRadiusPx <= boxRect.bottom;
 
                   if (touchesX && touchesY) {
                       const dist = Math.hypot(m.x - deselectedDialogue.x, m.y - deselectedDialogue.y);
@@ -3441,14 +3419,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           }
       } else {
           // Fallback bounding box check in percentage coordinates
-          const dHalfW = ((deselectedDialogue.width || 22) * (deselectedDialogue.scale || 1)) / 2;
-          const dHalfH = ((deselectedDialogue.height || 8) * (deselectedDialogue.scale || 1)) / 2;
+          const halfW = ((deselectedDialogue.width || 22) * (deselectedDialogue.scale || 1)) / 2 + 2.5;
+          const halfH = ((deselectedDialogue.height || 8) * (deselectedDialogue.scale || 1)) / 2 + 2.5;
           for (const m of pageMarkers) {
-              const mHalfW = Math.max(3, m.width || 14) / 2 + 1.5;
-              const mHalfH = Math.max(1.6, m.height || 5) / 2 + 1.5;
               const dx = Math.abs(m.x - deselectedDialogue.x);
               const dy = Math.abs(m.y - deselectedDialogue.y);
-              if (dx <= dHalfW + mHalfW && dy <= dHalfH + mHalfH) {
+              if (dx <= halfW && dy <= halfH) {
                   const dist = Math.hypot(dx, dy);
                   if (dist < minDistance) {
                       minDistance = dist;
@@ -3458,13 +3434,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           }
       }
 
-      // Only remove and jump if the dialogue actually touches a marker rectangle!
+      // Only remove and jump if the dialogue actually touches a circle marker!
       if (!matchedMarker) return;
 
       const removedNumber = matchedMarker.number;
       const removedId = matchedMarker.id;
 
-      // Remove this marker rectangle
+      // Remove this circle marker
       const updatedPageMarkers = pageMarkers.filter(m => m.id !== removedId);
       const updatedMap: Record<string, BubbleSelection[]> = {
           ...currentMap,
@@ -3475,7 +3451,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setBubbleSelections(updatedMap);
       addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
 
-      // Find the next numbered marker across all pages
+      // Find the next numbered circle across all pages
       const allRemaining: BubbleSelection[] = [];
       Object.values(updatedMap).forEach(arr => {
           if (Array.isArray(arr)) allRemaining.push(...arr);
@@ -3495,7 +3471,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       // Logic for deselection: If we were dragging text, don't deselect.
       if (gestureState.current.isDragging || gestureState.current.isPinching || gestureState.current.isDraggingText || (gestureState.current as any).justFinishedDragging || isDrawingMode) return;
 
-      // Numbered Rectangle Marker Mode: Add sequential numbered rectangle on tap, or remove & renumber if tapping an existing rectangle
+      // Numbered Circle Marker Mode: Add sequential numbered circle on tap, or remove & renumber if tapping an existing circle
       if (isMarkerModeOn) {
           if (clickTimeoutRef.current) {
               clearTimeout(clickTimeoutRef.current);
@@ -3512,21 +3488,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const currentMap = bubbleSelectionsRef.current || {};
           const pageMarkers = currentMap[pageName] || [];
 
-          // Check if user tapped inside or very close to an existing marker rectangle on this page to remove it
+          // Check if user tapped on or very close to an existing circle marker on this page to remove it
+          const hitRadiusPx = 18;
           let hitMarker: BubbleSelection | null = null;
           let closestHitDist = Infinity;
 
           for (const m of pageMarkers) {
-              const mHalfW = Math.max(3, m.width || 14) / 2 + 1.5;
-              const mHalfH = Math.max(1.6, m.height || 5) / 2 + 1.5;
-              const dx = Math.abs(m.x - xPercent);
-              const dy = Math.abs(m.y - yPercent);
-              if (dx <= mHalfW && dy <= mHalfH) {
-                  const dist = Math.hypot(dx, dy);
-                  if (dist < closestHitDist) {
-                      closestHitDist = dist;
-                      hitMarker = m;
-                  }
+              const mPxX = (m.x / 100) * rect.width;
+              const mPxY = (m.y / 100) * rect.height;
+              const tapPxX = e.clientX - rect.left;
+              const tapPxY = e.clientY - rect.top;
+              const distPx = Math.hypot(mPxX - tapPxX, mPxY - tapPxY);
+              if (distPx <= hitRadiusPx && distPx < closestHitDist) {
+                  closestHitDist = distPx;
+                  hitMarker = m;
               }
           }
 
@@ -3544,32 +3519,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               }
           });
 
-          // Try to detect tight bubble/dialogue bounds around the manual tap if possible
-          let boxX = xPercent;
-          let boxY = yPercent;
-          let boxW = 16;
-          let boxH = 5.5;
-
-          try {
-              const imgSrc = images[pageName];
-              if (imgSrc) {
-                  const detected = await detectBubbleArea(imgSrc, xPercent, yPercent);
-                  if (detected && detected.width >= 3 && detected.width <= 75 && detected.height >= 1.5 && detected.height <= 65) {
-                      boxX = detected.x;
-                      boxY = detected.y;
-                      boxW = Math.max(5, detected.width * 0.82);
-                      boxH = Math.max(2.2, detected.height * 0.72);
-                  }
-              }
-          } catch {}
-
           const newMarker: BubbleSelection = {
               id: `marker_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
               number: maxNum + 1,
-              x: boxX,
-              y: boxY,
-              width: boxW,
-              height: boxH,
+              x: xPercent,
+              y: yPercent,
+              width: 6,
+              height: 6,
               pageName
           };
 

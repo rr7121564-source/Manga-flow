@@ -299,154 +299,104 @@ function isParagraphRealDialogue(
 }
 
 /**
- * Runs the PP-OCRv4 Recognition Model (`ch_PP-OCRv4_rec_infer.onnx`) on a BATCH of up to 16 lines simultaneously.
- * Batches lines together into a single NCHW Tensor `[N, 3, 48, maxTargetW]`, giving up to a 10x speed boost.
+ * Runs the PP-OCRv4 Recognition Model (`ch_PP-OCRv4_rec_infer.onnx`) on a cropped text line
+ * to decode the exact English text string and confidence score.
  */
-async function recognizeBatchLinesWithPpOcr(
+async function recognizeLineWithPpOcr(
   recSession: ort.InferenceSession,
   dict: string[],
   fullCanvas: HTMLCanvasElement,
-  lines: TextLineBox[]
-): Promise<Array<{ text: string; confidence: number }>> {
-  if (lines.length === 0) return [];
+  line: TextLineBox
+): Promise<{ text: string; confidence: number }> {
+  const padX = Math.max(4, Math.round(line.h * 0.25));
+  const padY = Math.max(2, Math.round(line.h * 0.15));
+  const sx = Math.max(0, Math.floor(line.x0 - padX));
+  const sy = Math.max(0, Math.floor(line.y0 - padY));
+  const sw = Math.min(fullCanvas.width - sx, Math.ceil(line.w + padX * 2));
+  const sh = Math.min(fullCanvas.height - sy, Math.ceil(line.h + padY * 2));
 
+  if (sw < 6 || sh < 4) {
+    return { text: '', confidence: 0 };
+  }
+
+  // PP-OCRv4 recognition input height is fixed at 48px
   const targetH = 48;
-  const preparedCrops: Array<{
-    floatData: Float32Array;
-    w: number;
-  }> = [];
+  const targetW = Math.max(32, Math.min(960, Math.round((sw / sh) * targetH)));
 
-  for (const line of lines) {
-    const padX = Math.max(4, Math.round(line.h * 0.25));
-    const padY = Math.max(2, Math.round(line.h * 0.15));
-    const sx = Math.max(0, Math.floor(line.x0 - padX));
-    const sy = Math.max(0, Math.floor(line.y0 - padY));
-    const sw = Math.min(fullCanvas.width - sx, Math.ceil(line.w + padX * 2));
-    const sh = Math.min(fullCanvas.height - sy, Math.ceil(line.h + padY * 2));
+  const cropCanvas = document.createElement('canvas');
+  cropCanvas.width = targetW;
+  cropCanvas.height = targetH;
+  const ctx = cropCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { text: '', confidence: 0 };
 
-    if (sw < 6 || sh < 4) {
-      preparedCrops.push({ floatData: new Float32Array(3 * targetH * 32), w: 32 });
-      continue;
+  ctx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, targetW, targetH);
+  const imgData = ctx.getImageData(0, 0, targetW, targetH).data;
+  const area = targetW * targetH;
+  const floatData = new Float32Array(3 * area);
+
+  // Match @gutenye/ocr-common ModelBase.imageToInput: BGR in [0, 1] range
+  for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
+    let r = imgData[i];
+    let g = imgData[i + 1];
+    let b = imgData[i + 2];
+    if (line.isDarkBg) {
+      r = 255 - r;
+      g = 255 - g;
+      b = 255 - b;
     }
-
-    const targetW = Math.max(32, Math.min(960, Math.round((sw / sh) * targetH)));
-    const cropCanvas = document.createElement('canvas');
-    cropCanvas.width = targetW;
-    cropCanvas.height = targetH;
-    const ctx = cropCanvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      preparedCrops.push({ floatData: new Float32Array(3 * targetH * 32), w: 32 });
-      continue;
-    }
-
-    ctx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, targetW, targetH);
-    const imgData = ctx.getImageData(0, 0, targetW, targetH).data;
-    const area = targetW * targetH;
-    const floatData = new Float32Array(3 * area);
-
-    for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
-      let r = imgData[i];
-      let g = imgData[i + 1];
-      let b = imgData[i + 2];
-      if (line.isDarkBg) {
-        r = 255 - r;
-        g = 255 - g;
-        b = 255 - b;
-      }
-      floatData[p] = b / 255.0;
-      floatData[area + p] = g / 255.0;
-      floatData[2 * area + p] = r / 255.0;
-    }
-
-    preparedCrops.push({ floatData, w: targetW });
+    floatData[p] = b / 255.0;
+    floatData[area + p] = g / 255.0;
+    floatData[2 * area + p] = r / 255.0;
   }
 
-  // Find max width among all crops in this batch (at least 32, max 960)
-  const maxW = Math.max(32, ...preparedCrops.map((c) => c.w));
-  const batchSize = lines.length;
-  const batchArea = targetH * maxW;
-  const batchFloatData = new Float32Array(batchSize * 3 * batchArea);
-
-  // Pack each crop into batchFloatData [batchSize, 3, targetH, maxW] (zero-padded on the right)
-  for (let b = 0; b < batchSize; b++) {
-    const crop = preparedCrops[b];
-    const cropW = crop.w;
-    const cropArea = targetH * cropW;
-    const batchOffset = b * 3 * batchArea;
-
-    for (let c = 0; c < 3; c++) {
-      const channelOffset = batchOffset + c * batchArea;
-      const srcChannelOffset = c * cropArea;
-      for (let y = 0; y < targetH; y++) {
-        const destRowOffset = channelOffset + y * maxW;
-        const srcRowOffset = srcChannelOffset + y * cropW;
-        for (let x = 0; x < cropW; x++) {
-          batchFloatData[destRowOffset + x] = crop.floatData[srcRowOffset + x];
-        }
-      }
-    }
-  }
-
-  const inputTensor = new ort.Tensor('float32', batchFloatData, [batchSize, 3, targetH, maxW]);
+  const inputTensor = new ort.Tensor('float32', floatData, [1, 3, targetH, targetW]);
   const inputName = recSession.inputNames[0];
   const outputName = recSession.outputNames[0];
 
   const outputs = await recSession.run({ [inputName]: inputTensor });
   const outTensor = outputs[outputName];
   if (!outTensor || !outTensor.data) {
-    return lines.map(() => ({ text: '', confidence: 0 }));
+    return { text: '', confidence: 0 };
   }
 
-  // CTC Greedy Decoder over [batchSize, timeSteps, vocabSize]
+  // CTC Greedy Decoder over [1, timeSteps, vocabSize]
   const data = outTensor.data as Float32Array;
   const timeSteps = outTensor.dims[1];
   const vocabSize = outTensor.dims[2];
-  const batchStepSize = timeSteps * vocabSize;
 
-  const results: Array<{ text: string; confidence: number }> = [];
+  const chars: string[] = [];
+  const probs: number[] = [];
+  let prevIdx = 0;
 
-  for (let b = 0; b < batchSize; b++) {
-    const bOffset = b * batchStepSize;
-    const chars: string[] = [];
-    const probs: number[] = [];
-    let prevIdx = 0;
-
-    // Calculate valid timeSteps based on the item's actual width ratio relative to maxW
-    const cropW = preparedCrops[b].w;
-    const validTimeSteps = Math.min(timeSteps, Math.max(1, Math.round((cropW / maxW) * timeSteps)));
-
-    for (let t = 0; t < validTimeSteps; t++) {
-      const offset = bOffset + t * vocabSize;
-      let maxProb = -Infinity;
-      let maxIdx = 0;
-      for (let v = 0; v < vocabSize; v++) {
-        const val = data[offset + v];
-        if (val > maxProb) {
-          maxProb = val;
-          maxIdx = v;
-        }
+  for (let t = 0; t < timeSteps; t++) {
+    const offset = t * vocabSize;
+    let maxProb = -Infinity;
+    let maxIdx = 0;
+    for (let v = 0; v < vocabSize; v++) {
+      const val = data[offset + v];
+      if (val > maxProb) {
+        maxProb = val;
+        maxIdx = v;
       }
-
-      if (maxIdx !== 0 && maxIdx !== prevIdx) {
-        const ch = dict[maxIdx - 1];
-        if (ch !== undefined) {
-          chars.push(ch);
-          probs.push(maxProb);
-        }
-      }
-      prevIdx = maxIdx;
     }
 
-    if (chars.length === 0) {
-      results.push({ text: '', confidence: 0 });
-    } else {
-      const text = chars.join('');
-      const confidence = probs.reduce((acc, p) => acc + p, 0) / probs.length;
-      results.push({ text, confidence });
+    if (maxIdx !== 0 && maxIdx !== prevIdx) {
+      const ch = dict[maxIdx - 1];
+      if (ch !== undefined) {
+        chars.push(ch);
+        probs.push(maxProb);
+      }
     }
+    prevIdx = maxIdx;
   }
 
-  return results;
+  if (chars.length === 0) {
+    return { text: '', confidence: 0 };
+  }
+
+  const text = chars.join('');
+  const confidence = probs.reduce((a, b) => a + b, 0) / probs.length;
+  return { text, confidence };
 }
 
 /**
@@ -1165,18 +1115,15 @@ export async function detectDialoguesOnPageWithTesseract(
   // Consolidate horizontal line segments
   const horizontalLines = consolidateHorizontalLines(allDetectedLines);
 
-  // Stage 2: PP-OCRv4 Text Recognition in Batches of 16 lines (10x Speed Boost!)
-  const REC_BATCH_SIZE = 16;
-  for (let i = 0; i < horizontalLines.length; i += REC_BATCH_SIZE) {
-    const chunk = horizontalLines.slice(i, i + REC_BATCH_SIZE);
-    const recResults = await recognizeBatchLinesWithPpOcr(recSession, dict, fullCanvas, chunk);
-    for (let j = 0; j < chunk.length; j++) {
-      chunk[j].recognizedText = recResults[j]?.text || '';
-      chunk[j].recConfidence = recResults[j]?.confidence || 0;
-    }
+  // Stage 2: PP-OCRv4 Text Recognition on each detected line to read the actual words!
+  for (let i = 0; i < horizontalLines.length; i++) {
+    const ln = horizontalLines[i];
+    const recResult = await recognizeLineWithPpOcr(recSession, dict, fullCanvas, ln);
+    ln.recognizedText = recResult.text;
+    ln.recConfidence = recResult.confidence;
 
     if (onTileProgress) {
-      onTileProgress(60 + Math.round((Math.min(horizontalLines.length, i + REC_BATCH_SIZE) / Math.max(1, horizontalLines.length)) * 40));
+      onTileProgress(60 + Math.round(((i + 1) / Math.max(1, horizontalLines.length)) * 40));
     }
   }
 
