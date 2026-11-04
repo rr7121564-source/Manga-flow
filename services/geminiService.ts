@@ -1,4 +1,3 @@
-import { GoogleGenAI, Type } from '@google/genai';
 import { MangaChapter, ScriptLine } from '../types';
 import { getZipFileNames, getZipImageBase64 } from './zipService';
 import { sortPageNames, parseScriptContent, normalizeText } from '../utils';
@@ -18,12 +17,7 @@ export const detectSpeechBubblesWithGemini = async (
   apiKey?: string
 ): Promise<DetectedBubble[]> => {
   const keys = getAiSettings().apiKeys;
-  const keyToUse = apiKey || (keys.length > 0 ? keys[0] : (process.env.GEMINI_API_KEY || ''));
-  if (!keyToUse) {
-    throw new Error('Gemini API Key missing. Please set your key in AI Settings.');
-  }
-
-  const ai = new GoogleGenAI({ apiKey: keyToUse });
+  const keyToUse = apiKey || (keys.length > 0 ? keys[0] : '');
   const modelName = 'gemini-3.8-flash';
 
   const prompt = `You are an ultra-high precision Manga and Webtoon AI Speech Bubble Detector.
@@ -44,42 +38,25 @@ OUTPUT FORMAT:
 Return ONLY a valid JSON array of objects with keys: x, y, width, height, originalText.
 Do NOT include markdown formatting or commentary.`;
 
-  const response = await ai.models.generateContent({
-    model: modelName,
-    contents: [
-      {
-        role: 'user',
-        parts: [
-          { text: prompt },
-          {
-            inlineData: {
-              mimeType,
-              data: imageBase64
-            }
-          }
-        ]
-      }
-    ],
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            x: { type: Type.NUMBER, description: 'Center X percentage (0-100)' },
-            y: { type: Type.NUMBER, description: 'Center Y percentage (0-100)' },
-            width: { type: Type.NUMBER, description: 'Width percentage (1-100)' },
-            height: { type: Type.NUMBER, description: 'Height percentage (1-100)' },
-            originalText: { type: Type.STRING, description: 'Original text in bubble' }
-          },
-          required: ['x', 'y', 'width', 'height']
-        }
-      }
-    }
+  const res = await fetch('/api/gemini/detect-bubbles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageBase64,
+      mimeType,
+      prompt,
+      model: modelName,
+      includeOriginalText: true,
+      apiKey: keyToUse || undefined,
+    }),
   });
 
-  const text = response.text || '[]';
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || 'Failed to detect speech bubbles');
+  }
+
+  const text = data.text || '[]';
   try {
     const parsed = JSON.parse(text);
     if (Array.isArray(parsed)) {
@@ -95,6 +72,205 @@ Do NOT include markdown formatting or commentary.`;
     console.error('Failed to parse AI detected bubbles JSON', err);
   }
   return [];
+};
+
+/**
+ * High-Precision Gemini AI Bubble Detector for both standard Manga pages and Long Webtoon strips.
+ * Automatically uses the server Gemini API (with optional key rotation from getAiSettings())
+ * and slices tall Webtoon images into overlapping slices so Gemini Vision never squishes coordinates.
+ */
+export const detectPageSpeechBubblesWithGemini = async (
+  imageUrl: string,
+  readingMode: 'manga' | 'webtoon' = 'webtoon',
+  preferredKeyIndex: number = 0
+): Promise<DetectedBubble[]> => {
+  const aiSettings = getAiSettings();
+  const validKeys = aiSettings.apiKeys.map(k => k.trim()).filter(Boolean);
+  if (validKeys.length === 0) {
+    // Empty string signals server to use its configured GEMINI_API_KEY
+    validKeys.push('');
+  }
+
+  const selectedModel = (aiSettings.ocrModel && aiSettings.ocrModel.trim()) || (aiSettings.translateModel && aiSettings.translateModel.trim()) || 'gemini-3.1-flash-lite';
+
+  // Load image into HTMLImageElement to inspect dimensions and slice if tall
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    if (!imageUrl.startsWith('blob:') && !imageUrl.startsWith('data:')) {
+      el.crossOrigin = 'Anonymous';
+    }
+    el.onload = () => resolve(el);
+    el.onerror = (e) => reject(e);
+    el.src = imageUrl;
+  });
+
+  const natW = img.naturalWidth || img.width;
+  const natH = img.naturalHeight || img.height;
+  if (!natW || !natH) return [];
+
+  // Target width max 900px for crisp text visibility and fast upload
+  const scale = Math.min(1, 900 / natW);
+  const targetW = Math.max(1, Math.round(natW * scale));
+  const targetH = Math.max(1, Math.round(natH * scale));
+
+  // If tall webtoon strip (height > 2.2x width), slice into chunks of ~1600px height with 240px overlap
+  const maxSliceH = Math.round(targetW * 2.0);
+  const overlapH = Math.round(targetW * 0.28);
+
+  interface ImageSlice {
+    topPx: number;
+    heightPx: number;
+    base64: string;
+  }
+
+  const slices: ImageSlice[] = [];
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return [];
+
+  if (targetH <= maxSliceH * 1.15) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    slices.push({
+      topPx: 0,
+      heightPx: targetH,
+      base64: dataUrl.split(',')[1] || ''
+    });
+  } else {
+    for (let y = 0; y < targetH; y += (maxSliceH - overlapH)) {
+      const sliceH = Math.min(maxSliceH, targetH - y);
+      if (sliceH < 80) break;
+      canvas.width = targetW;
+      canvas.height = sliceH;
+      ctx.clearRect(0, 0, targetW, sliceH);
+      ctx.drawImage(
+        img,
+        0,
+        Math.round(y / scale),
+        natW,
+        Math.round(sliceH / scale),
+        0,
+        0,
+        targetW,
+        sliceH
+      );
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+      slices.push({
+        topPx: y,
+        heightPx: sliceH,
+        base64: dataUrl.split(',')[1] || ''
+      });
+      if (y + sliceH >= targetH) break;
+    }
+  }
+
+  const allRawBubbles: DetectedBubble[] = [];
+
+  for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+    const slice = slices[sIdx];
+    let keyIdx = (preferredKeyIndex + sIdx) % validKeys.length;
+    let attempts = 0;
+    const maxAttempts = Math.max(validKeys.length, 2);
+    let sliceBubbles: DetectedBubble[] = [];
+
+    while (attempts < maxAttempts) {
+      const apiKey = validKeys[keyIdx];
+      try {
+        const prompt = `You are an expert Manga/Webtoon Typesetter AI.
+Detect every speech bubble, narration box, and thought bubble containing dialogue text in this image.
+IGNORE background sound effects (SFX) drawn directly on artwork, watermarks, or empty artwork areas.
+For each speech bubble/dialogue box, return the EXACT visual center of the text area inside the bubble:
+- x: Center X coordinate as a percentage of image width (0 to 100)
+- y: Center Y coordinate as a percentage of THIS image slice's height (0 to 100)
+- width: Width of the bubble as a percentage of image width (5 to 90)
+- height: Height of the bubble as a percentage of THIS image slice's height (2 to 90)
+
+Return ONLY a JSON array of objects.`;
+
+        const res = await fetch('/api/gemini/detect-bubbles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64: slice.base64,
+            mimeType: 'image/jpeg',
+            prompt,
+            model: selectedModel,
+            includeOriginalText: false,
+            apiKey: apiKey || undefined,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.error || 'Failed to detect bubbles');
+        }
+
+        const rawJson = data.text || '[]';
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed)) {
+          sliceBubbles = parsed.map(b => {
+            const localX = Math.max(2, Math.min(98, Number(b.x) || 50));
+            const localY = Math.max(1, Math.min(99, Number(b.y) || 50));
+            const localW = Math.max(6, Math.min(90, Number(b.width) || 20));
+            const localH = Math.max(2, Math.min(90, Number(b.height) || 10));
+
+            // Convert slice-local Y% and Height% to full-page global Y% and Height%
+            const globalYPx = slice.topPx + (localY / 100) * slice.heightPx;
+            const globalYPercent = (globalYPx / targetH) * 100;
+            const globalHPercent = ((localH / 100) * slice.heightPx / targetH) * 100;
+
+            return {
+              x: localX,
+              y: Math.max(0.5, Math.min(99.5, globalYPercent)),
+              width: localW,
+              height: Math.max(1.5, Math.min(95, globalHPercent))
+            };
+          });
+        }
+        break; // Success
+      } catch (err) {
+        console.warn(`AI bubble detect slice ${sIdx + 1} failed on key #${keyIdx + 1}:`, err);
+        attempts++;
+        keyIdx = (keyIdx + 1) % validKeys.length;
+        if (attempts < maxAttempts) {
+          await new Promise(r => setTimeout(r, 800 * attempts));
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    allRawBubbles.push(...sliceBubbles);
+  }
+
+  // Deduplicate bubbles detected in overlapping regions between slices
+  const aspectHOverW = targetH / targetW;
+  const deduplicated: DetectedBubble[] = [];
+
+  for (const cand of allRawBubbles) {
+    const isDuplicate = deduplicated.some(existing => {
+      const dx = Math.abs(existing.x - cand.x);
+      const dyNormalized = Math.abs(existing.y - cand.y) * aspectHOverW;
+      return dx < Math.max(7, (existing.width + cand.width) * 0.32) &&
+             dyNormalized < Math.max(7, ((existing.height + cand.height) * aspectHOverW) * 0.35);
+    });
+    if (!isDuplicate) {
+      deduplicated.push(cand);
+    }
+  }
+
+  // Sort in reading order
+  deduplicated.sort((a, b) => {
+    const dyNormalized = (a.y - b.y) * aspectHOverW;
+    if (Math.abs(dyNormalized) > 8) {
+      return a.y - b.y;
+    }
+    return readingMode === 'manga' ? (b.x - a.x) : (a.x - b.x);
+  });
+
+  return deduplicated;
 };
 
 export interface AiSettings {
@@ -273,7 +449,8 @@ export const translateChapterWithGemini = async (
 ): Promise<TranslationResult> => {
   const validKeys = settings.apiKeys.map(k => k.trim()).filter(Boolean);
   if (validKeys.length === 0) {
-    throw new Error('No Gemini API key configured. Please add at least one key in Settings.');
+    // Use server-side GEMINI_API_KEY when no custom keys are stored in client settings
+    validKeys.push('');
   }
 
   if (!chapter.file) {
@@ -385,21 +562,24 @@ Page : <pageNumber>
 Do NOT include markdown commentary, conversational intros, or explanations.`;
 
         const ocrSelectedModel = (settings.ocrModel && settings.ocrModel.trim()) || 'gemini-3.1-flash-lite';
-        const ai = new GoogleGenAI({ apiKey });
-        const response = await ai.models.generateContent({
-          model: ocrSelectedModel,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                { text: promptText },
-                ...imageParts
-              ]
-            }
-          ]
+        const res = await fetch('/api/gemini/ocr-batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            promptText,
+            imageParts,
+            model: ocrSelectedModel,
+            apiKey: apiKey || undefined,
+          }),
+          signal: abortSignal,
         });
 
-        const outputText = response.text || '';
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.error || 'OCR request failed on server');
+        }
+
+        const outputText = data.text || '';
         parseOcrBatchOutput(outputText, batch.startPageNum, batch.pageNames.length, ocrResultsByPage);
 
         completedBatchesCount++;

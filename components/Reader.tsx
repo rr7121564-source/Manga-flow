@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
 import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit2, Undo2, Redo2, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, Wand2, Italic, Copy, ChevronLeft, ChevronRight, Type, Bold, Lock, Unlock, Circle, Square, CaseSensitive, Upload, Plus, Star, Move, Eraser, Trash2, ArrowRight, SkipForward, SkipBack, PenTool, Sparkles, Check, Palette, Ghost, WrapText, Minimize, ChevronDown, ChevronUp, Languages, AlertTriangle, List, Home, SlidersHorizontal, FoldVertical, UnfoldVertical, Scissors, MousePointerClick, Globe, Shapes, Cloud, Zap, Sun, MessageCircle, MoreHorizontal, Search, Replace } from 'lucide-react';
-import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine } from '../types';
+import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine, BubbleSelection } from '../types';
 import { getImageBlob, getZipFileNames } from '../services/zipService';
 import { detectBubbleArea } from '../services/magicWand';
 import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap } from '../utils';
@@ -8,6 +8,7 @@ import { getAiSettings, saveAiSettings } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
 import { loadAllFontsToDocument, saveFont, saveWebFont, parseFontLinkInput, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
+import { detectDialoguesOnPageWithTesseract, AutoMarkProgress } from '../services/ocrAutoMarkService';
 
 // --- Memoized Page Component ---
 const PageItem = React.memo(({ 
@@ -50,7 +51,10 @@ const PageItem = React.memo(({
     filterString,
     removePageGap,
     isScrambleModeOn = false,
-    scriptLines = []
+    scriptLines = [],
+    bubbleSelections = [],
+    isMarkerModeOn = false,
+    onMarkerClick
 }: any) => {
     
     const containerRef = useRef<HTMLDivElement>(null);
@@ -317,6 +321,48 @@ const PageItem = React.memo(({
                             scriptLines={scriptLines}
                         />
                     ))}
+
+                    {/* Dialogue Bounding Rectangles & Serial Markers (Below placed dialogues at zIndex: 8) */}
+                    {bubbleSelections?.map((marker: BubbleSelection) => {
+                        const invScale = scale && scale > 0.25 ? Math.min(2.0, Math.max(0.65, 1 / Math.sqrt(scale))) : 1;
+                        const rectW = Math.max(3, marker.width || 14);
+                        const rectH = Math.max(1.6, marker.height || 5);
+                        return (
+                            <div
+                                key={marker.id}
+                                data-marker-id={marker.id}
+                                onClick={(e) => {
+                                    if (isMarkerModeOn && onMarkerClick) {
+                                        e.stopPropagation();
+                                        onMarkerClick(pageName, marker.id);
+                                    }
+                                }}
+                                style={{
+                                    left: `${marker.x}%`,
+                                    top: `${marker.y}%`,
+                                    width: `${rectW}%`,
+                                    height: `${rectH}%`,
+                                    transform: 'translate(-50%, -50%)',
+                                    zIndex: 8,
+                                    backgroundColor: 'rgba(99, 102, 241, 0.14)',
+                                    borderColor: '#6366F1',
+                                    borderWidth: '2px',
+                                    borderStyle: 'solid',
+                                    boxShadow: '0 0 0 1px rgba(255, 255, 255, 0.55)',
+                                }}
+                                className={`absolute select-none rounded-md ${isMarkerModeOn ? 'pointer-events-auto cursor-pointer active:opacity-75 transition-opacity' : 'pointer-events-none'}`}
+                            >
+                                <div
+                                    style={{
+                                        transform: `translate(-45%, -45%) scale(${invScale})`,
+                                    }}
+                                    className="absolute top-0 left-0 min-w-[20px] h-5 px-1 rounded-full bg-[#6366F1] border border-white text-white font-extrabold text-[10px] font-mono flex items-center justify-center shadow-md shadow-black/50"
+                                >
+                                    {marker.number}
+                                </div>
+                            </div>
+                        );
+                    })}
                 </div>
             ) : (
                 <div className="w-full flex flex-col items-center justify-center text-gray-600 bg-gray-900 gap-4 border-b border-gray-800" style={{ minHeight: '80vh' }}>
@@ -345,7 +391,9 @@ const PageItem = React.memo(({
         prev.filterString === next.filterString &&
         prev.removePageGap === next.removePageGap &&
         prev.isScrambleModeOn === next.isScrambleModeOn &&
-        prev.scriptLines === next.scriptLines
+        prev.scriptLines === next.scriptLines &&
+        prev.bubbleSelections === next.bubbleSelections &&
+        prev.isMarkerModeOn === next.isMarkerModeOn
     );
 });
 
@@ -842,6 +890,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   // Content State
   const [placedTexts, setPlacedTexts] = useState<Record<string, PlacedDialogue[]>>(chapter.placedTexts || {});
   const [drawings, setDrawings] = useState<Record<string, PenStroke[]>>(chapter.drawings || {});
+  const [bubbleSelections, setBubbleSelections] = useState<Record<string, BubbleSelection[]>>(chapter.bubbleSelections || {});
+  const bubbleSelectionsRef = useRef<Record<string, BubbleSelection[]>>(chapter.bubbleSelections || {});
+  const [isMarkerModeOn, setIsMarkerModeOn] = useState<boolean>(false);
   
   // Tools
   const [isDrawingMode, setIsDrawingMode] = useState(false); 
@@ -1354,9 +1405,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   // History - Initialized from Chapter Data
   const [history, setHistory] = useState<HistoryState[]>(
-      chapter.history || [{ texts: chapter.placedTexts || {}, drawings: chapter.drawings || {} }]
+      chapter.history || [{ texts: chapter.placedTexts || {}, drawings: chapter.drawings || {}, bubbleSelections: chapter.bubbleSelections || {} }]
   );
   const [historyIndex, setHistoryIndex] = useState(chapter.historyIndex || 0);
+  const [showClearMarkersConfirm, setShowClearMarkersConfirm] = useState(false);
+  const markerLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markerLongPressHandledRef = useRef<boolean>(false);
+  const [isAutoMarking, setIsAutoMarking] = useState<boolean>(false);
+  const [autoMarkProgress, setAutoMarkProgress] = useState<AutoMarkProgress | null>(null);
+  const cancelAutoMarkRef = useRef<boolean>(false);
 
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [selectedPageName, setSelectedPageName] = useState<string | null>(null);
@@ -1658,12 +1715,18 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     });
   }, [defaultFontSize, defaultStrokeWidth, defaultBgColor, defaultPaddingX, defaultPaddingY, defaultFontStyle, defaultFontWeight, defaultFontFamily, defaultLineHeight, defaultShape, defaultLineWrap, defaultTextAlign, presets, activePresetId, defaultTextCase]);
 
+  useEffect(() => {
+      bubbleSelectionsRef.current = bubbleSelections;
+      onUpdateChapter(chapter.id, { bubbleSelections });
+  }, [bubbleSelections, chapter.id, onUpdateChapter]);
+
   // Persist History on Unmount
   useEffect(() => {
       return () => {
           onUpdateChapter(chapter.id, { 
               placedTexts: placedTextsRef.current, 
               drawings: drawingsRef.current, 
+              bubbleSelections: bubbleSelectionsRef.current,
               lastScriptIndex: scriptIndexRef.current,
               history: historyRef.current, // Save stack
               historyIndex: historyIndexRef.current // Save position
@@ -2381,20 +2444,47 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
   };
 
-  const addToHistory = React.useCallback((newTexts: Record<string, PlacedDialogue[]>, newDrawings: Record<string, PenStroke[]>) => { 
+  const addToHistory = React.useCallback((newTexts: Record<string, PlacedDialogue[]>, newDrawings: Record<string, PenStroke[]>, newBubbles?: Record<string, BubbleSelection[]>) => { 
       const currentHistory = historyRef.current;
       const currentIndex = historyIndexRef.current;
+      const bubblesToSave = newBubbles !== undefined ? newBubbles : bubbleSelectionsRef.current;
 
       const newHistory = currentHistory.slice(0, currentIndex + 1); 
-      newHistory.push({ texts: newTexts, drawings: newDrawings }); 
-      if (newHistory.length > 20) {
+      newHistory.push({ texts: newTexts, drawings: newDrawings, bubbleSelections: bubblesToSave }); 
+      if (newHistory.length > 30) {
           newHistory.shift();
       }
       setHistory(newHistory); 
       setHistoryIndex(newHistory.length - 1); 
   }, []);
-  const handleUndo = () => { if (historyIndex > 0) { const newIndex = historyIndex - 1; setHistoryIndex(newIndex); setPlacedTexts(history[newIndex].texts); setDrawings(history[newIndex].drawings); setSelectedTextId(null); } };
-  const handleRedo = () => { if (historyIndex < history.length - 1) { const newIndex = historyIndex + 1; setHistoryIndex(newIndex); setPlacedTexts(history[newIndex].texts); setDrawings(history[newIndex].drawings); setSelectedTextId(null); } };
+  const handleUndo = () => { 
+      if (historyIndex > 0) { 
+          const newIndex = historyIndex - 1; 
+          const targetState = history[newIndex];
+          setHistoryIndex(newIndex); 
+          setPlacedTexts(targetState.texts); 
+          setDrawings(targetState.drawings); 
+          if (targetState.bubbleSelections !== undefined) {
+              bubbleSelectionsRef.current = targetState.bubbleSelections;
+              setBubbleSelections(targetState.bubbleSelections);
+          }
+          setSelectedTextId(null); 
+      } 
+  };
+  const handleRedo = () => { 
+      if (historyIndex < history.length - 1) { 
+          const newIndex = historyIndex + 1; 
+          const targetState = history[newIndex];
+          setHistoryIndex(newIndex); 
+          setPlacedTexts(targetState.texts); 
+          setDrawings(targetState.drawings); 
+          if (targetState.bubbleSelections !== undefined) {
+              bubbleSelectionsRef.current = targetState.bubbleSelections;
+              setBubbleSelections(targetState.bubbleSelections);
+          }
+          setSelectedTextId(null); 
+      } 
+  };
   const updateScriptWithHistory = (newScript: ScriptLine[]) => { const cleanedScript = filterAndRenumberScriptLines(newScript); const newHistory = scriptHistory.slice(0, scriptHistoryIndex + 1); newHistory.push(cleanedScript); setScriptHistory(newHistory); setScriptHistoryIndex(newHistory.length - 1); setScriptLines(cleanedScript); onUpdateChapter(chapter.id, { script: cleanedScript }); };
   const handleScriptUndo = () => { if (scriptHistoryIndex > 0) { const newIndex = scriptHistoryIndex - 1; setScriptHistoryIndex(newIndex); setScriptLines(scriptHistory[newIndex]); onUpdateChapter(chapter.id, { script: scriptHistory[newIndex] }); } };
   const handleScriptRedo = () => { if (scriptHistoryIndex < scriptHistory.length - 1) { const newIndex = scriptHistoryIndex + 1; setScriptHistoryIndex(newIndex); setScriptLines(scriptHistory[newIndex]); onUpdateChapter(chapter.id, { script: scriptHistory[newIndex] }); } };
@@ -3048,9 +3138,452 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
   };
 
+  const jumpToMarker = (marker: BubbleSelection) => {
+      const container = containerRef.current;
+      const content = contentRef.current;
+      if (!container || !content) return;
+
+      const currentScale = viewStateRef.current.scale || scale || 1;
+      const currentTx = viewStateRef.current.translate.x;
+      const currentTy = viewStateRef.current.translate.y;
+      const currentRot = viewStateRef.current.rotation || 0;
+
+      if (mode === 'manga') {
+          const targetIdx = allPages.indexOf(marker.pageName);
+          if (targetIdx !== -1 && targetIdx !== currentPageIndex) {
+              setCurrentPageIndex(targetIdx);
+          }
+          setTimeout(() => {
+              const pageEl = pageRefs.current[marker.pageName];
+              const cont = containerRef.current;
+              const cnt = contentRef.current;
+              if (!pageEl || !cont || !cnt) return;
+
+              const containerRect = cont.getBoundingClientRect();
+              const pageRect = pageEl.getBoundingClientRect();
+
+              const targetScreenX = pageRect.left + (marker.x / 100) * pageRect.width;
+              const targetScreenY = pageRect.top + (marker.y / 100) * pageRect.height;
+
+              const centerScreenX = containerRect.left + containerRect.width / 2;
+              const centerScreenY = containerRect.top + containerRect.height / 2;
+
+              const s = viewStateRef.current.scale || 1;
+              if (Math.abs(s - 1) > 0.01 || Math.abs(viewStateRef.current.translate.x) > 1 || Math.abs(viewStateRef.current.translate.y) > 1) {
+                  const newTx = viewStateRef.current.translate.x + (centerScreenX - targetScreenX);
+                  const newTy = viewStateRef.current.translate.y + (centerScreenY - targetScreenY);
+                  viewStateRef.current = { scale: s, translate: { x: newTx, y: newTy }, rotation: currentRot };
+                  setTranslate({ x: newTx, y: newTy });
+                  cnt.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+                  cnt.style.transform = `translate3d(${newTx}px, ${newTy}px, 0px) scale(${s}) rotate(${currentRot}deg)`;
+                  setTimeout(() => {
+                      if (contentRef.current) contentRef.current.style.transition = 'none';
+                  }, 300);
+              }
+          }, 50);
+          return;
+      }
+
+      // Webtoon mode: preserve exact zoom scale & horizontal pan if zoomed, or smooth scroll if scale === 1
+      const pageEl = pageRefs.current[marker.pageName];
+      if (!pageEl) return;
+
+      const containerRect = container.getBoundingClientRect();
+      const pageRect = pageEl.getBoundingClientRect();
+
+      const targetScreenY = pageRect.top + (marker.y / 100) * pageRect.height;
+      const desiredScreenY = containerRect.top + containerRect.height * 0.42;
+      const deltaScreenY = targetScreenY - desiredScreenY;
+
+      const isZoomedOrTranslated = Math.abs(currentScale - 1) > 0.01 || Math.abs(currentTy) > 1 || Math.abs(currentTx) > 1;
+
+      if (isZoomedOrTranslated) {
+          let newTx = currentTx;
+          if (currentScale > 1.05) {
+              const targetScreenX = pageRect.left + (marker.x / 100) * pageRect.width;
+              const desiredScreenX = containerRect.left + containerRect.width / 2;
+              newTx = currentTx - (targetScreenX - desiredScreenX);
+          }
+          const newTy = currentTy - deltaScreenY;
+          viewStateRef.current = { scale: currentScale, translate: { x: newTx, y: newTy }, rotation: currentRot };
+          setTranslate({ x: newTx, y: newTy });
+          content.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+          content.style.transform = `translate3d(${newTx}px, ${newTy}px, 0px) scale(${currentScale}) rotate(${currentRot}deg)`;
+          setTimeout(() => {
+              if (contentRef.current) contentRef.current.style.transition = 'none';
+          }, 300);
+      } else {
+          container.scrollBy({
+              top: deltaScreenY,
+              behavior: 'smooth'
+          });
+      }
+  };
+
+  const handleRemoveAndRenumberMarker = React.useCallback((pageName: string, markerId: string) => {
+      if (clickTimeoutRef.current) {
+          clearTimeout(clickTimeoutRef.current);
+          clickTimeoutRef.current = null;
+      }
+
+      const currentMap = bubbleSelectionsRef.current || {};
+      const allMarkers: BubbleSelection[] = [];
+      Object.values(currentMap).forEach(arr => {
+          if (Array.isArray(arr)) {
+              arr.forEach(m => {
+                  if (m.id !== markerId) {
+                      allMarkers.push({ ...m });
+                  }
+              });
+          }
+      });
+
+      // Renumber sequentially 1, 2, 3...
+      allMarkers.sort((a, b) => a.number - b.number);
+      allMarkers.forEach((m, idx) => {
+          m.number = idx + 1;
+      });
+
+      const updatedMap: Record<string, BubbleSelection[]> = {};
+      allMarkers.forEach(m => {
+          if (!updatedMap[m.pageName]) updatedMap[m.pageName] = [];
+          updatedMap[m.pageName].push(m);
+      });
+
+      bubbleSelectionsRef.current = updatedMap;
+      setBubbleSelections(updatedMap);
+      addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
+  }, [addToHistory]);
+
+  const handleClearAllMarkers = () => {
+      const emptyMap: Record<string, BubbleSelection[]> = {};
+      bubbleSelectionsRef.current = emptyMap;
+      setBubbleSelections(emptyMap);
+      addToHistory(placedTextsRef.current, drawingsRef.current, emptyMap);
+      setShowClearMarkersConfirm(false);
+      setShowImportToast("All circle markers cleared");
+      setTimeout(() => setShowImportToast(null), 2000);
+  };
+
+  const handleAutoCircleMark = async (scope: 'current' | 'all') => {
+      if (isAutoMarking) return;
+      setShowClearMarkersConfirm(false);
+
+      const targetPages = scope === 'current'
+          ? (allPages[currentPageIndex] ? [allPages[currentPageIndex]] : allPages.slice(0, 1))
+          : allPages;
+
+      if (targetPages.length === 0) return;
+
+      cancelAutoMarkRef.current = false;
+      setIsAutoMarking(true);
+
+      try {
+          const baseMap: Record<string, BubbleSelection[]> = scope === 'all'
+              ? {}
+              : { ...(bubbleSelectionsRef.current || {}) };
+
+          if (scope === 'current' && targetPages[0]) {
+              baseMap[targetPages[0]] = [];
+          }
+
+          let addedCount = 0;
+
+          for (let i = 0; i < targetPages.length; i++) {
+              if (cancelAutoMarkRef.current) break;
+
+              const pageName = targetPages[i];
+              const imgSrc = images[pageName];
+              if (!imgSrc) continue;
+
+              setAutoMarkProgress({
+                  currentPage: i + 1,
+                  totalPages: targetPages.length,
+                  pageName,
+                  pageProgress: 0,
+                  statusText: `Scanning Page ${i + 1} of ${targetPages.length}...`
+              });
+
+              const detectedBoxes = await detectDialoguesOnPageWithTesseract(
+                  imgSrc,
+                  pageName,
+                  mode,
+                  (pct) => {
+                      setAutoMarkProgress({
+                          currentPage: i + 1,
+                          totalPages: targetPages.length,
+                          pageName,
+                          pageProgress: pct,
+                          statusText: `Scanning Page ${i + 1} / ${targetPages.length} (${pct}%)`
+                      });
+                  }
+              );
+
+              if (cancelAutoMarkRef.current) break;
+
+              const existingTextsOnPage = placedTextsRef.current[pageName] || [];
+              const pageSelections: BubbleSelection[] = [];
+
+              for (const box of detectedBoxes) {
+                  // Skip if a placed dialogue already overlaps this detected spot
+                  const alreadyCovered = existingTextsOnPage.some(t =>
+                      Math.hypot(t.x - box.x, t.y - box.y) < 6
+                  );
+                  if (alreadyCovered) continue;
+
+                  pageSelections.push({
+                      id: `auto_marker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                      number: 0, // Assigned in global pass below
+                      x: box.x,
+                      y: box.y,
+                      width: Math.max(6, box.width),
+                      height: Math.max(6, box.height),
+                      pageName
+                  });
+                  addedCount++;
+              }
+
+              baseMap[pageName] = pageSelections;
+          }
+
+          // Global sequential numbering across all pages in page order
+          let serial = 1;
+          const finalMap: Record<string, BubbleSelection[]> = {};
+          for (const pName of allPages) {
+              const list = baseMap[pName] || [];
+              if (list.length > 0) {
+                  finalMap[pName] = list.map(m => ({
+                      ...m,
+                      number: serial++
+                  }));
+              }
+          }
+
+          bubbleSelectionsRef.current = finalMap;
+          setBubbleSelections(finalMap);
+          addToHistory(placedTextsRef.current, drawingsRef.current, finalMap);
+
+          // Turn OFF manual marker mode so user can immediately paste & auto-jump, and jump to Circle #1
+          setIsMarkerModeOn(false);
+
+          const allFinalMarkers: BubbleSelection[] = [];
+          Object.values(finalMap).forEach(arr => {
+              if (Array.isArray(arr)) allFinalMarkers.push(...arr);
+          });
+
+          if (allFinalMarkers.length > 0) {
+              allFinalMarkers.sort((a, b) => a.number - b.number);
+              const firstMarker = allFinalMarkers[0];
+              if (firstMarker) {
+                  setTimeout(() => {
+                      jumpToMarker(firstMarker);
+                  }, 80);
+              }
+          }
+
+          setShowImportToast(
+              addedCount > 0
+                  ? `✨ Auto-marked ${addedCount} dialogue${addedCount > 1 ? 's' : ''}!`
+                  : `No dialogues detected on ${scope === 'current' ? 'this page' : 'pages'}`
+          );
+          setTimeout(() => setShowImportToast(null), 2800);
+      } catch (err) {
+          console.error('Tesseract Auto-Mark Error:', err);
+          setShowImportToast('Auto-mark scan failed. Please try again.');
+          setTimeout(() => setShowImportToast(null), 2800);
+      } finally {
+          setIsAutoMarking(false);
+          setAutoMarkProgress(null);
+      }
+  };
+
+  const processMarkerDeselectionAndJump = (deselectedDialogue: PlacedDialogue | null | undefined, deselectedPageName: string | null) => {
+      if (!deselectedDialogue || !deselectedPageName || !deselectedDialogue.text) return;
+
+      const currentMap = bubbleSelectionsRef.current || {};
+      const pageMarkers = currentMap[deselectedPageName] || [];
+      if (pageMarkers.length === 0) return;
+
+      // Check if the dialogue actually touches/overlaps any circle marker on this page
+      let matchedMarker: BubbleSelection | null = null;
+      let minDistance = Infinity;
+
+      const pageEl = pageRefs.current[deselectedPageName];
+      const textEl = pageEl?.querySelector(`[data-text-id="${deselectedDialogue.id}"]`) as HTMLElement | null;
+      const shapeEl = (textEl?.querySelector('.background-shape') as HTMLElement | null) || textEl;
+
+      if (pageEl && shapeEl) {
+          const pageRect = pageEl.getBoundingClientRect();
+          const boxRect = shapeEl.getBoundingClientRect();
+          if (pageRect.width > 0 && pageRect.height > 0) {
+              for (const m of pageMarkers) {
+                  const mHalfW = (Math.max(3, m.width || 14) / 200) * pageRect.width + 6;
+                  const mHalfH = (Math.max(1.6, m.height || 5) / 200) * pageRect.height + 6;
+                  const markerScreenX = pageRect.left + (m.x / 100) * pageRect.width;
+                  const markerScreenY = pageRect.top + (m.y / 100) * pageRect.height;
+
+                  const mLeft = markerScreenX - mHalfW;
+                  const mRight = markerScreenX + mHalfW;
+                  const mTop = markerScreenY - mHalfH;
+                  const mBottom = markerScreenY + mHalfH;
+
+                  const touchesX = mRight >= boxRect.left && mLeft <= boxRect.right;
+                  const touchesY = mBottom >= boxRect.top && mTop <= boxRect.bottom;
+
+                  if (touchesX && touchesY) {
+                      const dist = Math.hypot(m.x - deselectedDialogue.x, m.y - deselectedDialogue.y);
+                      if (dist < minDistance) {
+                          minDistance = dist;
+                          matchedMarker = m;
+                      }
+                  }
+              }
+          }
+      } else {
+          // Fallback bounding box check in percentage coordinates
+          const dHalfW = ((deselectedDialogue.width || 22) * (deselectedDialogue.scale || 1)) / 2;
+          const dHalfH = ((deselectedDialogue.height || 8) * (deselectedDialogue.scale || 1)) / 2;
+          for (const m of pageMarkers) {
+              const mHalfW = Math.max(3, m.width || 14) / 2 + 1.5;
+              const mHalfH = Math.max(1.6, m.height || 5) / 2 + 1.5;
+              const dx = Math.abs(m.x - deselectedDialogue.x);
+              const dy = Math.abs(m.y - deselectedDialogue.y);
+              if (dx <= dHalfW + mHalfW && dy <= dHalfH + mHalfH) {
+                  const dist = Math.hypot(dx, dy);
+                  if (dist < minDistance) {
+                      minDistance = dist;
+                      matchedMarker = m;
+                  }
+              }
+          }
+      }
+
+      // Only remove and jump if the dialogue actually touches a marker rectangle!
+      if (!matchedMarker) return;
+
+      const removedNumber = matchedMarker.number;
+      const removedId = matchedMarker.id;
+
+      // Remove this marker rectangle
+      const updatedPageMarkers = pageMarkers.filter(m => m.id !== removedId);
+      const updatedMap: Record<string, BubbleSelection[]> = {
+          ...currentMap,
+          [deselectedPageName]: updatedPageMarkers
+      };
+
+      bubbleSelectionsRef.current = updatedMap;
+      setBubbleSelections(updatedMap);
+      addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
+
+      // Find the next numbered marker across all pages
+      const allRemaining: BubbleSelection[] = [];
+      Object.values(updatedMap).forEach(arr => {
+          if (Array.isArray(arr)) allRemaining.push(...arr);
+      });
+
+      if (allRemaining.length === 0) return;
+
+      allRemaining.sort((a, b) => a.number - b.number);
+      const nextMarker = allRemaining.find(m => m.number > removedNumber) || allRemaining[0];
+
+      if (nextMarker) {
+          jumpToMarker(nextMarker);
+      }
+  };
+
   const handleImageClick = async (e: React.MouseEvent, pageName: string) => {
       // Logic for deselection: If we were dragging text, don't deselect.
       if (gestureState.current.isDragging || gestureState.current.isPinching || gestureState.current.isDraggingText || (gestureState.current as any).justFinishedDragging || isDrawingMode) return;
+
+      // Numbered Rectangle Marker Mode: Add sequential numbered rectangle on tap, or remove & renumber if tapping an existing rectangle
+      if (isMarkerModeOn) {
+          if (clickTimeoutRef.current) {
+              clearTimeout(clickTimeoutRef.current);
+              clickTimeoutRef.current = null;
+          }
+          if (selectedTextId) {
+              setSelectedTextId(null);
+              setSelectedPageName(null);
+          }
+          const rect = e.currentTarget.getBoundingClientRect();
+          const xPercent = ((e.clientX - rect.left) / rect.width) * 100;
+          const yPercent = ((e.clientY - rect.top) / rect.height) * 100;
+
+          const currentMap = bubbleSelectionsRef.current || {};
+          const pageMarkers = currentMap[pageName] || [];
+
+          // Check if user tapped inside or very close to an existing marker rectangle on this page to remove it
+          let hitMarker: BubbleSelection | null = null;
+          let closestHitDist = Infinity;
+
+          for (const m of pageMarkers) {
+              const mHalfW = Math.max(3, m.width || 14) / 2 + 1.5;
+              const mHalfH = Math.max(1.6, m.height || 5) / 2 + 1.5;
+              const dx = Math.abs(m.x - xPercent);
+              const dy = Math.abs(m.y - yPercent);
+              if (dx <= mHalfW && dy <= mHalfH) {
+                  const dist = Math.hypot(dx, dy);
+                  if (dist < closestHitDist) {
+                      closestHitDist = dist;
+                      hitMarker = m;
+                  }
+              }
+          }
+
+          if (hitMarker) {
+              handleRemoveAndRenumberMarker(pageName, hitMarker.id);
+              return;
+          }
+
+          let maxNum = 0;
+          Object.values(currentMap).forEach(arr => {
+              if (Array.isArray(arr)) {
+                  arr.forEach(m => {
+                      if (m.number > maxNum) maxNum = m.number;
+                  });
+              }
+          });
+
+          // Try to detect tight bubble/dialogue bounds around the manual tap if possible
+          let boxX = xPercent;
+          let boxY = yPercent;
+          let boxW = 16;
+          let boxH = 5.5;
+
+          try {
+              const imgSrc = images[pageName];
+              if (imgSrc) {
+                  const detected = await detectBubbleArea(imgSrc, xPercent, yPercent);
+                  if (detected && detected.width >= 3 && detected.width <= 75 && detected.height >= 1.5 && detected.height <= 65) {
+                      boxX = detected.x;
+                      boxY = detected.y;
+                      boxW = Math.max(5, detected.width * 0.82);
+                      boxH = Math.max(2.2, detected.height * 0.72);
+                  }
+              }
+          } catch {}
+
+          const newMarker: BubbleSelection = {
+              id: `marker_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              number: maxNum + 1,
+              x: boxX,
+              y: boxY,
+              width: boxW,
+              height: boxH,
+              pageName
+          };
+
+          const updatedMap: Record<string, BubbleSelection[]> = {
+              ...currentMap,
+              [pageName]: [...pageMarkers, newMarker]
+          };
+
+          bubbleSelectionsRef.current = updatedMap;
+          setBubbleSelections(updatedMap);
+          addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
+          return;
+      }
+
       if (selectedTextId) {
           const selectedText = selectedPageName ? placedTextsRef.current[selectedPageName]?.find(t => t.id === selectedTextId) : null;
           const isShape = selectedText && (selectedText.isShape || selectedText.text === "");
@@ -3166,9 +3699,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               return;
           }
 
+          const deselectedDialogue = selectedText;
+          const deselectedPage = selectedPageName;
+
           setSelectedTextId(null); 
           setSelectedPageName(null); 
           setIsTextToolsMinimized(true); 
+
+          processMarkerDeselectionAndJump(deselectedDialogue, deselectedPage);
           return; 
       }
       const rect = e.currentTarget.getBoundingClientRect();
@@ -3333,7 +3871,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const handleImageDoubleClick = (e: React.MouseEvent, pageName: string) => { 
-      if (isDrawingMode) return; 
+      if (isDrawingMode || isMarkerModeOn) return; 
       if (clickTimeoutRef.current) { clearTimeout(clickTimeoutRef.current); clickTimeoutRef.current = null; } 
       const rect = e.currentTarget.getBoundingClientRect(); 
       const x = ((e.clientX - rect.left) / rect.width) * 100; 
@@ -4268,7 +4806,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
 
     // Long Press Detection (Anywhere on screen to activate Lasso Tool)
-    if (pointers.length === 1 && !isEyedropperMode && (!isDrawingMode || activeTool !== 'lasso') && !target.closest('button, input, select, textarea, .control-handle, [data-pill="true"]')) {
+    if (pointers.length === 1 && !isMarkerModeOn && !isEyedropperMode && (!isDrawingMode || activeTool !== 'lasso') && !target.closest('button, input, select, textarea, .control-handle, [data-pill="true"]')) {
         const pageEl = target.closest('[data-page-name]') as HTMLElement;
         const pageName = pageEl?.getAttribute('data-page-name') || allPages[currentPageIndex] || allPages[0] || '';
         if (gestureState.current.longPressTimer) clearTimeout(gestureState.current.longPressTimer);
@@ -4985,6 +5523,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   setIsDrawingMode(false);
                                   setShowDrawSettings(false);
                               } else {
+                                  setIsMarkerModeOn(false);
                                   setIsDrawingMode(true);
                                   setActiveTool('lasso');
                                   setShowDrawSettings(false);
@@ -4994,6 +5533,79 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           title="Drawing Brush (Hold for settings)"
                       >
                           <PenTool className="w-5 h-5" />
+                      </button>
+                      <button 
+                          onPointerDown={(e) => {
+                              e.stopPropagation();
+                              markerLongPressHandledRef.current = false;
+                              if (markerLongPressTimerRef.current) clearTimeout(markerLongPressTimerRef.current);
+                              markerLongPressTimerRef.current = setTimeout(() => {
+                                  markerLongPressHandledRef.current = true;
+                                  if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                                      try { navigator.vibrate(45); } catch {}
+                                  }
+                                  setShowClearMarkersConfirm(true);
+                              }, 500);
+                          }}
+                          onPointerUp={() => {
+                              if (markerLongPressTimerRef.current) {
+                                  clearTimeout(markerLongPressTimerRef.current);
+                                  markerLongPressTimerRef.current = null;
+                              }
+                          }}
+                          onPointerLeave={() => {
+                              if (markerLongPressTimerRef.current) {
+                                  clearTimeout(markerLongPressTimerRef.current);
+                                  markerLongPressTimerRef.current = null;
+                              }
+                          }}
+                          onClick={(e) => {
+                              e.preventDefault();
+                              if (markerLongPressHandledRef.current) {
+                                  markerLongPressHandledRef.current = false;
+                                  return;
+                              }
+                              const next = !isMarkerModeOn;
+                              setIsMarkerModeOn(next);
+                              if (next) {
+                                  setIsDrawingMode(false);
+                                  setShowDrawSettings(false);
+                                  setIsShapeMode(false);
+                                  setShowAdjustments(false);
+                                  setSelectedTextId(null);
+                                  setSelectedPageName(null);
+                              } else {
+                                  // Turning OFF Marker Mode: Automatically jump to Circle #1 (lowest serial number)
+                                  const allMarkers: BubbleSelection[] = [];
+                                  Object.values(bubbleSelectionsRef.current || {}).forEach(arr => {
+                                      if (Array.isArray(arr)) allMarkers.push(...arr);
+                                  });
+                                  if (allMarkers.length > 0) {
+                                      allMarkers.sort((a, b) => a.number - b.number);
+                                      const firstMarker = allMarkers[0];
+                                      if (firstMarker) {
+                                          setTimeout(() => {
+                                              jumpToMarker(firstMarker);
+                                          }, 40);
+                                      }
+                                  }
+                              }
+                          }} 
+                          className={`p-2 rounded-full transition-all active:scale-95 flex items-center justify-center relative ${isMarkerModeOn ? 'bg-[#6366F1] text-white shadow-md shadow-indigo-600/40 ring-1 ring-indigo-400' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                          title={isMarkerModeOn ? "Circle Marker Mode ON (Click to turn OFF & jump to #1 • Hold to Clear All)" : "Circle Marker Mode OFF (Click to turn ON • Hold to Clear All)"}
+                      >
+                          <span className="text-base leading-none select-none">🎯</span>
+                          {(() => {
+                              const totalMarkers = (Object.values(bubbleSelections) as BubbleSelection[][]).reduce((sum: number, arr: BubbleSelection[]) => sum + (arr?.length || 0), 0);
+                              if (totalMarkers > 0) {
+                                  return (
+                                      <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-indigo-500 border border-white text-[9px] font-extrabold font-mono text-white flex items-center justify-center shadow">
+                                          {totalMarkers}
+                                      </span>
+                                  );
+                              }
+                              return null;
+                          })()}
                       </button>
                       <button 
                           onClick={(e) => {
@@ -5935,6 +6547,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         onNewPreset={() => setIsCreatingPreset(true)}
                         filterString={getPageFilterString(pageName, index)}
                         scriptLines={scriptLines}
+                        bubbleSelections={bubbleSelections[pageName]}
+                        isMarkerModeOn={isMarkerModeOn}
+                        onMarkerClick={handleRemoveAndRenumberMarker}
                     />
                     );
                 })}
@@ -6444,6 +7059,87 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           </div>
                       )}
                   </div>
+              </div>
+          </div>
+      )}
+
+      {/* Circle Marker Options & Tesseract Auto-Mark Modal */}
+      {showClearMarkersConfirm && (
+          <div className="fixed inset-0 z-[3200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md animate-in fade-in" onClick={() => setShowClearMarkersConfirm(false)}>
+              <div 
+                  className="bg-[#111827] w-full max-w-sm rounded-3xl shadow-2xl border border-slate-700 overflow-hidden flex flex-col p-6 text-center animate-in scale-in"
+                  onClick={e => e.stopPropagation()}
+              >
+                  <div className="text-4xl mb-2 select-none">🎯</div>
+                  <h3 className="text-white text-lg font-bold mb-1">Circle Marker & Auto-Mark</h3>
+                  <p className="text-[#94A3B8] text-xs mb-5 leading-relaxed">
+                      PP-OCRv4 (DBNet AI) se bubble ke andar aur bahar ke sabhi dialogues par accurate serial circles lagayein:
+                  </p>
+                  <div className="flex flex-col gap-2.5 mb-3">
+                      <button 
+                          type="button"
+                          onClick={() => handleAutoCircleMark('current')} 
+                          className="w-full min-h-[48px] bg-[#6366F1] hover:bg-indigo-500 text-white rounded-2xl py-3 px-4 font-bold transition-all text-sm flex items-center justify-center gap-2 active:scale-95"
+                      >
+                          <span>⚡</span>
+                          <span>Auto-Mark Current Page</span>
+                      </button>
+                      <button 
+                          type="button"
+                          onClick={() => handleAutoCircleMark('all')} 
+                          className="w-full min-h-[48px] bg-[#8B5CF6] hover:bg-purple-500 text-white rounded-2xl py-3 px-4 font-bold transition-all text-sm flex items-center justify-center gap-2 active:scale-95"
+                      >
+                          <span>🚀</span>
+                          <span>Auto-Mark All Pages ({allPages.length})</span>
+                      </button>
+                      {((Object.values(bubbleSelections) as BubbleSelection[][]).reduce((sum: number, arr: BubbleSelection[]) => sum + (arr?.length || 0), 0)) > 0 && (
+                          <button 
+                              type="button"
+                              onClick={handleClearAllMarkers} 
+                              className="w-full min-h-[48px] bg-red-600/90 hover:bg-red-500 text-white rounded-2xl py-3 px-4 font-bold transition-all text-sm flex items-center justify-center gap-2 active:scale-95"
+                          >
+                              <span>🗑️</span>
+                              <span>Clear All Circles</span>
+                          </button>
+                      )}
+                  </div>
+                  <button 
+                      type="button"
+                      onClick={() => setShowClearMarkersConfirm(false)} 
+                      className="w-full min-h-[48px] bg-[#1E293B] hover:bg-slate-700 text-white rounded-2xl py-3 font-bold transition-all border border-white/10 text-sm active:scale-95"
+                  >
+                      Close
+                  </button>
+              </div>
+          </div>
+      )}
+
+      {/* Tesseract Auto-Mark Progress Overlay */}
+      {isAutoMarking && autoMarkProgress && (
+          <div className="fixed inset-0 z-[3300] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
+              <div className="bg-[#111827] w-full max-w-sm rounded-3xl shadow-2xl border border-slate-700 p-6 flex flex-col items-center text-center">
+                  <div className="text-4xl mb-3 select-none">🔍</div>
+                  <h3 className="text-white text-base font-bold mb-1">Auto-Marking Dialogues...</h3>
+                  <p className="text-[#94A3B8] text-xs font-mono mb-4">
+                      {autoMarkProgress.statusText}
+                  </p>
+                  <div className="w-full h-2.5 bg-[#1E293B] rounded-full overflow-hidden mb-5 border border-white/5">
+                      <div 
+                          className="h-full bg-[#6366F1] transition-all duration-200"
+                          style={{
+                              width: `${Math.min(100, Math.round((((autoMarkProgress.currentPage - 1) + (autoMarkProgress.pageProgress / 100)) / Math.max(1, autoMarkProgress.totalPages)) * 100))}%`
+                          }}
+                      />
+                  </div>
+                  <button
+                      type="button"
+                      onClick={() => {
+                          cancelAutoMarkRef.current = true;
+                      }}
+                      className="w-full min-h-[48px] bg-[#1E293B] hover:bg-slate-700 text-white rounded-2xl py-3 font-bold transition-all border border-white/10 text-sm active:scale-95"
+                  >
+                      ⏹️ Stop Scan
+                  </button>
               </div>
           </div>
       )}

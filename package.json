@@ -11,14 +11,18 @@
   },
   "dependencies": {
     "@google/genai": "^1.48.0",
+    "@gutenye/ocr-browser": "^1.4.9",
+    "@gutenye/ocr-models": "^1.4.2",
     "@tailwindcss/vite": "^4.3.1",
     "jspdf": "^4.2.1",
     "jszip": "^3.10.1",
     "lucide-react": "^0.563.0",
+    "onnxruntime-web": "^1.31.1",
     "pdfjs-dist": "^6.3.289",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "tailwindcss": "^4.3.1"
+    "tailwindcss": "^4.3.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

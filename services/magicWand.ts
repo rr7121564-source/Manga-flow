@@ -410,7 +410,7 @@ export const performInpainting = async (
             // Apply a slight blur to mask edges to blend seams (Optional, using simple box blur on edges)
             // ... (Skipping complex blur for performance, diffusion is usually smooth enough for manga)
 
-            canvas.toBlob((blob) => {
+                    canvas.toBlob((blob) => {
                 if (blob) {
                     const url = URL.createObjectURL(blob);
                     resolve({
@@ -426,5 +426,280 @@ export const performInpainting = async (
             }, 'image/png');
         };
         img.onerror = () => resolve(null);
+    });
+};
+
+export interface DetectedBubbleCandidate {
+    x: number; // Center X %
+    y: number; // Center Y %
+    width: number; // Width %
+    height: number; // Height %
+    isDark: boolean;
+}
+
+/**
+ * Offline Long-Page Virtual Sliding-Window Speech Bubble Detector
+ * Scans Webtoon/Manga pages of any height (including 10,000px - 25,000px strips)
+ * by evaluating enclosed bright/dark regions that contain high-contrast text strokes inside their core.
+ */
+export const autoDetectPageBubbles = async (imageUrl: string): Promise<DetectedBubbleCandidate[]> => {
+    return new Promise((resolve) => {
+        const img = new Image();
+        if (!imageUrl.startsWith('blob:') && !imageUrl.startsWith('data:')) {
+            img.crossOrigin = 'Anonymous';
+        }
+        img.src = imageUrl;
+
+        img.onload = () => {
+            try {
+                const natW = img.naturalWidth || img.width;
+                const natH = img.naturalHeight || img.height;
+                if (!natW || !natH) {
+                    resolve([]);
+                    return;
+                }
+
+                // Scale width to fixed 500px for ultra-fast, consistent morphological scanning across long strips
+                const targetW = Math.min(520, natW);
+                const scaleFactor = targetW / natW;
+                const targetH = Math.max(1, Math.round(natH * scaleFactor));
+
+                const canvas = document.createElement('canvas');
+                canvas.width = targetW;
+                canvas.height = targetH;
+                const ctx = canvas.getContext('2d', { willReadFrequently: true });
+                if (!ctx) {
+                    resolve([]);
+                    return;
+                }
+
+                ctx.drawImage(img, 0, 0, targetW, targetH);
+
+                // Process in virtual chunks of up to 1400px height with 220px overlap so long webtoons never lose accuracy
+                const chunkHeight = 1400;
+                const overlap = 220;
+                const rawCandidates: DetectedBubbleCandidate[] = [];
+
+                for (let chunkTop = 0; chunkTop < targetH; chunkTop += (chunkHeight - overlap)) {
+                    const currentChunkH = Math.min(chunkHeight, targetH - chunkTop);
+                    if (currentChunkH < 40) break;
+
+                    const imgData = ctx.getImageData(0, chunkTop, targetW, currentChunkH);
+                    const data = imgData.data;
+
+                    // Precompute luminance & saturation map for this chunk
+                    const lum = new Uint8Array(targetW * currentChunkH);
+                    const lowSat = new Uint8Array(targetW * currentChunkH);
+
+                    for (let i = 0, p = 0; i < data.length; i += 4, p++) {
+                        const r = data[i];
+                        const g = data[i + 1];
+                        const b = data[i + 2];
+                        lum[p] = (r * 299 + g * 587 + b * 114) / 1000;
+                        const maxC = Math.max(r, g, b);
+                        const minC = Math.min(r, g, b);
+                        lowSat[p] = (maxC - minC) < 28 ? 1 : 0;
+                    }
+
+                    const visited = new Uint8Array(targetW * currentChunkH);
+                    const stepX = Math.max(4, Math.floor(targetW / 48));
+                    const stepY = Math.max(4, Math.floor(targetW / 48));
+
+                    // Reusable BFS queue
+                    const queueX = new Int32Array(targetW * currentChunkH);
+                    const queueY = new Int32Array(targetW * currentChunkH);
+
+                    for (let sy = 10; sy < currentChunkH - 10; sy += stepY) {
+                        for (let sx = 12; sx < targetW - 12; sx += stepX) {
+                            const startIdx = sy * targetW + sx;
+                            if (visited[startIdx]) continue;
+
+                            // Must be a clean neutral bright white bubble pixel (lum >= 238, low saturation)
+                            if (lum[startIdx] < 238 || !lowSat[startIdx]) continue;
+
+                            let head = 0;
+                            let tail = 0;
+                            queueX[tail] = sx;
+                            queueY[tail] = sy;
+                            tail++;
+                            visited[startIdx] = 1;
+
+                            let minX = sx, maxX = sx, minY = sy, maxY = sy;
+                            let touchesLeftRight = false;
+                            let touchesChunkTopBottom = false;
+                            const maxBubblePixels = Math.floor(targetW * targetW * 0.55);
+
+                            while (head < tail) {
+                                const cx = queueX[head];
+                                const cy = queueY[head];
+                                head++;
+
+                                if (cx < minX) minX = cx;
+                                if (cx > maxX) maxX = cx;
+                                if (cy < minY) minY = cy;
+                                if (cy > maxY) maxY = cy;
+
+                                if (cx <= 2 || cx >= targetW - 3) touchesLeftRight = true;
+                                if ((chunkTop === 0 && cy <= 2) || (chunkTop + currentChunkH >= targetH && cy >= currentChunkH - 3)) {
+                                    touchesChunkTopBottom = true;
+                                }
+
+                                if (tail >= maxBubblePixels) break;
+
+                                // 4-connected neighbors
+                                const nCoords = [
+                                    cx + 1, cy,
+                                    cx - 1, cy,
+                                    cx, cy + 1,
+                                    cx, cy - 1
+                                ];
+                                for (let k = 0; k < 8; k += 2) {
+                                    const nx = nCoords[k];
+                                    const ny = nCoords[k + 1];
+                                    if (nx >= 0 && nx < targetW && ny >= 0 && ny < currentChunkH) {
+                                        const nIdx = ny * targetW + nx;
+                                        if (!visited[nIdx] && lum[nIdx] >= 232 && lowSat[nIdx]) {
+                                            visited[nIdx] = 1;
+                                            queueX[tail] = nx;
+                                            queueY[tail] = ny;
+                                            tail++;
+                                        }
+                                    }
+                                }
+                            }
+
+                            const pixelCount = tail;
+                            const bw = maxX - minX + 1;
+                            const bh = maxY - minY + 1;
+
+                            // Filter out background gutters / full-width panels / tiny specks
+                            if (touchesLeftRight || touchesChunkTopBottom) continue;
+                            if (pixelCount >= maxBubblePixels) continue;
+
+                            const widthPct = (bw / targetW) * 100;
+                            const heightRelativeToWidth = (bh / targetW) * 100;
+
+                            // Speech bubble width is typically 9% to 78% of page width, and height 4.5% to 75% of page width
+                            if (widthPct < 9 || widthPct > 78) continue;
+                            if (heightRelativeToWidth < 4.5 || heightRelativeToWidth > 75) continue;
+
+                            const aspect = bw / bh;
+                            if (aspect < 0.25 || aspect > 5.2) continue;
+
+                            const bboxArea = bw * bh;
+                            const fillRatio = pixelCount / bboxArea;
+                            // A bubble + internal text holes has fillRatio between 0.38 and 0.96
+                            if (fillRatio < 0.38 || fillRatio > 0.97) continue;
+
+                            // Rule 2: Verify high-contrast text characters inside the core (inner 64% box)
+                            const coreX0 = Math.floor(minX + bw * 0.18);
+                            const coreX1 = Math.ceil(maxX - bw * 0.18);
+                            const coreY0 = Math.floor(minY + bh * 0.20);
+                            const coreY1 = Math.ceil(maxY - bh * 0.20);
+
+                            let darkTextPixels = 0;
+                            let brightCorePixels = 0;
+                            let horizontalTransitions = 0;
+                            const coreArea = Math.max(1, (coreX1 - coreX0) * (coreY1 - coreY0));
+
+                            for (let y = coreY0; y <= coreY1; y++) {
+                                let prevIsDark = false;
+                                for (let x = coreX0; x <= coreX1; x++) {
+                                    const idx = y * targetW + x;
+                                    const l = lum[idx];
+                                    const isDarkPx = l < 135;
+                                    if (isDarkPx) {
+                                        darkTextPixels++;
+                                    } else if (l >= 225) {
+                                        brightCorePixels++;
+                                    }
+                                    if (isDarkPx !== prevIsDark) {
+                                        horizontalTransitions++;
+                                        prevIsDark = isDarkPx;
+                                    }
+                                }
+                            }
+
+                            const darkRatio = darkTextPixels / coreArea;
+                            const brightRatio = brightCorePixels / coreArea;
+                            const transitionDensity = horizontalTransitions / coreArea;
+
+                            // Real text inside a speech bubble has 1.2% to 42% dark ink strokes, surrounded by bright paper, with frequent stroke transitions
+                            if (darkRatio < 0.012 || darkRatio > 0.42) continue;
+                            if (brightRatio < 0.42) continue;
+                            if (transitionDensity < 0.035) continue;
+
+                            // Rule 3: Verify enclosed border / contrast around perimeter
+                            let borderCheckCount = 0;
+                            let enclosedBorderHits = 0;
+                            const numPerimeterSamples = 24;
+                            const centerX = (minX + maxX) / 2;
+                            const centerY = (minY + maxY) / 2;
+                            const rx = bw / 2 + 4;
+                            const ry = bh / 2 + 4;
+
+                            for (let a = 0; a < numPerimeterSamples; a++) {
+                                const angle = (a / numPerimeterSamples) * Math.PI * 2;
+                                const px = Math.round(centerX + Math.cos(angle) * rx);
+                                const py = Math.round(centerY + Math.sin(angle) * ry);
+                                if (px >= 0 && px < targetW && py >= 0 && py < currentChunkH) {
+                                    borderCheckCount++;
+                                    const pIdx = py * targetW + px;
+                                    // Either dark outline or non-white artwork outside the bubble
+                                    if (lum[pIdx] < 225 || !lowSat[pIdx]) {
+                                        enclosedBorderHits++;
+                                    }
+                                }
+                            }
+
+                            if (borderCheckCount > 0 && (enclosedBorderHits / borderCheckCount) < 0.45) {
+                                continue;
+                            }
+
+                            const globalCenterY = chunkTop + centerY;
+                            rawCandidates.push({
+                                x: (centerX / targetW) * 100,
+                                y: (globalCenterY / targetH) * 100,
+                                width: (bw / targetW) * 100,
+                                height: (bh / targetH) * 100,
+                                isDark: false
+                            });
+                        }
+                    }
+
+                    if (chunkTop + currentChunkH >= targetH) break;
+                }
+
+                // Deduplicate candidates from overlapping chunks or multi-seed hits
+                const merged: DetectedBubbleCandidate[] = [];
+                for (const cand of rawCandidates) {
+                    const duplicate = merged.find(existing => {
+                        const dxPx = Math.abs(existing.x - cand.x);
+                        const dyPx = Math.abs(existing.y - cand.y) * (targetH / targetW);
+                        return dxPx < Math.max(8, (existing.width + cand.width) * 0.35) &&
+                               dyPx < Math.max(8, ((existing.height + cand.height) * (targetH / targetW)) * 0.35);
+                    });
+                    if (!duplicate) {
+                        merged.push(cand);
+                    }
+                }
+
+                // Sort in natural Webtoon/Manga reading order (top-to-bottom, then left-to-right for same row)
+                merged.sort((a, b) => {
+                    const dyScaled = (a.y - b.y) * (targetH / targetW);
+                    if (Math.abs(dyScaled) > 10) {
+                        return a.y - b.y;
+                    }
+                    return a.x - b.x;
+                });
+
+                resolve(merged);
+            } catch (err) {
+                console.error('autoDetectPageBubbles error:', err);
+                resolve([]);
+            }
+        };
+
+        img.onerror = () => resolve([]);
     });
 };

@@ -404,15 +404,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const currentSettings = getAiSettings();
     setAiSettings(currentSettings);
 
-    if (!currentSettings.apiKeys || currentSettings.apiKeys.length === 0) {
-      setIsSettingsOpen(true);
-      return;
-    }
-
     if (!chapter.file) {
       alert("Chapter ZIP file missing. Please re-import this chapter.");
       return;
     }
+
+    const activeKeyCount = Math.max(1, (currentSettings.apiKeys || []).filter(k => k.trim()).length);
 
     setTranslatingChapter(chapter);
     setIsTranslating(true);
@@ -424,7 +421,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       totalBatches: 1,
       processedPages: 0,
       totalPages: 1,
-      totalKeys: currentSettings.apiKeys.length,
+      totalKeys: activeKeyCount,
       message: 'Preparing chapter pages for OCR...',
       percent: 0
     });
