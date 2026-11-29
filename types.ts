@@ -48,6 +48,19 @@ export interface MangaChapter {
   historyIndex?: number; // Persist Undo Position
   isExported?: boolean; // Flag to indicate if chapter has been exported/downloaded
   bubbleSelections?: Record<string, BubbleSelection[]>; // pageName -> bubble selections
+  isAiScanned?: boolean; // Flag indicating dialogue script was scanned & filtered by AI
+}
+
+export interface ScriptScanState {
+  isScanning: boolean;
+  currentChapterId: string | null;
+  currentChapterName: string;
+  totalChapters: number;
+  completedChapters: number;
+  totalRemovedCount: number;
+  lastCleanedChapterName?: string;
+  lastCleanedRemovedCount?: number;
+  statusMessage: string;
 }
 
 export interface BubbleSelection {

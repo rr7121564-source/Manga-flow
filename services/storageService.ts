@@ -23,6 +23,7 @@ export const clearAllDataOnStart = () => {
         const savedAiSettings = localStorage.getItem('mangaFlow_aiSettings');
         const savedApiKey = localStorage.getItem('mangaFlow_geminiApiKey');
         const savedOnlineFonts = localStorage.getItem('manga_flow_online_fonts');
+        const savedWebFonts = localStorage.getItem('mangaFlow_webFonts');
         localStorage.clear();
         sessionStorage.clear();
         if (savedSettings) localStorage.setItem(STORAGE_KEYS.SETTINGS, savedSettings);
@@ -30,6 +31,7 @@ export const clearAllDataOnStart = () => {
         if (savedAiSettings) localStorage.setItem('mangaFlow_aiSettings', savedAiSettings);
         if (savedApiKey) localStorage.setItem('mangaFlow_geminiApiKey', savedApiKey);
         if (savedOnlineFonts) localStorage.setItem('manga_flow_online_fonts', savedOnlineFonts);
+        if (savedWebFonts) localStorage.setItem('mangaFlow_webFonts', savedWebFonts);
     } catch (e) {
         console.error("Failed to clear browser storage", e);
     }

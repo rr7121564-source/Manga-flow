@@ -159,6 +159,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
 
         {/* Section 2: Model & Manga Language Selection */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Translate & Script Purge Model */}
+          <div className="bg-[#1E293B] p-3.5 rounded-xl border border-slate-700/60 flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-base">✨</span>
+              <label className="text-xs font-semibold text-slate-200">Translate & Script Scan Model</label>
+            </div>
+            <select
+              value={settings.translateModel}
+              onChange={e => setSettings(prev => ({ ...prev, translateModel: e.target.value }))}
+              className="bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono"
+            >
+              {TRANSLATE_MODELS.map(m => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+            <span className="text-[11px] text-slate-400">Translation aur Import script AI noise scan ke liye</span>
+          </div>
+
           {/* OCR Model */}
           <div className="bg-[#1E293B] p-3.5 rounded-xl border border-slate-700/60 flex flex-col gap-2">
             <div className="flex items-center gap-2">
@@ -168,7 +186,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             <select
               value={settings.ocrModel}
               onChange={e => setSettings(prev => ({ ...prev, ocrModel: e.target.value }))}
-              className="bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+              className="bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono"
             >
               {OCR_MODELS.map(m => (
                 <option key={m} value={m}>{m}</option>
@@ -176,24 +194,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
             </select>
             <span className="text-[11px] text-slate-400">Pages se dialogues detect aur extract karne ke liye</span>
           </div>
+        </div>
 
-          {/* Source Manga Language */}
-          <div className="bg-[#1E293B] p-3.5 rounded-xl border border-slate-700/60 flex flex-col gap-2">
-            <div className="flex items-center gap-2">
-              <span className="text-base">🌐</span>
-              <label className="text-xs font-semibold text-slate-200">Manga Language</label>
+        {/* AI Background Script Scan Information Card */}
+        <div className="bg-[#1E293B] p-3.5 rounded-xl border border-indigo-500/30 flex items-start gap-3">
+          <span className="text-xl shrink-0">⚡</span>
+          <div className="flex flex-col gap-1 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-semibold text-indigo-300">Auto AI Dialogue Purge on Import</span>
+              <span className={`text-[10px] px-2 py-0.5 rounded-full font-mono font-bold ${
+                settings.apiKeys.length > 0 ? 'bg-green-500/20 text-green-300' : 'bg-slate-700 text-slate-400'
+              }`}>
+                {settings.apiKeys.length > 0 ? 'Active' : 'API Key Required'}
+              </span>
             </div>
-            <select
-              value={settings.sourceLanguage}
-              onChange={e => setSettings(prev => ({ ...prev, sourceLanguage: e.target.value }))}
-              className="bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
-            >
-              {SOURCE_LANGUAGES.map(lang => (
-                <option key={lang} value={lang}>{lang}</option>
-              ))}
-            </select>
-            <span className="text-[11px] text-slate-400">Manga ya Manhwa ki original language</span>
+            <p className="text-slate-400 leading-relaxed text-[11px]">
+              API key add hone par dialogues script import hote hi wo background me <strong className="text-indigo-200 font-mono">{settings.translateModel}</strong> se scan hogi. SFX (*boom*, *whoosh*), moans, groans aur faltu cheezein remove hongi aur pure chapter me sirf story dialogues rahenge. Ek chapter scan hone ke baad next chapter automatically scan hoga.
+            </p>
           </div>
+        </div>
+
+        {/* Source Manga Language */}
+        <div className="bg-[#1E293B] p-3.5 rounded-xl border border-slate-700/60 flex flex-col gap-2">
+          <div className="flex items-center gap-2">
+            <span className="text-base">🌐</span>
+            <label className="text-xs font-semibold text-slate-200">Manga Source Language</label>
+          </div>
+          <select
+            value={settings.sourceLanguage}
+            onChange={e => setSettings(prev => ({ ...prev, sourceLanguage: e.target.value }))}
+            className="bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+          >
+            {SOURCE_LANGUAGES.map(lang => (
+              <option key={lang} value={lang}>{lang}</option>
+            ))}
+          </select>
+          <span className="text-[11px] text-slate-400">Manga ya Manhwa ki original language</span>
         </div>
 
         {/* Section 5: Batch Size & Reading Mode */}

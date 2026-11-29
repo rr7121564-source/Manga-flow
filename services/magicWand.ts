@@ -703,3 +703,302 @@ export const autoDetectPageBubbles = async (imageUrl: string): Promise<DetectedB
         img.onerror = () => resolve([]);
     });
 };
+
+export interface BubbleContourResult {
+  contourPoints: { x: number; y: number }[];
+  hasSolidBorder: boolean;
+  visualCenter: { x: number; y: number };
+  bounds: { minX: number; maxX: number; minY: number; maxY: number; width: number; height: number };
+  sampledColor: string;
+  isDark: boolean;
+}
+
+function createFallbackEllipse(box: { x: number; y: number; width: number; height: number; isDarkBg?: boolean }): BubbleContourResult {
+  const numPts = 48;
+  const rx = box.width * 0.48;
+  const ry = box.height * 0.48;
+  const pts: { x: number; y: number }[] = [];
+
+  for (let i = 0; i < numPts; i++) {
+    const a = (i / numPts) * Math.PI * 2;
+    pts.push({
+      x: Number((box.x + Math.cos(a) * rx).toFixed(2)),
+      y: Number((box.y + Math.sin(a) * ry).toFixed(2))
+    });
+  }
+
+  return {
+    contourPoints: pts,
+    hasSolidBorder: false,
+    visualCenter: { x: box.x, y: box.y },
+    bounds: {
+      minX: box.x - rx,
+      maxX: box.x + rx,
+      minY: box.y - ry,
+      maxY: box.y + ry,
+      width: box.width,
+      height: box.height
+    },
+    sampledColor: box.isDarkBg ? '#000000' : '#FFFFFF',
+    isDark: !!box.isDarkBg
+  };
+}
+
+/**
+ * Smart Contour-Aware Bubble Extractor
+ * Raycasts outward from inside the speech bubble in 72 directions.
+ * Accurately bypasses internal letter characters (like "JA!!N" and text glyphs) using lookahead,
+ * and halts 1.5 - 2px inside the dark bubble outline.
+ * 100% preserves spiky borders and black outlines while completely cleaning original dialogue.
+ */
+export function extractBubbleContourFromImage(
+  img: HTMLImageElement,
+  box: { x: number; y: number; width: number; height: number; isDarkBg?: boolean }
+): BubbleContourResult {
+  const natW = img.naturalWidth || img.width;
+  const natH = img.naturalHeight || img.height;
+  if (!natW || !natH) {
+    return createFallbackEllipse(box);
+  }
+
+  const cx = (box.x / 100) * natW;
+  const cy = (box.y / 100) * natH;
+  const bw = Math.max(16, (box.width / 100) * natW);
+  const bh = Math.max(16, (box.height / 100) * natH);
+
+  // Ample patch margin to capture outer bubble boundaries and spikes
+  const marginX = Math.max(bw * 0.65, 55);
+  const marginY = Math.max(bh * 0.65, 55);
+
+  const patchX = Math.max(0, Math.floor(cx - bw / 2 - marginX));
+  const patchY = Math.max(0, Math.floor(cy - bh / 2 - marginY));
+  const patchW = Math.min(natW - patchX, Math.ceil(bw + marginX * 2));
+  const patchH = Math.min(natH - patchY, Math.ceil(bh + marginY * 2));
+
+  if (patchW <= 10 || patchH <= 10) {
+    return createFallbackEllipse(box);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = patchW;
+  canvas.height = patchH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return createFallbackEllipse(box);
+
+  ctx.drawImage(img, patchX, patchY, patchW, patchH, 0, 0, patchW, patchH);
+  const imgData = ctx.getImageData(0, 0, patchW, patchH);
+  const data = imgData.data;
+
+  const localCx = cx - patchX;
+  const localCy = cy - patchY;
+
+  const getLum = (r: number, g: number, b: number) => (r * 299 + g * 587 + b * 114) / 1000;
+
+  // 1. Locate clean bubble paper background seed
+  let seedX = Math.round(localCx);
+  let seedY = Math.round(localCy);
+  let bestLum = box.isDarkBg ? 255 : 0;
+  let foundSeed = false;
+
+  for (let r = 0; r <= 50; r += 2) {
+    for (let dx = -r; dx <= r; dx += (r === 0 ? 1 : r * 2)) {
+      for (let dy = -r; dy <= r; dy += (r === 0 ? 1 : r * 2)) {
+        const sx = Math.max(0, Math.min(patchW - 1, Math.round(localCx + dx)));
+        const sy = Math.max(0, Math.min(patchH - 1, Math.round(localCy + dy)));
+        const idx = (sy * patchW + sx) * 4;
+        const l = getLum(data[idx], data[idx + 1], data[idx + 2]);
+        const sat = Math.max(data[idx], data[idx + 1], data[idx + 2]) - Math.min(data[idx], data[idx + 1], data[idx + 2]);
+
+        if (!box.isDarkBg) {
+          if (l >= 210 && sat < 35) {
+            seedX = sx;
+            seedY = sy;
+            foundSeed = true;
+            break;
+          }
+          if (l > bestLum) {
+            bestLum = l;
+            seedX = sx;
+            seedY = sy;
+          }
+        } else {
+          if (l <= 75) {
+            seedX = sx;
+            seedY = sy;
+            foundSeed = true;
+            break;
+          }
+          if (l < bestLum) {
+            bestLum = l;
+            seedX = sx;
+            seedY = sy;
+          }
+        }
+      }
+      if (foundSeed) break;
+    }
+    if (foundSeed) break;
+  }
+
+  // Sample average background color around seed
+  let sumR = 0, sumG = 0, sumB = 0, sampleCount = 0;
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const px = Math.max(0, Math.min(patchW - 1, seedX + dx));
+      const py = Math.max(0, Math.min(patchH - 1, seedY + dy));
+      const pIdx = (py * patchW + px) * 4;
+      sumR += data[pIdx];
+      sumG += data[pIdx + 1];
+      sumB += data[pIdx + 2];
+      sampleCount++;
+    }
+  }
+  const avgR = Math.round(sumR / Math.max(1, sampleCount));
+  const avgG = Math.round(sumG / Math.max(1, sampleCount));
+  const avgB = Math.round(sumB / Math.max(1, sampleCount));
+  const baseLum = getLum(avgR, avgG, avgB);
+  const isDark = baseLum < 128;
+
+  // 2. Cast 72 radial rays outward
+  const numRays = 72;
+  const rawPoints: { x: number; y: number }[] = [];
+  let solidBorderHits = 0;
+  const maxDist = Math.max(bw * 1.25, bh * 1.25, 70);
+  const minTextSafeDist = Math.min(bw, bh) * 0.16;
+
+  for (let i = 0; i < numRays; i++) {
+    const angle = (i / numRays) * Math.PI * 2;
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+
+    let borderDist = maxDist * 0.55;
+    let hitBorder = false;
+
+    // March outward
+    for (let step = 1; step <= maxDist; step += 1.0) {
+      const px = Math.round(localCx + dirX * step);
+      const py = Math.round(localCy + dirY * step);
+
+      if (px <= 1 || px >= patchW - 2 || py <= 1 || py >= patchH - 2) {
+        borderDist = step;
+        hitBorder = true;
+        break;
+      }
+
+      const pIdx = (py * patchW + px) * 4;
+      const r = data[pIdx];
+      const g = data[pIdx + 1];
+      const b = data[pIdx + 2];
+      const l = getLum(r, g, b);
+      const colDist = Math.abs(r - avgR) + Math.abs(g - avgG) + Math.abs(b - avgB);
+
+      // Check if dark border stroke or contrast boundary
+      const isStroke = !isDark ? (l < 115 || (baseLum - l > 80)) : (l > 140 || (l - baseLum > 80));
+
+      if (isStroke && step > minTextSafeDist) {
+        // Lookahead test: is this an internal letter or outer bubble boundary?
+        // Sample 6 to 22 pixels ahead along ray
+        let foundPaperAhead = false;
+        let whiteStreak = 0;
+
+        for (let fStep = step + 3; fStep <= Math.min(maxDist, step + 22); fStep += 1.5) {
+          const fx = Math.round(localCx + dirX * fStep);
+          const fy = Math.round(localCy + dirY * fStep);
+          if (fx < 0 || fx >= patchW || fy < 0 || fy >= patchH) break;
+
+          const fIdx = (fy * patchW + fx) * 4;
+          const fl = getLum(data[fIdx], data[fIdx + 1], data[fIdx + 2]);
+          const fSat = Math.max(data[fIdx], data[fIdx + 1], data[fIdx + 2]) - Math.min(data[fIdx], data[fIdx + 1], data[fIdx + 2]);
+          const fColDist = Math.abs(data[fIdx] - avgR) + Math.abs(data[fIdx + 1] - avgG) + Math.abs(data[fIdx + 2] - avgB);
+
+          const isPaper = !isDark ? (fl >= 205 && fSat < 38) : (fl <= 80);
+          if (isPaper && fColDist < 65) {
+            whiteStreak++;
+            if (whiteStreak >= 3) {
+              foundPaperAhead = true;
+              break;
+            }
+          } else {
+            whiteStreak = 0;
+          }
+        }
+
+        if (foundPaperAhead) {
+          // Internal letter character inside the bubble (e.g. JA!!N) - continue marching past it!
+          continue;
+        }
+
+        // Confirmed outer bubble outline! Stop here.
+        hitBorder = true;
+        solidBorderHits++;
+        borderDist = step;
+        break;
+      } else if (colDist > 90 && step > minTextSafeDist) {
+        // Color transition into outside artwork
+        hitBorder = true;
+        borderDist = step;
+        break;
+      }
+    }
+
+    // Inset 1.5px - 2px inward from black border line so black outline and spikes remain 100% crisp and intact
+    const cleanDist = Math.max(minTextSafeDist * 0.8, borderDist - 2.0);
+    const hitPx = localCx + dirX * cleanDist;
+    const hitPy = localCy + dirY * cleanDist;
+
+    // Convert back to full image percentage coordinates
+    const globalX = Math.max(0, Math.min(100, ((patchX + hitPx) / natW) * 100));
+    const globalY = Math.max(0, Math.min(100, ((patchY + hitPy) / natH) * 100));
+    rawPoints.push({ x: globalX, y: globalY });
+  }
+
+  const hasSolidBorder = (solidBorderHits / numRays) >= 0.38;
+
+  // 3. Smooth rawPoints with 3-tap moving average
+  const smoothedPoints: { x: number; y: number }[] = [];
+  const pLen = rawPoints.length;
+  for (let i = 0; i < pLen; i++) {
+    const prev = rawPoints[(i - 1 + pLen) % pLen];
+    const curr = rawPoints[i];
+    const next = rawPoints[(i + 1) % pLen];
+    smoothedPoints.push({
+      x: Number((prev.x * 0.25 + curr.x * 0.5 + next.x * 0.25).toFixed(2)),
+      y: Number((prev.y * 0.25 + curr.y * 0.5 + next.y * 0.25).toFixed(2)),
+    });
+  }
+
+  // 4. Calculate visual centroid & bounding box
+  let minX = 100, maxX = 0, minY = 100, maxY = 0;
+  let sumX = 0, sumY = 0;
+  smoothedPoints.forEach(p => {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    sumX += p.x;
+    sumY += p.y;
+  });
+
+  const visualCenter = {
+    x: Number((sumX / pLen).toFixed(2)),
+    y: Number((sumY / pLen).toFixed(2))
+  };
+
+  const bounds = {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    width: maxX - minX,
+    height: maxY - minY
+  };
+
+  return {
+    contourPoints: smoothedPoints,
+    hasSolidBorder,
+    visualCenter,
+    bounds,
+    sampledColor: `rgb(${avgR}, ${avgG}, ${avgB})`,
+    isDark
+  };
+}

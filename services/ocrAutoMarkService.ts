@@ -10,6 +10,21 @@ export interface AutoMarkProgress {
   statusText: string;
 }
 
+export interface DetectedDialogueBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text?: string;
+  isDarkBg?: boolean;
+  isInsideBubble?: boolean;
+  isNarration?: boolean;
+  dialogueType?: 'speech' | 'thought' | 'narration' | 'caption';
+  pageName?: string;
+  lineBoxes?: Array<{ x: number; y: number; width: number; height: number }>;
+  contourPoints?: Array<{ x: number; y: number }>;
+}
+
 interface TextLineBox {
   x0: number; // in fullCanvas coordinates
   y0: number;
@@ -22,6 +37,7 @@ interface TextLineBox {
   score: number;
   isDarkBg: boolean;
   isInsideBubble: boolean;
+  isNarration?: boolean;
   bgUniformity: number;
   colorRatio: number;
   recognizedText: string;
@@ -41,6 +57,7 @@ interface DialogueParagraph {
   avgLineH: number;
   isDarkBg: boolean;
   isInsideBubble: boolean;
+  isNarration?: boolean;
 }
 
 let cachedDetSession: ort.InferenceSession | null = null;
@@ -261,36 +278,40 @@ function isParagraphRealDialogue(
     }
   }
 
-  // 3. Distinguish Inside-Bubble vs Outside-Bubble (to filter out background store signs, labels, logos, floating SFX)
+  // 3. Distinguish Inside-Bubble vs Outside-Bubble (Floating narration / caption boxes)
   if (para.isInsideBubble) {
     // Inside a verified speech bubble or narration box:
-    // Accept even short 1-word dialogues ("What?", "Wait!", "Really?", "No!", "Huh?") as long as it's not SFX/Moan!
-    if (totalEnglishLetters >= 2 && avgRecConf >= 0.52) {
+    if (totalEnglishLetters >= 2 && avgRecConf >= 0.48) {
       return true;
     }
     return false;
   } else {
-    // OUTSIDE a bubble (floating text / narration on white or dark background):
-    // Background signs ("EXIT", "CAFE", "OPEN", "SCHOOL", "VIP") and floating SFX are usually 1-2 words or on colored/textured backgrounds.
-    // Real outside-bubble dialogue/narration has:
-    //  - Clean uniform background (low color saturation, high background uniformity)
-    //  - Either contains a known conversational word ("What", "Why", "Wait", "I", "You", etc.) OR has >= 2 words with high confidence!
+    // OUTSIDE a bubble (floating narration text, caption panels, thought monologues on screentones):
+    // Reject single stylized characters without sentence punctuation (common manga SFX like "D", "K", "Z", "Ah", "B")
+    if (alphaWords.length === 1 && !/[.!?,"']/.test(fullText)) {
+      if (realDialogueWordCount === 0 || totalEnglishLetters <= 2) {
+        return false;
+      }
+    }
+
     const avgColorRatio =
       para.lines.reduce((s, l) => s + l.colorRatio, 0) / Math.max(1, para.lines.length);
     const avgBgUniformity =
       para.lines.reduce((s, l) => s + l.bgUniformity, 0) / Math.max(1, para.lines.length);
 
-    // Reject text sitting on colorful/textured background art (signs, clothes, buildings, SFX)
-    if (avgColorRatio > 0.14 || avgBgUniformity < 0.52) {
+    // Accept narration even on screentones or colored narrative caption boxes (colorRatio up to 0.45, uniformity >= 0.28)
+    if (avgColorRatio > 0.48 || avgBgUniformity < 0.22) {
       return false;
     }
 
-    // Outside single word without any conversational marker is almost always a sign or SFX
+    // Outside single word without any conversational marker is rejected as sign/SFX
     if (alphaWords.length === 1 && realDialogueWordCount === 0) {
       return false;
     }
 
-    if (avgRecConf >= 0.65 && (realDialogueWordCount >= 1 || (alphaWords.length >= 2 && totalEnglishLetters >= 5))) {
+    // Accept real narrative dialogue with >= 2 words or recognized dialogue keyword
+    if (avgRecConf >= 0.50 && (realDialogueWordCount >= 1 || (alphaWords.length >= 2 && totalEnglishLetters >= 4))) {
+      para.isNarration = true;
       return true;
     }
 
@@ -401,7 +422,9 @@ async function recognizeLineWithPpOcr(
 
 /**
  * Checks if a line is enclosed inside a speech bubble or narration box by raycasting outward
- * in 4 cardinal directions (Left, Right, Top, Bottom) to verify clean bubble interior + border.
+ * in 4 cardinal directions (Left, Right, Top, Bottom).
+ * Relaxed to also detect rectangular narration boxes, caption panels, and screentoned backgrounds
+ * without discarding floating narrative text.
  */
 function checkIsInsideSpeechBubble(
   lum: Uint8Array,
@@ -413,11 +436,11 @@ function checkIsInsideSpeechBubble(
   x1: number,
   y1: number,
   isDarkBg: boolean
-): boolean {
+): { isInsideBubble: boolean; isNarration: boolean } {
   const cx = Math.round((x0 + x1) / 2);
   const cy = Math.round((y0 + y1) / 2);
-  const maxRayX = Math.round(w * 0.35);
-  const maxRayY = Math.round(h * 0.22);
+  const maxRayX = Math.round(w * 0.40);
+  const maxRayY = Math.round(h * 0.28);
 
   const castRayForBubbleBorder = (sx: number, sy: number, dx: number, dy: number, maxDist: number): boolean => {
     let cleanBgSteps = 0;
@@ -429,16 +452,14 @@ function checkIsInsideSpeechBubble(
       const l = lum[idx];
       const s = sat[idx];
 
-      const isBg = !isDarkBg ? (l >= 205 && s <= 35) : (l <= 55 && s <= 38);
-      const isBorder = !isDarkBg ? l <= 135 : l >= 145;
+      // Relaxed background check (supports screentone / tinted bubbles too)
+      const isBg = !isDarkBg ? (l >= 170 && s <= 65) : (l <= 80 && s <= 65);
+      const isBorder = !isDarkBg ? l <= 140 : l >= 140;
 
       if (isBg) {
         cleanBgSteps++;
       } else if (isBorder && cleanBgSteps >= 2) {
         return true;
-      } else if (s > 55) {
-        // Hit colorful illustration without a clean border
-        return false;
       }
     }
     return false;
@@ -450,8 +471,10 @@ function checkIsInsideSpeechBubble(
   if (castRayForBubbleBorder(cx, Math.round(y0), 0, -1, maxRayY)) bordersHit++;
   if (castRayForBubbleBorder(cx, Math.round(y1), 0, 1, maxRayY)) bordersHit++;
 
-  // If at least 3 of the 4 cardinal rays travel through clean uniform background and hit a bubble outline, it's inside a bubble!
-  return bordersHit >= 3;
+  const isInsideBubble = bordersHit >= 2;
+  const isNarration = !isInsideBubble;
+
+  return { isInsideBubble, isNarration };
 }
 
 function canvasToDbNetTensor(tileCanvas: HTMLCanvasElement): {
@@ -610,7 +633,7 @@ function extractLineBoxesFromDbNetMap(
       const bgInfo = analyzeLineBackground(lum, sat, fullW, fullH, ux0, uy0, ux1, uy1);
       if (!bgInfo.valid) continue;
 
-      const isInsideBubble = checkIsInsideSpeechBubble(
+      const bubbleCheck = checkIsInsideSpeechBubble(
         lum,
         sat,
         fullW,
@@ -633,7 +656,8 @@ function extractLineBoxesFromDbNetMap(
         h: bh,
         score: meanScore,
         isDarkBg: bgInfo.isDarkBg,
-        isInsideBubble,
+        isInsideBubble: bubbleCheck.isInsideBubble,
+        isNarration: bubbleCheck.isNarration,
         bgUniformity: bgInfo.bgUniformity,
         colorRatio: bgInfo.colorRatio,
         recognizedText: '',
@@ -772,8 +796,17 @@ function hasBubbleBorderOrPinchBetweenLines(
   const spanMid = measureSpan(midY, cx);
   const minLobe = Math.min(spanTop, spanBot);
 
-  if (minLobe > 46 && spanMid < minLobe * 0.68) {
+  // If there is an inward pinch (waist/neck) between two lobes (ratio < 0.78), they are separate touching bubbles!
+  if (minLobe > 35 && spanMid < minLobe * 0.78) {
     return true;
+  }
+
+  // Check horizontal pinch / vertical boundary if bubbles are side-by-side or touching diagonally
+  const xLeft = Math.min(topLine.x0, botLine.x0);
+  const xRight = Math.max(topLine.x1, botLine.x1);
+  const centerDx = Math.abs(topLine.cx - botLine.cx);
+  if (centerDx > Math.min(topLine.w, botLine.w) * 0.75 && (xRight - xLeft) > Math.max(topLine.w, botLine.w) * 1.35) {
+    return true; // Separate staggered/connected bubbles
   }
 
   return false;
@@ -1012,7 +1045,7 @@ export async function detectDialoguesOnPageWithTesseract(
   pageName: string,
   mode: ReadingMode,
   onTileProgress?: (pct: number) => void
-): Promise<Array<{ x: number; y: number; width: number; height: number }>> {
+): Promise<DetectedDialogueBox[]> {
   const img = await loadImageElement(imageSrc);
   const natW = img.naturalWidth || img.width || 800;
   const natH = img.naturalHeight || img.height || 1200;
@@ -1131,12 +1164,41 @@ export async function detectDialoguesOnPageWithTesseract(
   const paragraphs = groupRecognizedLinesIntoDialogues(horizontalLines, lum, targetW, targetH);
 
   // Convert to percentage coordinates (0-100) and sort in natural reading order
-  const finalBoxes = paragraphs.map((p) => ({
-    x: Math.max(2, Math.min(98, (p.centerX / targetW) * 100)),
-    y: Math.max(1, Math.min(99, (p.centerY / targetH) * 100)),
-    width: Math.max(4, Math.min(90, (p.w / targetW) * 100)),
-    height: Math.max(2, Math.min(90, (p.h / targetH) * 100)),
-  }));
+  const finalBoxes: DetectedDialogueBox[] = paragraphs.map((p) => {
+    const fullText = p.lines
+      .map((l) => l.recognizedText.trim())
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
+    const lineBoxes = p.lines.map((l) => ({
+      x: Math.max(1, Math.min(99, (l.cx / targetW) * 100)),
+      y: Math.max(1, Math.min(99, (l.cy / targetH) * 100)),
+      width: Math.max(2, Math.min(95, (l.w / targetW) * 100)),
+      height: Math.max(1, Math.min(95, (l.h / targetH) * 100)),
+    }));
+
+    // Expand bounding box so width and height represent the full usable bubble area (not just tight glyph boundaries)
+    // Speech bubbles typically provide ~20-30% cushion around the text block for lettering
+    const expandPaddingW = Math.max(1.8, (p.w / targetW) * 100 * 0.22);
+    const expandPaddingH = Math.max(1.4, (p.h / targetH) * 100 * 0.25);
+    const bubbleWidth = Math.min(94, Math.max(6, (p.w / targetW) * 100 + expandPaddingW));
+    const bubbleHeight = Math.min(94, Math.max(4, (p.h / targetH) * 100 + expandPaddingH));
+
+    return {
+      x: Math.max(2, Math.min(98, (p.centerX / targetW) * 100)),
+      y: Math.max(1, Math.min(99, (p.centerY / targetH) * 100)),
+      width: bubbleWidth,
+      height: bubbleHeight,
+      text: fullText,
+      isDarkBg: p.isDarkBg,
+      isInsideBubble: p.isInsideBubble,
+      isNarration: p.isNarration,
+      dialogueType: p.isNarration ? 'narration' : (p.isInsideBubble ? 'speech' : 'caption'),
+      pageName,
+      lineBoxes,
+    };
+  });
 
   finalBoxes.sort((a, b) => {
     const rowThreshold = Math.max(1.2, (a.height + b.height) * 0.45);

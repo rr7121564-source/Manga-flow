@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { PlacedDialogue, ScriptLine } from '../types';
 import { scrambleDialogueText, getMaskedText } from '../utils';
+import { formatFontFamilyCSS } from '../services/fontService';
 import { ChevronsLeftRight, Maximize2, RefreshCw, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 
 const createOutlineShadow = (width: number, color: string) => {
@@ -611,7 +612,7 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 width: '100%',
                 minWidth: 0,
                 maxWidth: '100%',
-                fontFamily: textData.fontFamily ? `"${textData.fontFamily}"` : '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+                fontFamily: formatFontFamilyCSS(textData.fontFamily),
                 fontSize: `${Math.max(1, pixelFontSize)}px`, 
                 lineHeight: cssLineHeight,
                 whiteSpace: 'pre-wrap', 

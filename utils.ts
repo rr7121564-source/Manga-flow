@@ -1740,6 +1740,10 @@ let sharedMeasureCanvas: HTMLCanvasElement | null = null;
 let sharedMeasureSpan: HTMLSpanElement | null = null;
 const wordWidthCache = new Map<string, number>();
 
+export const clearWordWidthCache = () => {
+  wordWidthCache.clear();
+};
+
 /**
  * Professional Manga/Webtoon Dialogue Auto-Wrap Engine.
  * Measures exact word widths using both DOM CSS layout and Canvas 2D on a 1000px reference scale,

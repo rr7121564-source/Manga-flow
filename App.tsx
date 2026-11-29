@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { BackgroundImportState, MangaChapter, ViewState, ReadingMode } from './types';
+import { BackgroundImportState, MangaChapter, ViewState, ReadingMode, ScriptScanState } from './types';
 import { LibraryView } from './components/LibraryView';
 import { PageListView } from './components/PageListView';
 import { Reader } from './components/Reader';
-import { loadAllFontsToDocument } from './services/fontService';
 import { getChapters, saveChapters, getNavState, saveNavState, getChaptersFromIDB, clearAllDataOnStart } from './services/storageService';
 import { Loader2, Type } from 'lucide-react';
 import { normalizeText } from './utils';
+import { subscribeScriptScanState, registerScriptScanChapterUpdater } from './services/scriptScanService';
 
 const App: React.FC = () => {
   const [viewState, setViewState] = useState<ViewState>(ViewState.LIBRARY);
@@ -16,12 +16,11 @@ const App: React.FC = () => {
   const [selectedPageIndex, setSelectedPageIndex] = useState<number>(0);
   const [isReadModeOn, setIsReadModeOn] = useState<boolean>(false);
   const [backgroundImportState, setBackgroundImportState] = useState<BackgroundImportState | null>(null);
+  const [scriptScanState, setScriptScanState] = useState<ScriptScanState | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
   
   // --- Initial Setup ---
   useEffect(() => {
-    loadAllFontsToDocument();
-    
     // Clear all browser storage on start/restart so no old data lingers across sessions
     clearAllDataOnStart();
 
@@ -57,6 +56,13 @@ const App: React.FC = () => {
     // Also update selectedChapter if it matches, so UI updates immediately
     setSelectedChapter(prev => (prev && prev.id === id) ? { ...prev, ...data } : prev);
   }, []);
+
+  // Register updater and subscribe to background script scan state
+  useEffect(() => {
+    registerScriptScanChapterUpdater(updateChapter);
+    const unsubscribe = subscribeScriptScanState(setScriptScanState);
+    return () => unsubscribe();
+  }, [updateChapter]);
 
   // --- Navigation Handlers ---
 
@@ -131,6 +137,34 @@ const App: React.FC = () => {
           onUpdateChapter={updateChapter}
           isReadModeOn={isReadModeOn}
         />
+      )}
+
+      {/* Floating Background AI Dialogue Scan Status Banner */}
+      {scriptScanState && scriptScanState.statusMessage && (
+        <aside aria-label="AI Scan Progress" className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[12000] pointer-events-none max-w-lg w-[92%] sm:w-auto animate-in fade-in slide-in-from-bottom-2 duration-200">
+          <div className="bg-[#1E293B]/95 border border-indigo-500/60 backdrop-blur-md text-white px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-3 text-xs pointer-events-auto">
+            {scriptScanState.isScanning ? (
+              <span className="text-base animate-pulse">⚡</span>
+            ) : (
+              <span className="text-base">✨</span>
+            )}
+            <div className="flex-1 min-w-0 pr-1">
+              <p className="font-semibold text-slate-100 truncate">
+                {scriptScanState.statusMessage}
+              </p>
+              {scriptScanState.isScanning && scriptScanState.totalChapters > 1 && (
+                <p className="text-[10px] text-indigo-300 font-mono mt-0.5">
+                  Background Queue: Chapter {scriptScanState.completedChapters + 1} of {scriptScanState.totalChapters}
+                </p>
+              )}
+            </div>
+            {scriptScanState.isScanning && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 font-mono animate-pulse">
+                Scanning...
+              </span>
+            )}
+          </div>
+        </aside>
       )}
     </div>
   );

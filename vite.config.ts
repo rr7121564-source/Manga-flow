@@ -18,35 +18,50 @@ export default defineConfig(() => {
         react(),
         VitePWA({
           registerType: 'autoUpdate',
-          includeAssets: ['icon.svg'],
+          includeAssets: [
+            'icon.svg',
+            'apple-touch-icon.png',
+            'pwa-192x192.png',
+            'pwa-512x512.png',
+            'pwa-maskable-512x512.png'
+          ],
           manifest: {
             name: 'MangaFlow Studio',
             short_name: 'MangaFlow',
-            description: 'Offline Manga & Comic Editor',
+            description: 'Offline Manga & Comic Editor with Font Caching',
             theme_color: '#111827',
-            background_color: '#111827',
+            background_color: '#0F172A',
             display: 'standalone',
+            orientation: 'portrait',
+            start_url: '/',
             icons: [
+              {
+                src: '/pwa-192x192.png',
+                sizes: '192x192',
+                type: 'image/png'
+              },
+              {
+                src: '/pwa-512x512.png',
+                sizes: '512x512',
+                type: 'image/png'
+              },
+              {
+                src: '/pwa-maskable-512x512.png',
+                sizes: '512x512',
+                type: 'image/png',
+                purpose: 'maskable'
+              },
               {
                 src: '/icon.svg',
                 sizes: 'any',
-                type: 'image/svg+xml'
-              },
-              {
-                src: '/icon.svg',
-                sizes: '192x192',
-                type: 'image/svg+xml'
-              },
-              {
-                src: '/icon.svg',
-                sizes: '512x512',
                 type: 'image/svg+xml'
               }
             ]
           },
           workbox: {
-            globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
-            maximumFileSizeToCacheInBytes: 5000000, // 5MB
+            globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+            globIgnores: ['**/models/**'],
+            maximumFileSizeToCacheInBytes: 4000000, // 4MB - Strictly blocks heavy ONNX AI models from cache
             navigateFallback: '/index.html',
             runtimeCaching: [
               {
@@ -55,7 +70,7 @@ export default defineConfig(() => {
                 options: {
                   cacheName: 'google-fonts-cache',
                   expiration: {
-                    maxEntries: 10,
+                    maxEntries: 50,
                     maxAgeSeconds: 60 * 60 * 24 * 365 // 365 days
                   },
                   cacheableResponse: {
@@ -69,7 +84,7 @@ export default defineConfig(() => {
                 options: {
                   cacheName: 'gstatic-fonts-cache',
                   expiration: {
-                    maxEntries: 10,
+                    maxEntries: 100,
                     maxAgeSeconds: 60 * 60 * 24 * 365
                   },
                   cacheableResponse: {
@@ -83,7 +98,7 @@ export default defineConfig(() => {
                 options: {
                   cacheName: 'online-webfonts-cache',
                   expiration: {
-                    maxEntries: 50,
+                    maxEntries: 500,
                     maxAgeSeconds: 60 * 60 * 24 * 365
                   },
                   cacheableResponse: {
@@ -92,6 +107,9 @@ export default defineConfig(() => {
                 }
               }
             ]
+          },
+          devOptions: {
+            enabled: true
           }
         })
       ],

@@ -13,6 +13,7 @@ interface ChapterActionModalProps {
   onDownload: (chapter: MangaChapter) => void;
   onDelete: (chapter: MangaChapter) => void;
   onOpenSettings: () => void;
+  onCleanScript?: (chapter: MangaChapter) => void;
 }
 
 export const ChapterActionModal: React.FC<ChapterActionModalProps> = ({
@@ -26,6 +27,7 @@ export const ChapterActionModal: React.FC<ChapterActionModalProps> = ({
   onDownload,
   onDelete,
   onOpenSettings,
+  onCleanScript,
 }) => {
   if (!isOpen || !chapter) return null;
 
@@ -91,6 +93,32 @@ export const ChapterActionModal: React.FC<ChapterActionModalProps> = ({
             </div>
           </div>
         </button>
+
+        {/* AI Dialogue Purge Action if script is present */}
+        {chapter.script && chapter.script.length > 0 && onCleanScript && (
+          <button
+            onClick={() => {
+              onClose();
+              onCleanScript(chapter);
+            }}
+            className="p-3.5 bg-[#1E293B] hover:bg-slate-800 border border-indigo-500/40 rounded-2xl flex items-center gap-3 transition-all text-left shadow-md active:scale-[0.98]"
+          >
+            <div className="w-10 h-10 bg-indigo-600/20 text-indigo-400 rounded-xl flex items-center justify-center text-xl shrink-0 border border-indigo-500/30">
+              ✨
+            </div>
+            <div className="flex flex-col min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-xs text-white">AI Purge SFX & Moans</span>
+                <span className="text-[10px] bg-indigo-500/20 text-indigo-300 font-mono px-2 py-0.5 rounded-full">
+                  {chapter.script.length} lines
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400 truncate mt-0.5">
+                Scan whole chapter with {aiSettings.translateModel || 'gemini-3.8-flash'}
+              </span>
+            </div>
+          </button>
+        )}
 
         {/* Reading Options */}
         <button

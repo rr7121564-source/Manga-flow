@@ -1,245 +1,159 @@
 
-// List of fonts exactly matching the 'family' parameter in the CSS links
+// Verified lightweight Latin Google Fonts matching index.html
 export const PREDEFINED_FONTS = [
-  'CC Astro City Int',
-  'Zud Juice',
-  'augie',
-  'CCSplashdown',
-  'SF Grunge Sans',
-  'Rabiohead V1',
-  'CreativeBlock BB',
-  'Elisana',
-  'Royfont',
-  'Rambo Killer',
-  'Bringme',
-  'A Safe Place to Fall',
-  'A Little Pot',
-  'Nightwatcher BB',
-  'how cute',
-  'Year supply of fairy cakes V1',
-  'Mighty Zeo',
-  'MidnightKernboy',
-  'AquilliaComicHa',
-  'Fennario',
-  'Chinacat V1',
-  'Zap Raygun V2.0',
-  'Dadhand',
-  'Oswald',
-  'CreatorCredits BB',
-  'Ladylike BB',
-  'BlambasticBB',
-  'HeavyMettle UC BB W00 Regular',
-  'XORegular',
-  'ComicHelvetic-Light',
-  'CCMeanwhile Regular',
-  'Komika Boo V2',
-  'Komika',
-  'Blambot Classic BB',
-  'Backer',
-  'Back Issues BB',
-  'EuroComic',
-  'Might Makes Right BB',
-  'Transistor Regular',
-  'Witzworx Regular',
-  'Action Man',
-  'Anime Ace 2.0 BB',
-  'ComicType',
-  'SF Wonder Comic Bold V1',
-  'Comic Book Commando Distorted',
-  'Comic Book Commando Bold V1',
-  'HelveticaRounded-Condensed Bold',
-  'Helvetica Neue LT Com 77 Bold Condensed V1',
-  'Xerox Sans Serif Narrow Bold',
-  'Magyar Serif',
-  'AGLettericaCondensed Bold',
-  'Quartermain Condensed',
-  'Flying Leatherneck Condensed',
-  'OldSansBlack',
-  'LFCurryFR',
-  'Basted Clubs ExtBd',
-  'Amor Granada',
-  'Fishmonger TRIAL Ex Cond Bold',
-  'Collector Comic W10 Regular',
-  'Common Comic W00 Bold',
-  'Comic Balloon New',
-  // New fonts
-  'Realtime Text Rounded Test Bold',
-  'RohnRounded-Heavy',
-  'Sunlight Dreams',
-  'GF Spezial Demo',
-  'Eyes for Serifs Book',
-  'Nestor Test Medium Oblique',
-  'i Impressive Massive',
-  'Orgovan TRIAL Rounded',
-  'Cursed Gothic Drop',
-  'WhizBang-Roman',
-  'Tekton Pro',
-  'SS Spicy Noodles',
-  'SS Soapy Hands',
-  'SS Pretzel',
-  'Brendohand Regular',
-  'SS Boba Date',
-  'SS Bestagon',
-  'CCYadaYadaYada',
-  'CCWildWords-Roman',
-  'CCSamaritan W00 Regular',
-  'CCMonologous',
-  'CCHushHush',
-  'Face Front',
-  'CCFightingWords',
-  'CCDashDecent W00 Regular',
-  'DASH',
-  'CCComicrazy Regular',
-  'Out of Line BB',
-  'Jack Armstrong BB',
-  'InvulnerableBB',
-  'DutyCalls BB',
-  'Cloudsplitter UC BB W00 Regular',
-  'Clementine',
-  'CCChatterbox',
-  'CCJoeKubert',
-  'CCMildMannered',
-  'CCMightyMouth W05 Regular',
-  'CCRichardStarkings Regular',
-  'CC Ask For Mercy',
-  'Friend or Foe Tall BB',
-  'Akbar Plain',
-  'Boogaloo',
-  'BottleRocket BB',
-  'CCLegendaryLegerdemain Regular',
-  'Komika Text',
-  'CCSamaritanTall W00 Regular',
-  'SS Rosehip',
-  'CCMarianChurchland',
-  'Rooftop Run',
-  'CCSezWho',
-  'BlambasticAltBB',
-  'CCJoeMad',
-  'CCAdamKubert W00 Regular',
-  'Mywriting',
-  'CCKissAndTell W00 Regular',
-  'CCJimLee-Regular',
-  'A Hundred Miles',
-  'Homer Simpson Medium',
-  'Tasty Chat',
-  'Wolfganger',
-  'Chewed Pen BB',
-  'Covered By Your Grace',
-  'DomDiagonal',
-  'Dom Casual',
-  'Bank Gothic Medium',
-  'MechEffects One BB',
-  'CCCodeMonkeyVariable Regular',
-  'Agency FB',
-  'FoldandStaple BB',
-  'Another',
-  'Adam Warren pro',
-  'hangover monday',
-  'Rockwild',
-  'Voice Activated BB',
-  'Teko',
-  'DK Downward Fall',
-  'The 27 Club',
-  'DISPLAYED',
-  'Komika Slick',
-  'Chemical Machines Demo',
-  'CCPrimalScream',
-  'FreshMeat BB',
-  'CCRumble',
-  'ObelixPro',
-  'Fifties Movies',
-  'Bunny Daydream DEMO Regular',
-  'DK Astromonkey',
-  'Incubus',
-  'MrHorror',
-  'DK Sensory Overload',
-  'Grindylow DEMO Regular',
-  'DK Liquid Embrace',
-  'DK Face Your Fears II',
-  'YDWinter M',
-  'YiSunShin Regular',
-  'MADE Soulmaze Brush',
-  'DK More Or Less Regular',
-  'Touch Over Next',
-  'CCSpellcaster',
-  'CCBattleCry Regular',
-  'DDT W00 Condensed',
-  'Jeles W01 Condensed Bold',
-  'Azbuka W01 Bold Condensed',
-  'JeffreyPrint JL Condensed V1',
-  'Lettersano',
-  'Jurnal Note',
-  'QTypeWeb-CondBook W03 Regular',
-  "Book Illustrator's Handwriting",
-  'Comic Sans Pro W99 Regular',
-  'CollectEmAllBB',
-  'MangaMaster BB',
-  'Always Angry BB',
-  'Paralucent Condensed W00 Medium',
-  'WebLetterer Pro BB Bold Italic',
-  'HomePlanetBB-Bold',
-  'Restless Soul BB',
-  'Ready for Anything BB Regular',
+  // Comic & Manga Dialogue (Casual / Hand-Lettered)
+  'Comic Neue',
+  'Patrick Hand',
+  'Architects Daughter',
+  'Kalam',
+  'Mali',
+  'Neucha',
+  'Short Stack',
+  'Handlee',
+  'Coming Soon',
+  'Schoolbell',
+  'Dekko',
+  'Sriracha',
+  'Shantell Sans',
   'Itim',
-  'CCTimSale',
-  'CCMikeKunkel W00 Bold Italic',
-  'Frankfurter',
-  'Bobby Jones Soft Regular',
-  'CCLadronn W00 Regular',
-  'Elan ITC Std Book',
-  // Original Google Fonts
-  'Comic Neue',       
-  'Bangers',          
-  'Luckiest Guy',     
-  'Patrick Hand',     
-  'Permanent Marker', 
-  'Fredoka',          
-  'Russo One',        
-  'Special Elite',    
-  'Creepster',        
-  'Bubblegum Sans',   
-  'Gochi Hand',       
-  'Indie Flower',     
-  'Carter One',       
-  'VT323'             
+  'Pangolin',
+  'Gochi Hand',
+  'Indie Flower',
+  'Caveat',
+  'Shadows Into Light',
+  'Amatic SC',
+  'Gloria Hallelujah',
+  'Covered By Your Grace',
+  'Loved by the King',
+  'Kranky',
+  'Just Another Hand',
+  // Action, Shouting, Bold Comic & SFX
+  'Bangers',
+  'Luckiest Guy',
+  'Anton',
+  'Bebas Neue',
+  'Oswald',
+  'Black Ops One',
+  'Bungee',
+  'Bungee Shade',
+  'Bungee Inline',
+  'Rubik Mono One',
+  'Titan One',
+  'Boogaloo',
+  'Carter One',
+  'Russo One',
+  'Passion One',
+  'Fugaz One',
+  'Righteous',
+  'Rubik Doodle Shadow',
+  'Knewave',
+  'Sigmar One',
+  'Bowlby One SC',
+  'Alfa Slab One',
+  'Ultra',
+  'Lilita One',
+  'Changa One',
+  // Brush, Marker, Horror, Creepy & Playful
+  'Permanent Marker',
+  'Rock Salt',
+  'Sedgwick Ave',
+  'Sedgwick Ave Display',
+  'Finger Paint',
+  'Kaushan Script',
+  'Caveat Brush',
+  'Creepster',
+  'Nosifer',
+  'Butcherman',
+  'Eater',
+  'Metal Mania',
+  'Rubik Glitch',
+  'Rubik Wet Paint',
+  'Rubik Burned',
+  'Freckle Face',
+  'Jolly Lodger',
+  'Special Elite',
+  'New Rocker',
+  'Pirata One',
+  'Frijole',
+  'Rye',
+  'Rowdies',
+  'Fredoka',
+  'Bubblegum Sans',
+  // Cute, Handwritten, Sci-Fi, Pixel, Narration & Condensed Manhwa
+  'Chewy',
+  'Sniglet',
+  'Coiny',
+  'Modak',
+  'DynaPuff',
+  'Baloo 2',
+  'Reenie Beanie',
+  'Nothing You Could Do',
+  'Homemade Apple',
+  'Dancing Script',
+  'Pacifico',
+  'VT323',
+  'Press Start 2P',
+  'Silkscreen',
+  'Orbitron',
+  'Audiowide',
+  'Chakra Petch',
+  'Share Tech Mono',
+  'Michroma',
+  'Oxanium',
+  'Cinzel',
+  'Cinzel Decorative',
+  'Playfair Display',
+  'Merriweather',
+  'EB Garamond',
+  'MedievalSharp',
+  'Almendra',
+  'Teko',
+  'Barlow Condensed',
+  'Roboto Condensed',
+  'Yanone Kaffeesatz',
+  'Staatliches',
 ];
 
-// This function actively forces the browser to download and cache the fonts
-// so they are available immediately for Canvas rendering (Export) and display.
-export const loadAllFontsToDocument = async (onProgress?: (percent: number) => void): Promise<string[]> => {
-    // Avoid re-loading if already done in this session, but just return list
-    if ((window as any)._fontsPreloaded) {
-        if(onProgress) onProgress(100);
-        return PREDEFINED_FONTS;
+const FALLBACK_FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+
+/**
+ * Safely quotes a font family name for CSS and Canvas ctx.font so names containing
+ * spaces, digits, punctuation, or apostrophes always resolve properly.
+ */
+export const formatFontFamilyCSS = (fontName?: string | null): string => {
+    if (!fontName || !fontName.trim()) {
+        return FALLBACK_FONT_STACK;
     }
+    const escaped = fontName.trim().replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return `"${escaped}", ${FALLBACK_FONT_STACK}`;
+};
 
-    console.log("Initiating font pre-load...");
-    
-    let loadedCount = 0;
-    const totalFonts = PREDEFINED_FONTS.length;
+/**
+ * Actively ensures a specific font family (regular + bold) is loaded into document.fonts
+ * for immediate DOM preview and Canvas export rendering.
+ */
+export const ensureFontLoaded = async (fontName?: string | null): Promise<boolean> => {
+    if (!fontName || !fontName.trim() || typeof document === 'undefined' || !document.fonts) {
+        return false;
+    }
+    const clean = fontName.trim().replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    try {
+        const loadedFaces = await Promise.all([
+            document.fonts.load(`400 16px "${clean}"`, 'AaBbCc Manga 123'),
+            document.fonts.load(`700 16px "${clean}"`, 'AaBbCc Manga 123'),
+        ]);
+        return loadedFaces.some(faces => faces.length > 0);
+    } catch (e) {
+        console.warn(`Warning: Could not load font ${fontName}`, e);
+        return false;
+    }
+};
 
-    const fontPromises = PREDEFINED_FONTS.map(async (fontName) => {
-        try {
-            // document.fonts.load() forces the browser to resolve the @font-face
-            // defined in the CSS, effectively downloading it.
-            // We use generic text "Mg" to test glyphs.
-            await document.fonts.load(`16px "${fontName}"`, "Manga Text");
-        } catch (e) {
-            console.warn(`Warning: Could not pre-load font ${fontName}`, e);
-        } finally {
-            loadedCount++;
-            if (onProgress) {
-                const percent = Math.round((loadedCount / totalFonts) * 100);
-                onProgress(percent);
-            }
-        }
-        return fontName;
-    });
-
-    await Promise.all(fontPromises);
-    
-    (window as any)._fontsPreloaded = true;
-    console.log("All fonts downloaded and cached.");
+// Lightweight on-demand font loader: relies on CSS font-display: swap so the browser
+// only downloads fonts actually visible or selected instead of freezing mobile startup
+// with 100+ simultaneous font downloads.
+export const loadAllFontsToDocument = async (onProgress?: (percent: number) => void): Promise<string[]> => {
+    if (onProgress) onProgress(100);
     return PREDEFINED_FONTS;
 };
 
@@ -251,7 +165,7 @@ const DB_VERSION = 1;
 function getDB(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open(DB_NAME, DB_VERSION);
-        request.onupgradeneeded = (e) => {
+        request.onupgradeneeded = () => {
             const db = request.result;
             if (!db.objectStoreNames.contains(STORE_NAME)) {
                 db.createObjectStore(STORE_NAME, { keyPath: 'name' });
@@ -299,30 +213,55 @@ export const parseFontLinkInput = (input: string): { url: string; familyName: st
     return { url, familyName };
 };
 
-export const injectWebFontToDocument = (fontName: string, fontUrl: string) => {
+const getFontFormatFromUrl = (fontUrl: string): string => {
+    const extMatch = fontUrl.match(/\.(woff2|woff|ttf|otf)(\?.*)?$/i);
+    const ext = extMatch?.[1]?.toLowerCase();
+    if (ext === 'woff2') return 'woff2';
+    if (ext === 'woff') return 'woff';
+    if (ext === 'ttf') return 'truetype';
+    if (ext === 'otf') return 'opentype';
+    return '';
+};
+
+export const injectWebFontToDocument = (fontName: string, fontUrl: string): Promise<void> => {
     const id = `custom-font-${fontName.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    if (document.getElementById(id)) return;
+    if (document.getElementById(id)) return Promise.resolve();
 
     const isDirectFont = /\.(ttf|otf|woff|woff2)(\?.*)?$/i.test(fontUrl);
     if (isDirectFont) {
+        const format = getFontFormatFromUrl(fontUrl);
+        const escapedName = fontName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const escapedUrl = fontUrl.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         const style = document.createElement('style');
         style.id = id;
         style.textContent = `
             @font-face {
-                font-family: '${fontName}';
-                src: url('${fontUrl}') format('auto');
+                font-family: '${escapedName}';
+                src: url('${escapedUrl}')${format ? ` format('${format}')` : ''};
                 font-display: swap;
             }
         `;
         document.head.appendChild(style);
-    } else {
+        return Promise.resolve();
+    }
+
+    return new Promise((resolve) => {
         const link = document.createElement('link');
         link.id = id;
         link.rel = 'stylesheet';
         link.type = 'text/css';
         link.href = fontUrl;
+        const timeoutId = window.setTimeout(() => resolve(), 5000);
+        link.onload = () => {
+            window.clearTimeout(timeoutId);
+            resolve();
+        };
+        link.onerror = () => {
+            window.clearTimeout(timeoutId);
+            resolve();
+        };
         document.head.appendChild(link);
-    }
+    });
 };
 
 export const saveFontToDB = async (name: string, data: ArrayBuffer): Promise<void> => {
@@ -345,15 +284,11 @@ export const saveWebFont = async (name: string, urlOrTag: string): Promise<strin
         throw new Error('Please enter a valid font web link or URL');
     }
 
-    // Inject into document
-    injectWebFontToDocument(finalName, finalUrl);
+    // Inject into document and wait for stylesheet load
+    await injectWebFontToDocument(finalName, finalUrl);
 
-    // Test load
-    try {
-        await document.fonts.load(`16px "${finalName}"`, "Manga Text");
-    } catch (e) {
-        console.warn(`Font load verification warning for ${finalName}:`, e);
-    }
+    // Actively load font faces
+    await ensureFontLoaded(finalName);
 
     // Save to IndexedDB
     try {
@@ -411,11 +346,11 @@ export const loadCustomFontsFromDB = async (): Promise<string[]> => {
         // 1. Immediately inject from localStorage web fonts
         try {
             const lsFonts: { name: string; url: string }[] = JSON.parse(localStorage.getItem('mangaFlow_webFonts') || '[]');
-            for (const item of lsFonts) {
-                if (item.name && item.url) {
-                    injectWebFontToDocument(item.name, item.url);
-                }
-            }
+            await Promise.all(
+                lsFonts
+                    .filter(item => item.name && item.url)
+                    .map(item => injectWebFontToDocument(item.name, item.url))
+            );
         } catch {}
 
         const db = await getDB();
@@ -431,17 +366,14 @@ export const loadCustomFontsFromDB = async (): Promise<string[]> => {
         for (const record of records) {
             try {
                 if (record.webUrl) {
-                    injectWebFontToDocument(record.name, record.webUrl);
-                    try {
-                        await document.fonts.load(`16px "${record.name}"`, "Manga Text");
-                    } catch {}
+                    await injectWebFontToDocument(record.name, record.webUrl);
+                    await ensureFontLoaded(record.name);
                     loadedNames.push(record.name);
                 } else if (record.data) {
                     const fontFace = new FontFace(record.name, record.data);
                     const loadedFace = await fontFace.load();
                     document.fonts.add(loadedFace);
                     loadedNames.push(record.name);
-                    console.log(`Loaded custom font from DB: ${record.name}`);
                 }
             } catch (err) {
                 console.error(`Failed to load custom font from DB: ${record.name}`, err);

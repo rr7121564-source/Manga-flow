@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { PlacedDialogue, PenStroke, ScriptLine, ScriptFile } from '../types';
 import { parseScript, parseScriptContent, convertHomoglyphs, parseChapterName } from '../utils';
 import { applyWatermark, getCustomWatermarkText } from './watermarkService';
+import { formatFontFamilyCSS } from './fontService';
 
 const zipCache = new WeakMap<File, Promise<JSZip>>();
 
@@ -347,7 +348,7 @@ export const renderTextOnCanvas = (
     const fontStyle = text.fontStyle === 'italic' ? 'italic' : 'normal';
     const fontWeight = text.fontWeight || 'normal';
     // Ensure exact same font stack as CSS
-    const fontFamily = text.fontFamily ? `"${text.fontFamily}"` : '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+    const fontFamily = formatFontFamilyCSS(text.fontFamily);
     
     // Set the unscaled font size for wrapping and text rendering (it will be scaled visually via context scale!)
     ctx.font = `${fontStyle} ${fontWeight} ${Math.max(1, baseFontSize)}px ${fontFamily}`;

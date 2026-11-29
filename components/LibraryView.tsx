@@ -20,6 +20,7 @@ import {
   translateChapterWithGemini,
   TranslationProgress
 } from '../services/geminiService';
+import { enqueueChaptersForScriptScan, hasValidApiKey } from '../services/scriptScanService';
 
 
 interface LibraryViewProps {
@@ -113,7 +114,8 @@ const ChapterItem: React.FC<ChapterItemProps> = ({
       onPointerCancel={handlePointerUp}
       onContextMenu={handleContextMenu}
       onClick={handleClick}
-      className={`relative overflow-hidden bg-black/60 backdrop-blur-md p-4 rounded-xl flex items-center justify-between border border-white/10 shadow-lg transition-all select-none ${processingState || deleteConfirmId ? 'opacity-70 pointer-events-none' : 'active:scale-[0.98] cursor-pointer hover:bg-white/10 hover:border-white/20'}`}
+      style={{ contentVisibility: 'auto', containIntrinsicSize: '84px' }}
+      className={`relative overflow-hidden bg-[#1E293B]/90 p-4 rounded-xl flex items-center justify-between border border-white/10 shadow-lg transition-colors select-none ${processingState || deleteConfirmId ? 'opacity-70 pointer-events-none' : 'active:scale-[0.98] cursor-pointer hover:bg-slate-800 hover:border-white/20'}`}
       title="Tap to read, or long-press for OCR Dialogues and Chapter Options"
     >
       {/* Realtime Export Progress Overlay */}
@@ -683,6 +685,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       isComplete: true
     });
 
+    // If Gemini API key is configured in settings, automatically start sequential AI scan in background
+    if (hasValidApiKey()) {
+      setChapters(curr => {
+        const jobs = curr
+          .filter(c => c.script && c.script.length > 0 && !c.isAiScanned)
+          .map(c => ({
+            chapterId: c.id,
+            chapterName: c.displayName || c.originalName,
+            scriptLines: c.script!,
+            scriptFileName: c.scriptFileName,
+            rawText: c.rawText,
+          }));
+        if (jobs.length > 0) {
+          enqueueChaptersForScriptScan(jobs);
+        }
+        return curr;
+      });
+    }
+
     setTimeout(() => {
       updateImportProgress(null);
     }, 3500);
@@ -814,6 +835,24 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     };
                 });
             });
+
+            if (hasValidApiKey()) {
+              setChapters(curr => {
+                const jobs = curr
+                  .filter(c => c.script && c.script.length > 0 && !c.isAiScanned)
+                  .map(c => ({
+                    chapterId: c.id,
+                    chapterName: c.displayName || c.originalName,
+                    scriptLines: c.script!,
+                    scriptFileName: c.scriptFileName,
+                    rawText: c.rawText,
+                  }));
+                if (jobs.length > 0) {
+                  enqueueChaptersForScriptScan(jobs);
+                }
+                return curr;
+              });
+            }
         }
 
         const totalChapters = chapterZipsToProcess.length;
@@ -823,7 +862,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 completed: 0,
                 currentChapterName: '',
                 stageProgress: 100,
-                statusMessage: 'Script files loaded successfully!',
+                statusMessage: hasValidApiKey()
+                  ? 'Script files imported! Background AI scan initiated...'
+                  : 'Script files loaded successfully!',
                 isComplete: true
             });
             setTimeout(() => updateImportProgress(null), 2500);
@@ -1320,6 +1361,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         onDownload={(ch) => setDownloadModalChapter(ch)}
         onDelete={(ch) => setDeleteConfirmId(ch.id)}
         onOpenSettings={() => setIsSettingsOpen(true)}
+        onCleanScript={(ch) => {
+          if (ch.script && ch.script.length > 0) {
+            enqueueChaptersForScriptScan([{
+              chapterId: ch.id,
+              chapterName: ch.displayName || ch.originalName,
+              scriptLines: ch.script,
+              scriptFileName: ch.scriptFileName,
+              rawText: ch.rawText,
+            }]);
+          }
+        }}
       />
 
       {/* Chapter Download Format Modal (ZIP / PDF) */}

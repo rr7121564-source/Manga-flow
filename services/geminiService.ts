@@ -884,3 +884,69 @@ function parseSimpleScriptLines(text: string): ScriptLine[] {
 
   return result;
 }
+
+/**
+ * AI-powered script purifier: sends the full chapter dialogue script to Gemini
+ * using the configured translation model (e.g. gemini-3.8-flash) to remove
+ * all non-story noise, SFX, moans, groans, breath vocalizations, and watermarks.
+ */
+export const cleanScriptWithGemini = async (
+  scriptLines: ScriptLine[],
+  model?: string,
+  apiKey?: string,
+  chapterName?: string
+): Promise<{ cleanedLines: ScriptLine[]; removedCount: number }> => {
+  if (!scriptLines || scriptLines.length === 0) {
+    return { cleanedLines: [], removedCount: 0 };
+  }
+
+  const settings = getAiSettings();
+  const validKeys = settings.apiKeys.map(k => k.trim()).filter(Boolean);
+  const selectedModel = (model && model.trim()) || (settings.translateModel && settings.translateModel.trim()) || 'gemini-3.8-flash';
+
+  let activeKeys = apiKey ? [apiKey] : validKeys;
+  if (activeKeys.length === 0) {
+    activeKeys = [''];
+  }
+
+  let lastError: any = null;
+  const maxAttempts = Math.max(activeKeys.length, 2);
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const keyToUse = activeKeys[attempt % activeKeys.length];
+    try {
+      const res = await fetch('/api/gemini/clean-script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          scriptLines,
+          model: selectedModel,
+          apiKey: keyToUse || undefined,
+          chapterName: chapterName || '',
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to scan and clean script');
+      }
+
+      const cleanedLines: ScriptLine[] = Array.isArray(data.cleanedLines) && data.cleanedLines.length > 0
+        ? data.cleanedLines
+        : scriptLines;
+      const removedCount = typeof data.removedCount === 'number'
+        ? data.removedCount
+        : Math.max(0, scriptLines.length - cleanedLines.length);
+
+      return { cleanedLines, removedCount };
+    } catch (err) {
+      console.warn(`cleanScriptWithGemini attempt ${attempt + 1} failed:`, err);
+      lastError = err;
+      if (attempt < maxAttempts - 1) {
+        await new Promise(r => setTimeout(r, 800));
+      }
+    }
+  }
+
+  throw lastError || new Error('Failed to clean script with Gemini');
+};

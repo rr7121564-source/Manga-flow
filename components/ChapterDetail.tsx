@@ -4,6 +4,7 @@ import { MangaChapter } from '../types';
 import { getZipFileNames, getImageBlob } from '../services/zipService';
 import { sortPageNames, parseScript, parseScriptContent, mapPlacedTextsToPages } from '../utils';
 import { Button } from './Button';
+import { enqueueChaptersForScriptScan, hasValidApiKey } from '../services/scriptScanService';
 
 interface ChapterDetailProps {
   chapter: MangaChapter;
@@ -99,10 +100,20 @@ export const ChapterDetail: React.FC<ChapterDetailProps> = ({ chapter, onBack, o
       placedTexts: updatedPlacedTexts 
     });
 
+    if (hasValidApiKey()) {
+      enqueueChaptersForScriptScan([{
+        chapterId: chapter.id,
+        chapterName: chapter.displayName || chapter.originalName,
+        scriptLines,
+        scriptFileName: file.name,
+        rawText: text,
+      }], onUpdateChapter);
+    }
+
     if (placedCount > 0) {
-      setShowImportToast(`Imported & auto-placed ${placedCount} dialogues across ${pagesCount} pages!`);
+      setShowImportToast(`Imported & auto-placed ${placedCount} dialogues! ${hasValidApiKey() ? 'AI dialogue scan started in background...' : ''}`);
     } else {
-      setShowImportToast(`Imported ${scriptLines.length} dialogues successfully!`);
+      setShowImportToast(`Imported ${scriptLines.length} dialogues! ${hasValidApiKey() ? 'AI dialogue scan started in background...' : ''}`);
     }
     setTimeout(() => setShowImportToast(null), 3000);
     if (fileInputRef.current) fileInputRef.current.value = '';
