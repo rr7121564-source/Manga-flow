@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import { PlacedDialogue, PenStroke, ScriptLine, ScriptFile } from '../types';
 import { parseScript, parseScriptContent, convertHomoglyphs, parseChapterName } from '../utils';
 import { applyWatermark, getCustomWatermarkText } from './watermarkService';
-import { formatFontFamilyCSS } from './fontService';
+import { formatFontFamilyCSS, ensureFontLoaded } from './fontService';
 
 const zipCache = new WeakMap<File, Promise<JSZip>>();
 
@@ -555,6 +555,22 @@ export const generateEditedZip = async (
     const newZip = new JSZip();
     const files = Object.keys(originalZip.files).filter(name => !originalZip.files[name].dir && !name.startsWith('.') && !name.includes('__MACOSX'));
     const sortedFiles = files.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+
+    // Ensure all fonts used in dialogues are loaded (from IndexedDB offline cache or online) before drawing on canvas
+    const usedExportFonts = new Set<string>();
+    for (const pageDialogues of Object.values(placedTexts)) {
+      if (!Array.isArray(pageDialogues)) continue;
+      for (const item of pageDialogues) {
+        if (item?.fontFamily && item.fontFamily.trim()) {
+          usedExportFonts.add(item.fontFamily.trim());
+        }
+      }
+    }
+    if (usedExportFonts.size > 0) {
+      await Promise.all(
+        Array.from(usedExportFonts).map((font) => ensureFontLoaded(font, { cacheOffline: true }))
+      );
+    }
     
     let processedCount = 0;
     const totalFiles = sortedFiles.length;

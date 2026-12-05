@@ -6,7 +6,7 @@ import { detectBubbleArea } from '../services/magicWand';
 import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap, clearWordWidthCache } from '../utils';
 import { getAiSettings, saveAiSettings } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
-import { saveFont, saveWebFont, parseFontLinkInput, PREDEFINED_FONTS, loadCustomFontsFromDB, deleteFontFromDB, formatFontFamilyCSS, ensureFontLoaded } from '../services/fontService';
+import { saveFont, saveWebFont, parseFontLinkInput, PREDEFINED_FONTS, isPredefinedFont, isOnlineCatalogFont, dedupeFontNames, loadCustomFontsFromDB, loadCachedOfflineFontsFromDB, preloadCatalogFontPreview, getCachedOfflineFonts, subscribeCachedOfflineFonts, deleteFontFromDB, formatFontFamilyCSS, ensureFontLoaded } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
 import { detectDialoguesOnPageWithTesseract, AutoMarkProgress } from '../services/ocrAutoMarkService';
 
@@ -1200,6 +1200,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   // Fonts & Settings
   const [availableFonts, setAvailableFonts] = useState<string[]>(PREDEFINED_FONTS);
+  const [cachedOfflineFonts, setCachedOfflineFonts] = useState<Set<string>>(() => getCachedOfflineFonts());
   const [favoriteFonts, setFavoriteFonts] = useState<string[]>([]);
   const [showFontList, setShowFontList] = useState(false);
   const [fontSearchQuery, setFontSearchQuery] = useState("");
@@ -1393,6 +1394,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setDefaultFontStyle(preset.fontStyle);
       setDefaultFontWeight(preset.fontWeight);
       setDefaultFontFamily(preset.fontFamily);
+      if (preset.fontFamily) {
+          ensureFontLoaded(preset.fontFamily, { cacheOffline: true }).then((ok) => {
+              if (ok) clearWordWidthCache();
+          });
+      }
       setDefaultLineHeight(preset.lineHeight);
       setDefaultShape(preset.shape);
       setDefaultLineWrap(preset.lineWrap);
@@ -1791,20 +1797,46 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   }, [history, historyIndex, chapter.id, onUpdateChapter]);
 
   useEffect(() => {
+    return subscribeCachedOfflineFonts((updated) => {
+      setCachedOfflineFonts(updated);
+    });
+  }, []);
+
+  useEffect(() => {
     const initFonts = async () => {
       try {
-        const customFonts = await loadCustomFontsFromDB();
+        const [, customFonts] = await Promise.all([
+          loadCachedOfflineFontsFromDB(),
+          loadCustomFontsFromDB(),
+        ]);
         if (customFonts.length > 0) {
-          setAvailableFonts(prev => {
-            const unique = new Set([...customFonts, ...prev]);
-            return Array.from(unique);
-          });
+          setAvailableFonts(prev => dedupeFontNames([...customFonts, ...prev]));
         }
       } catch (err) {
-        console.error("Failed to load custom fonts from DB", err);
+        console.error("Failed to load fonts from DB", err);
       }
+
+      const usedFonts = new Set<string>();
       if (initialSettings.fontFamily) {
-        await ensureFontLoaded(initialSettings.fontFamily);
+        usedFonts.add(initialSettings.fontFamily);
+      }
+      if (Array.isArray(initialSettings.presets)) {
+        for (const p of initialSettings.presets) {
+          if (p?.fontFamily) usedFonts.add(p.fontFamily);
+        }
+      }
+      if (chapter.placedTexts) {
+        for (const list of Object.values(chapter.placedTexts)) {
+          if (!Array.isArray(list)) continue;
+          for (const item of list) {
+            if (item?.fontFamily) usedFonts.add(item.fontFamily);
+          }
+        }
+      }
+      if (usedFonts.size > 0) {
+        await Promise.all(
+          Array.from(usedFonts).map(font => ensureFontLoaded(font, { cacheOffline: true }))
+        );
         clearWordWidthCache();
       }
     };
@@ -2991,7 +3023,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     if (!file) return;
     try {
       const fontName = await saveFont(file);
-      setAvailableFonts(prev => [fontName, ...prev]);
+      setAvailableFonts(prev => dedupeFontNames([fontName, ...prev]));
       setDefaultFontFamily(fontName);
       if (selectedTextId && selectedPageName) {
         const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
@@ -3036,7 +3068,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     setWebFontError(null);
     try {
       const addedName = await saveWebFont(webFontName, webFontUrl);
-      setAvailableFonts(prev => [addedName, ...prev.filter(f => f !== addedName)]);
+      setAvailableFonts(prev => dedupeFontNames([addedName, ...prev]));
       setDefaultFontFamily(addedName);
       if (selectedTextId && selectedPageName) {
         const currentText = placedTexts[selectedPageName]?.find(t => t.id === selectedTextId);
@@ -3089,8 +3121,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
     setShowFontList(false);
 
-    // Ensure the chosen font is fully loaded, clear stale fallback width cache, and refresh wrap if needed
-    ensureFontLoaded(fontName).then((loaded) => {
+    // Ensure the chosen font is loaded AND permanently cached in IndexedDB for offline use
+    ensureFontLoaded(fontName, { cacheOffline: true }).then((loaded) => {
       if (!loaded) return;
       clearWordWidthCache();
       if (activeId && activePage) {
@@ -3127,8 +3159,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   }, [showFontList]);
 
   const sortedFontsList = useMemo(() => {
-    const imported = availableFonts.filter(f => !PREDEFINED_FONTS.includes(f));
-    const system = availableFonts.filter(f => PREDEFINED_FONTS.includes(f));
+    const imported = availableFonts.filter(f => !isPredefinedFont(f));
+    const system = availableFonts.filter(f => isPredefinedFont(f));
     
     const sortFontsWithRules = (fonts: string[]) => {
       return [...fonts].sort((a, b) => {
@@ -3154,12 +3186,51 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   }, [sortedFontsList, fontSearchQuery]);
 
   const filteredImportedFonts = useMemo(() => {
-    return filteredSortedFontsList.filter(f => !PREDEFINED_FONTS.includes(f));
+    return filteredSortedFontsList.filter(f => !isPredefinedFont(f));
   }, [filteredSortedFontsList]);
 
   const filteredSystemFonts = useMemo(() => {
-    return filteredSortedFontsList.filter(f => PREDEFINED_FONTS.includes(f));
+    return filteredSortedFontsList.filter(f => isPredefinedFont(f));
   }, [filteredSortedFontsList]);
+
+  // Lazy-load online catalog font previews ONLY for rows currently visible in the Font List modal
+  useEffect(() => {
+    if (!showFontList || !fontListRef.current) return;
+    const container = fontListRef.current;
+    const rows = container.querySelectorAll<HTMLElement>('[data-catalog-font]');
+    if (rows.length === 0) return;
+
+    if (typeof IntersectionObserver === 'undefined') {
+      rows.forEach((el, idx) => {
+        if (idx < 25) {
+          const name = el.getAttribute('data-catalog-font');
+          if (name) preloadCatalogFontPreview(name);
+        }
+      });
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const fontName = entry.target.getAttribute('data-catalog-font');
+          if (fontName) {
+            preloadCatalogFontPreview(fontName);
+          }
+          observer.unobserve(entry.target);
+        }
+      },
+      {
+        root: container,
+        rootMargin: '180px 0px',
+        threshold: 0.01,
+      }
+    );
+
+    rows.forEach((row) => observer.observe(row));
+    return () => observer.disconnect();
+  }, [showFontList, filteredSystemFonts]);
 
   const getSortedFonts = () => sortedFontsList;
   const getFilteredSortedFonts = () => filteredSortedFontsList;
@@ -7136,14 +7207,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       {filteredSystemFonts.length > 0 && (
                           <div className="flex flex-col gap-2">
                               <h4 className="text-[10px] text-emerald-400 font-bold uppercase tracking-widest px-2 mb-1 flex items-center gap-1.5">
-                                  <span>⚙️</span> System Fonts
+                                  <span>⚙️</span> System Fonts ({filteredSystemFonts.length})
                               </h4>
                               {filteredSystemFonts.map((font, idx) => {
                                   const isSelected = currentTextData?.fontFamily === font || (!currentTextData && defaultFontFamily === font);
+                                  const isOfflineSaved = cachedOfflineFonts.has(font);
                                   return (
                                       <div
                                           key={font}
                                           data-selected={isSelected ? "true" : "false"}
+                                          data-catalog-font={isOnlineCatalogFont(font) ? font : undefined}
                                           style={{ contentVisibility: 'auto', containIntrinsicSize: '56px' }}
                                           className={`w-full flex items-center justify-between p-3.5 min-h-[48px] rounded-2xl transition-colors border ${
                                               isSelected
@@ -7156,8 +7229,16 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                               onClick={() => handleFontSelect(font)}
                                               className="flex items-center min-w-0 flex-1 cursor-pointer select-none py-1 mr-2"
                                           >
-                                              <span className={`text-[10px] font-mono mr-3 w-5 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-slate-600'}`}>{idx + 1}.</span>
+                                              <span className={`text-[10px] font-mono mr-3 w-7 text-left flex-shrink-0 ${isSelected ? 'text-white/60' : 'text-slate-600'}`}>{idx + 1}.</span>
                                               <span style={{ fontFamily: formatFontFamilyCSS(font) }} className="text-base truncate leading-snug">{font}</span>
+                                              {isOfflineSaved && (
+                                                  <span
+                                                      title="Saved for offline use"
+                                                      className="text-xs opacity-85 ml-2 flex-shrink-0 select-none"
+                                                  >
+                                                      💾
+                                                  </span>
+                                              )}
                                           </div>
                                           
                                           {/* Action Buttons */}
