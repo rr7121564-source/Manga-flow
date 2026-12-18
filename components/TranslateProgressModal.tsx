@@ -128,7 +128,7 @@ export const TranslateProgressModal: React.FC<TranslateProgressModalProps> = ({
             <div className="flex flex-col gap-1 pt-1.5 border-t border-slate-800/50 text-[10px] text-slate-400 font-mono">
               <div className="flex items-center justify-between">
                 <span>OCR Model:</span>
-                <span className="text-indigo-300 font-semibold">{progress?.ocrModel || 'gemini-3.1-flash-lite'}</span>
+                <span className="text-indigo-300 font-semibold">{progress?.ocrModel || 'gemini-3.5-flash-lite'}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span>Output Format:</span>

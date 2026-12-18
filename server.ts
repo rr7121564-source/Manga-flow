@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, HarmBlockThreshold, HarmCategory, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,43 +24,46 @@ function createAiClient(customApiKey?: string): GoogleGenAI {
   });
 }
 
+function isInvalidApiKeyError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  if (status === 401) return true;
+  return (
+    msg.includes('api_key_invalid') ||
+    msg.includes('api key not valid') ||
+    msg.includes('invalid api key') ||
+    msg.includes('no_api_key')
+  );
+}
+
 async function generateWithModelFallback(
   ai: GoogleGenAI,
-  requestedModel: string,
+  _requestedModel: string,
   contents: any,
   config?: any
 ) {
-  const candidates = Array.from(
-    new Set([
-      requestedModel,
-      requestedModel.endsWith('-preview') ? requestedModel : `${requestedModel}-preview`,
-      'gemini-3-flash-preview',
-      'gemini-2.5-flash',
-    ].filter(Boolean))
-  );
-
-  let lastError: any = null;
-  for (const model of candidates) {
-    try {
+  const model = 'gemini-3.5-flash-lite';
+  try {
+    return await ai.models.generateContent({
+      model,
+      contents,
+      ...(config ? { config } : {}),
+    });
+  } catch (err: any) {
+    if (isInvalidApiKeyError(err)) {
+      throw err;
+    }
+    const msg = String(err?.message || err || '').toLowerCase();
+    if (config?.responseSchema && (msg.includes('schema') || msg.includes('invalid_argument') || msg.includes('400'))) {
+      const { responseSchema: _ignored, ...restConfig } = config;
       return await ai.models.generateContent({
         model,
         contents,
-        ...(config ? { config } : {}),
+        ...(Object.keys(restConfig).length > 0 ? { config: restConfig } : {}),
       });
-    } catch (err: any) {
-      lastError = err;
-      const msg = String(err?.message || err || '').toLowerCase();
-      const isModelNotFound =
-        msg.includes('not found') ||
-        msg.includes('404') ||
-        msg.includes('not supported') ||
-        msg.includes('invalid model');
-      if (!isModelNotFound) {
-        throw err;
-      }
     }
+    throw err;
   }
-  throw lastError;
 }
 
 async function startServer() {
@@ -76,7 +79,7 @@ async function startServer() {
         imageBase64,
         mimeType = 'image/jpeg',
         prompt,
-        model = 'gemini-3-flash-preview',
+        model = 'gemini-3.5-flash-lite',
         includeOriginalText = false,
         apiKey,
       } = req.body || {};
@@ -146,7 +149,7 @@ async function startServer() {
       const {
         promptText,
         imageParts = [],
-        model = 'gemini-3.1-flash-lite-preview',
+        model = 'gemini-3.5-flash-lite',
         apiKey,
       } = req.body || {};
 
@@ -177,7 +180,7 @@ async function startServer() {
     try {
       const {
         prompt,
-        model = 'gemini-3-flash-preview',
+        model = 'gemini-3.5-flash-lite',
         apiKey,
       } = req.body || {};
 
@@ -208,7 +211,7 @@ async function startServer() {
     try {
       const {
         scriptLines = [],
-        model = 'gemini-3.8-flash',
+        model = 'gemini-3.5-flash-lite',
         apiKey,
         chapterName = '',
       } = req.body || {};
@@ -320,7 +323,7 @@ Do NOT include markdown backticks or extra text outside JSON.`;
       const {
         ocrDialogues = [],
         scriptLines = [],
-        model = 'gemini-3.8-flash',
+        model = 'gemini-3.5-flash-lite',
         apiKey,
         isSinglePage = false,
         pageOrderHint = 0.5,
@@ -387,15 +390,38 @@ Omit all unmatched OCR items. No markdown, no explanation.`;
               required: ['ocrId', 'scriptPos'],
             },
           },
+          safetySettings: [
+            { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+          ],
         }
       );
 
-      const rawJson = (response.text || '[]').trim();
+      let rawText = '';
+      try {
+        rawText = (response.text || '[]').trim();
+      } catch {
+        rawText = '[]';
+      }
+      const cleanedJson = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
       let parsed: any[] = [];
       try {
-        parsed = JSON.parse(rawJson);
-      } catch (err) {
-        console.warn('Failed to parse AI match-ocr-script JSON:', err);
+        parsed = JSON.parse(cleanedJson || '[]');
+      } catch {
+        const arrMatch = cleanedJson.match(/\[[\s\S]*\]/);
+        if (arrMatch) {
+          try {
+            parsed = JSON.parse(arrMatch[0]);
+          } catch (err) {
+            console.warn('Failed to parse AI match-ocr-script JSON:', err);
+          }
+        }
       }
 
       const validMatches = Array.isArray(parsed)
@@ -412,10 +438,10 @@ Omit all unmatched OCR items. No markdown, no explanation.`;
             .map((m) => ({ ocrId: m.ocrId, scriptPos: m.scriptPos }))
         : [];
 
-      res.json({ matches: validMatches });
+      res.json({ matches: validMatches, modelRequested: model });
     } catch (error: any) {
       console.error('Error in /api/gemini/match-ocr-script:', error);
-      const status = error?.message === 'NO_API_KEY' ? 401 : 500;
+      const status = isInvalidApiKeyError(error) ? 401 : 500;
       res.status(status).json({ error: error?.message || 'Failed to match OCR dialogues with script' });
     }
   });

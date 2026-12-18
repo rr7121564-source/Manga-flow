@@ -134,7 +134,7 @@ export function fallbackFuzzyMatchAll(
 export async function matchAllDialoguesWithAi(
   ocrItems: OcrDetectedItem[],
   scriptLines: ScriptLine[],
-  model: string = 'gemini-3.8-flash',
+  model: string = 'gemini-3.5-flash-lite',
   apiKey?: string
 ): Promise<Map<string, AiMatchResultItem>> {
   const resultMap = new Map<string, AiMatchResultItem>();
@@ -218,7 +218,7 @@ Return ONLY a valid JSON array of objects:
 ]`;
 
       const response = await ai.models.generateContent({
-        model: model || 'gemini-3.8-flash',
+        model: 'gemini-3.5-flash-lite',
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: { responseMimeType: 'application/json' },
       });

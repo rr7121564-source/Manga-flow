@@ -156,7 +156,7 @@ const processNextInQueue = async () => {
   isQueueRunning = true;
   const currentJob = jobQueue.shift()!;
   const settings = getAiSettings();
-  const modelToUse = (settings.translateModel && settings.translateModel.trim()) || 'gemini-3.8-flash';
+  const modelToUse = 'gemini-3.5-flash-lite';
 
   currentState = {
     ...currentState,

@@ -1507,21 +1507,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           contents: [{ parts: [{ text: prompt }] }]
                       })
                   });
-                  let data = await res.json();
+                  const data = await res.json();
                   translatedText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-
-                  if (!translatedText && (data?.error || !res.ok)) {
-                      console.warn("gemini-3.5-flash-lite response error, trying gemini-2.5-flash fallback...", data);
-                      const fallbackRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`, {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({
-                              contents: [{ parts: [{ text: prompt }] }]
-                          })
-                      });
-                      const fallbackData = await fallbackRes.json();
-                      translatedText = fallbackData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                  }
               } catch (geminiErr) {
                   console.error("Gemini API call failed", geminiErr);
               }
@@ -3611,6 +3598,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           let addedCount = 0;
           let usedAiScriptMatch = false;
           let aiMatchFailedFallback = false;
+          let aiMatchErrorMsg = '';
 
           if (canMatchWithAi) {
               setAutoMarkProgress({
@@ -3663,9 +3651,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           addedCount++;
                       }
                   }
-              } catch (aiErr) {
+              } catch (aiErr: any) {
                   console.warn('AI OCR-script matching failed, falling back to OCR sequential marks:', aiErr);
                   aiMatchFailedFallback = true;
+                  aiMatchErrorMsg = String(aiErr?.message || aiErr || '').slice(0, 110);
               }
           }
 
@@ -3717,7 +3706,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           } else if (aiMatchFailedFallback) {
               setShowImportToast(
                   addedCount > 0
-                      ? `⚠️ AI script match failed — kept ${addedCount} OCR mark${addedCount > 1 ? 's' : ''}`
+                      ? `⚠️ AI script match failed${aiMatchErrorMsg ? ` (${aiMatchErrorMsg})` : ''} — kept ${addedCount} OCR mark${addedCount > 1 ? 's' : ''}`
                       : `No dialogues detected`
               );
           } else {

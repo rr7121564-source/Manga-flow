@@ -114,7 +114,7 @@ export const ChapterActionModal: React.FC<ChapterActionModalProps> = ({
                 </span>
               </div>
               <span className="text-[11px] text-slate-400 truncate mt-0.5">
-                Scan whole chapter with {aiSettings.translateModel || 'gemini-3.8-flash'}
+                Scan whole chapter with {aiSettings.translateModel || 'gemini-3.5-flash-lite'}
               </span>
             </div>
           </button>

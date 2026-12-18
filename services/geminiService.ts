@@ -18,7 +18,7 @@ export const detectSpeechBubblesWithGemini = async (
 ): Promise<DetectedBubble[]> => {
   const keys = getAiSettings().apiKeys;
   const keyToUse = apiKey || (keys.length > 0 ? keys[0] : '');
-  const modelName = 'gemini-3.8-flash';
+  const modelName = 'gemini-3.5-flash-lite';
 
   const prompt = `You are an ultra-high precision Manga and Webtoon AI Speech Bubble Detector.
 Reading Mode: ${readingMode === 'webtoon' ? 'Vertical Webtoon / Manhwa (Strict Top-to-Bottom vertical flow)' : 'Manga (Right-to-Left, Top-to-Bottom)'}.
@@ -91,7 +91,7 @@ export const detectPageSpeechBubblesWithGemini = async (
     validKeys.push('');
   }
 
-  const selectedModel = (aiSettings.ocrModel && aiSettings.ocrModel.trim()) || (aiSettings.translateModel && aiSettings.translateModel.trim()) || 'gemini-3.1-flash-lite';
+  const selectedModel = 'gemini-3.5-flash-lite';
 
   // Load image into HTMLImageElement to inspect dimensions and slice if tall
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -286,15 +286,11 @@ export interface AiSettings {
 }
 
 export const OCR_MODELS = [
-  'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
 ];
 
 export const TRANSLATE_MODELS = [
-  'gemini-3.5-flash',
-  'gemini-3.6-flash',
-  'gemini-3.7-flash',
-  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
 ];
 
 export const SOURCE_LANGUAGES = [
@@ -353,8 +349,8 @@ export const TARGET_LANGUAGES = [
 
 export const DEFAULT_AI_SETTINGS: AiSettings = {
   apiKeys: [],
-  ocrModel: 'gemini-3.1-flash-lite',
-  translateModel: 'gemini-3.8-flash',
+  ocrModel: 'gemini-3.5-flash-lite',
+  translateModel: 'gemini-3.5-flash-lite',
   sourceLanguage: 'Auto Detect',
   targetLanguage: 'Hinglish (Hindi in Roman script)',
   systemInstruction: 'You are an expert manga and manhwa localization specialist. Translate all dialogues accurately, capturing the emotional depth, character voice, tone, and humor naturally. Adhere strictly to the requested output format.',
@@ -384,6 +380,8 @@ export const getAiSettings = (): AiSettings => {
     return {
       ...DEFAULT_AI_SETTINGS,
       ...parsed,
+      ocrModel: 'gemini-3.5-flash-lite',
+      translateModel: 'gemini-3.5-flash-lite',
       apiKeys: keys
     };
   } catch (err) {
@@ -561,7 +559,7 @@ Page : <pageNumber>
 
 Do NOT include markdown commentary, conversational intros, or explanations.`;
 
-        const ocrSelectedModel = (settings.ocrModel && settings.ocrModel.trim()) || 'gemini-3.1-flash-lite';
+        const ocrSelectedModel = 'gemini-3.5-flash-lite';
         const res = await fetch('/api/gemini/ocr-batch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -675,7 +673,7 @@ Do NOT include markdown commentary, conversational intros, or explanations.`;
     }));
   }
 
-  const ocrSelectedModel = (settings.ocrModel && settings.ocrModel.trim()) || 'gemini-3.1-flash-lite';
+  const ocrSelectedModel = 'gemini-3.5-flash-lite';
 
   onProgress({
     phase: 'done',
@@ -902,7 +900,7 @@ export const cleanScriptWithGemini = async (
 
   const settings = getAiSettings();
   const validKeys = settings.apiKeys.map(k => k.trim()).filter(Boolean);
-  const selectedModel = (model && model.trim()) || (settings.translateModel && settings.translateModel.trim()) || 'gemini-3.8-flash';
+  const selectedModel = 'gemini-3.5-flash-lite';
 
   let activeKeys = apiKey ? [apiKey] : validKeys;
   if (activeKeys.length === 0) {
@@ -1032,8 +1030,7 @@ export const matchOcrDialoguesWithScriptAI = async ({
     return null;
   }
 
-  const selectedModel =
-    (settings.translateModel && settings.translateModel.trim()) || 'gemini-3.8-flash';
+  const selectedModel = 'gemini-3.5-flash-lite';
 
   const hasAnyLText = scriptLines.some((line) => Boolean(line.lText && line.lText.trim()));
   const lStartRegex = /^(?:(?:L|O)\s*(?:_?\d+\s*[:._=-]?|[:._=-])|(?:RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL)\s*(?:_?\d*)?\s*[:._=-])/i;
@@ -1095,9 +1092,17 @@ export const matchOcrDialoguesWithScriptAI = async ({
         }),
       });
 
-      const data = await res.json();
+      const rawResText = await res.text();
+      let data: any = {};
+      try {
+        data = rawResText ? JSON.parse(rawResText) : {};
+      } catch {
+        if (!res.ok) {
+          throw new Error(rawResText || `HTTP ${res.status}`);
+        }
+      }
       if (!res.ok) {
-        throw new Error(data?.error || 'Failed to match OCR dialogues with script');
+        throw new Error(data?.error || `HTTP ${res.status}: Failed to match OCR dialogues with script`);
       }
 
       const rawMatches: Array<{ ocrId: number; scriptPos: number }> = Array.isArray(data.matches)
