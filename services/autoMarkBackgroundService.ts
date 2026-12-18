@@ -1,8 +1,20 @@
-import { BubbleSelection, MangaChapter, ReadingMode } from '../types';
-import { filterAndRenumberScriptLines, parseScriptContent, sortPageNames } from '../utils';
+import { BubbleSelection, MangaChapter, PenStroke, PlacedDialogue, ReadingMode } from '../types';
+import {
+  cleanSfxText,
+  clearWordWidthCache,
+  computePerfectBubbleTextLayout,
+  filterAndRenumberScriptLines,
+  formatDialogueTextCase,
+  isSfxText,
+  parseScriptContent,
+  sortPageNames,
+} from '../utils';
 import { detectDialoguesOnPageWithTesseract } from './ocrAutoMarkService';
 import { hasTranslationApiKeyConfigured, matchOcrDialoguesWithScriptAI } from './geminiService';
-import { getImageBlob, getZipFileNames } from './zipService';
+import { cleanBubbleAtPoint, CleanKnownRegion } from './magicWand';
+import { ensureFontLoaded } from './fontService';
+import { getGlobalSettings } from './storageService';
+import { getImageBlob, getZipFileNames, preloadPatchImage } from './zipService';
 
 export type ChapterAutoMarkStatus = 'pending' | 'processing' | 'completed' | 'cancelled' | 'error';
 
@@ -15,9 +27,13 @@ export interface ChapterAutoMarkState {
   pageName: string;
   pageProgress: number; // 0 to 100
   addedCount: number;
+  cleanedCount?: number;
+  pastedCount?: number;
   statusText: string;
   completedAt?: number;
   bubbleSelections?: Record<string, BubbleSelection[]>;
+  drawings?: Record<string, PenStroke[]>;
+  placedTexts?: Record<string, PlacedDialogue[]>;
 }
 
 export interface AutoMarkBatchState {
@@ -122,6 +138,7 @@ export interface StartAutoMarkAllChaptersParams {
   chapters: MangaChapter[];
   currentChapterId: string;
   mode: ReadingMode;
+  autoCleanOnMatch?: boolean;
 }
 
 /**
@@ -133,6 +150,7 @@ export const startAutoMarkAllChapters = async ({
   chapters,
   currentChapterId,
   mode,
+  autoCleanOnMatch = false,
 }: StartAutoMarkAllChaptersParams): Promise<void> => {
   if (!chapters || chapters.length === 0) return;
 
@@ -242,6 +260,25 @@ export const startAutoMarkAllChapters = async ({
       }
 
       const scannedItems: Array<{ pageName: string; marker: BubbleSelection; ocrText: string }> = [];
+      const scannedMetaByMarkerId = new Map<
+        string,
+        {
+          isInsideBubble?: boolean;
+          lineBoxes?: Array<{ x: number; y: number; width: number; height: number }>;
+          origFontSizePct?: number;
+          origLineCount?: number;
+          edgeCut?: 'top' | 'bottom';
+          seamMate?: {
+            pageName: string;
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+            isInsideBubble?: boolean;
+            lineBoxes?: Array<{ x: number; y: number; width: number; height: number }>;
+          };
+        }
+      >();
 
       for (let i = 0; i < sortedPages.length; i++) {
         if (runToken !== activeRunToken) return;
@@ -296,7 +333,8 @@ export const startAutoMarkAllChapters = async ({
                 },
               };
               notifyListeners();
-            }
+            },
+            () => runToken !== activeRunToken
           );
 
           if (runToken !== activeRunToken) return;
@@ -307,15 +345,23 @@ export const startAutoMarkAllChapters = async ({
 
           for (const box of detectedBoxes) {
             const alreadyCovered = existingTextsOnPage.some(
-              (t) => Math.hypot(t.x - box.x, t.y - box.y) < 6
+              (t) => Math.hypot(t.x - box.x, t.y - box.y) < 4.5
             );
             if (alreadyCovered) continue;
 
+            const markerId = `auto_marker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            scannedMetaByMarkerId.set(markerId, {
+              isInsideBubble: box.isInsideBubble,
+              lineBoxes: box.lineBoxes,
+              origFontSizePct: box.origFontSizePct,
+              origLineCount: box.origLineCount,
+              edgeCut: box.edgeCut,
+            });
             scannedItems.push({
               pageName,
               ocrText: (box.text || '').trim(),
               marker: {
-                id: `auto_marker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                id: markerId,
                 number: 0,
                 x: box.x,
                 y: box.y,
@@ -333,6 +379,66 @@ export const startAutoMarkAllChapters = async ({
       }
 
       if (runToken !== activeRunToken) return;
+
+      // Merge half-cut split bubbles straddling consecutive pages (bottom of Page N + top of Page N+1)
+      if (sortedPages.length > 1) {
+        const removedSeamIds = new Set<string>();
+        for (let i = 0; i < sortedPages.length - 1; i++) {
+          const pBot = sortedPages[i];
+          const pTop = sortedPages[i + 1];
+          const botEntries = scannedItems.filter(
+            (e) =>
+              e.pageName === pBot &&
+              !removedSeamIds.has(e.marker.id) &&
+              (scannedMetaByMarkerId.get(e.marker.id)?.edgeCut === 'bottom' ||
+                e.marker.y + e.marker.height / 2 >= 96)
+          );
+          const topEntries = scannedItems.filter(
+            (e) =>
+              e.pageName === pTop &&
+              !removedSeamIds.has(e.marker.id) &&
+              (scannedMetaByMarkerId.get(e.marker.id)?.edgeCut === 'top' ||
+                e.marker.y - e.marker.height / 2 <= 4)
+          );
+          for (const bEnt of botEntries) {
+            if (removedSeamIds.has(bEnt.marker.id)) continue;
+            const matchTop = topEntries.find((tEnt) => {
+              if (removedSeamIds.has(tEnt.marker.id)) return false;
+              const dx = Math.abs(bEnt.marker.x - tEnt.marker.x);
+              const maxOverlapDist = Math.max(18, (bEnt.marker.width + tEnt.marker.width) * 0.48);
+              return dx <= maxOverlapDist;
+            });
+            if (!matchTop) continue;
+
+            const bArea = bEnt.marker.width * bEnt.marker.height;
+            const tArea = matchTop.marker.width * matchTop.marker.height;
+            const primary = bArea >= tArea ? bEnt : matchTop;
+            const secondary = bArea >= tArea ? matchTop : bEnt;
+            const primaryMeta = scannedMetaByMarkerId.get(primary.marker.id) || {};
+            const secondaryMeta = scannedMetaByMarkerId.get(secondary.marker.id) || {};
+
+            primary.ocrText = [bEnt.ocrText, matchTop.ocrText].filter(Boolean).join(' ').trim();
+            primaryMeta.seamMate = {
+              pageName: secondary.pageName,
+              x: secondary.marker.x,
+              y: secondary.marker.y,
+              width: secondary.marker.width,
+              height: secondary.marker.height,
+              isInsideBubble: secondaryMeta.isInsideBubble,
+              lineBoxes: secondaryMeta.lineBoxes,
+            };
+            scannedMetaByMarkerId.set(primary.marker.id, primaryMeta);
+            removedSeamIds.add(secondary.marker.id);
+          }
+        }
+        if (removedSeamIds.size > 0) {
+          for (let idx = scannedItems.length - 1; idx >= 0; idx--) {
+            if (removedSeamIds.has(scannedItems[idx].marker.id)) {
+              scannedItems.splice(idx, 1);
+            }
+          }
+        }
+      }
 
       const latestChapterAfterScan = globalGetChapter?.(chapterId) || latestChapter;
       let chapterScriptLines = filterAndRenumberScriptLines(latestChapterAfterScan.script || []);
@@ -426,9 +532,282 @@ export const startAutoMarkAllChapters = async ({
         }
       }
 
-      // Persist onto the chapter BEFORE marking completed so newly opened chapters receive markers immediately
+      let cleanedCount = 0;
+      let pastedCount = 0;
+      let updatedDrawings: Record<string, PenStroke[]> | undefined = undefined;
+      let updatedPlacedTexts: Record<string, PlacedDialogue[]> | undefined = undefined;
+
+      // Auto-clean & paste script dialogues only after AI match succeeds and only on the final retained matched marks
+      if (autoCleanOnMatch && usedAiScriptMatch && addedCount > 0) {
+        const latestChapterBeforeClean = globalGetChapter?.(chapterId) || latestChapterAfterScan;
+        const baseDrawings: Record<string, PenStroke[]> = { ...(latestChapterBeforeClean.drawings || {}) };
+        const basePlacedTexts: Record<string, PlacedDialogue[]> = { ...(latestChapterBeforeClean.placedTexts || {}) };
+        const globalSettings = getGlobalSettings();
+        const activePreset = globalSettings.activePresetId
+          ? globalSettings.presets?.find((p) => p.id === globalSettings.activePresetId)
+          : (globalSettings.presets && globalSettings.presets.length > 0 ? globalSettings.presets[0] : null);
+        const baseFontSize = activePreset ? activePreset.fontSize : globalSettings.fontSize;
+        const baseStrokeWidth = activePreset ? activePreset.strokeWidth : globalSettings.strokeWidth;
+        const baseFontStyle = activePreset ? activePreset.fontStyle : globalSettings.fontStyle;
+        const baseFontWeight = activePreset ? activePreset.fontWeight : globalSettings.fontWeight;
+        const baseFontFamily = activePreset ? activePreset.fontFamily : globalSettings.fontFamily;
+        const baseLineHeight = activePreset ? activePreset.lineHeight : globalSettings.lineHeight;
+        const baseTextAlign = activePreset ? activePreset.textAlign : globalSettings.textAlign;
+        const baseTextCase = activePreset?.textCase || globalSettings.textCase || 'uppercase';
+
+        if (baseFontFamily) {
+          try {
+            const fontLoaded = await ensureFontLoaded(baseFontFamily, { cacheOffline: true });
+            if (fontLoaded) clearWordWidthCache();
+          } catch {}
+        }
+
+        const matchedEntries = Object.entries(finalMap).filter(([, list]) => Array.isArray(list) && list.length > 0);
+        const totalToClean = matchedEntries.reduce((sum, [, list]) => sum + list.length, 0);
+        let processedClean = 0;
+
+        for (const [pageName, markers] of matchedEntries) {
+          if (runToken !== activeRunToken) return;
+          let tempBlobUrl: string | null = null;
+          try {
+            tempBlobUrl = await getImageBlob(latestChapter.file, pageName);
+            if (!tempBlobUrl) {
+              processedClean += markers.length;
+              continue;
+            }
+            const currentPageDrawings = [...(baseDrawings[pageName] || [])];
+            const currentPageTexts = [...(basePlacedTexts[pageName] || [])];
+            const remainingMarkers: BubbleSelection[] = [];
+            let pageTextsModified = false;
+
+            for (const marker of markers) {
+              if (runToken !== activeRunToken) return;
+              processedClean++;
+              currentBatchState = {
+                ...currentBatchState,
+                chapterStates: {
+                  ...currentBatchState.chapterStates,
+                  [chapterId]: {
+                    ...currentBatchState.chapterStates[chapterId],
+                    status: 'processing',
+                    pageName,
+                    pageProgress: Math.round((processedClean / Math.max(1, totalToClean)) * 100),
+                    statusText: `🧼 Cleaning & pasting (${processedClean}/${totalToClean})...`,
+                  },
+                },
+              };
+              notifyListeners();
+
+              const markerMeta = scannedMetaByMarkerId.get(marker.id);
+              const knownRegion: CleanKnownRegion = {
+                x: marker.x,
+                y: marker.y,
+                width: marker.width,
+                height: marker.height,
+                isInsideBubble: markerMeta?.isInsideBubble,
+                lineBoxes: markerMeta?.lineBoxes,
+              };
+
+              let cleanedPatch: Awaited<ReturnType<typeof cleanBubbleAtPoint>> = null;
+              try {
+                cleanedPatch = await cleanBubbleAtPoint(tempBlobUrl, marker.x, marker.y, knownRegion);
+                if (cleanedPatch && cleanedPatch.patchDataUrl) {
+                  const alreadyCleaned = currentPageDrawings.some(
+                    (s) =>
+                      s.isImagePatch &&
+                      s.rect &&
+                      Math.abs(s.rect.x - cleanedPatch!.rect.x) < 0.4 &&
+                      Math.abs(s.rect.y - cleanedPatch!.rect.y) < 0.4 &&
+                      Math.abs(s.rect.w - cleanedPatch!.rect.w) < 0.6 &&
+                      Math.abs(s.rect.h - cleanedPatch!.rect.h) < 0.6
+                  );
+                  if (!alreadyCleaned) {
+                    await preloadPatchImage(cleanedPatch.patchDataUrl);
+                    currentPageDrawings.push({
+                      points: [],
+                      color: cleanedPatch.sampledColor,
+                      size: 1,
+                      isEraser: false,
+                      isImagePatch: true,
+                      patchDataUrl: cleanedPatch.patchDataUrl,
+                      rect: cleanedPatch.rect,
+                    });
+                    cleanedCount++;
+                  }
+                }
+              } catch (cleanErr) {
+                console.warn(`Auto-clean failed on ${pageName} marker #${marker.number}:`, cleanErr);
+              }
+
+              // Also clean leftover text on the adjacent page half of a split seam bubble
+              if (markerMeta?.seamMate && runToken === activeRunToken) {
+                const mate = markerMeta.seamMate;
+                let mateBlobUrl: string | null = null;
+                try {
+                  mateBlobUrl = await getImageBlob(latestChapter.file, mate.pageName);
+                  if (mateBlobUrl && runToken === activeRunToken) {
+                    const matePatch = await cleanBubbleAtPoint(mateBlobUrl, mate.x, mate.y, {
+                      x: mate.x,
+                      y: mate.y,
+                      width: mate.width,
+                      height: mate.height,
+                      isInsideBubble: mate.isInsideBubble,
+                      lineBoxes: mate.lineBoxes,
+                    });
+                    if (matePatch && matePatch.patchDataUrl && runToken === activeRunToken) {
+                      const mateDrawings = [...(baseDrawings[mate.pageName] || [])];
+                      const mateExists = mateDrawings.some(
+                        (s) =>
+                          s.isImagePatch &&
+                          s.rect &&
+                          Math.abs(s.rect.x - matePatch.rect.x) < 0.4 &&
+                          Math.abs(s.rect.y - matePatch.rect.y) < 0.4 &&
+                          Math.abs(s.rect.w - matePatch.rect.w) < 0.6 &&
+                          Math.abs(s.rect.h - matePatch.rect.h) < 0.6
+                      );
+                      if (!mateExists) {
+                        await preloadPatchImage(matePatch.patchDataUrl);
+                        mateDrawings.push({
+                          points: [],
+                          color: matePatch.sampledColor,
+                          size: 1,
+                          isEraser: false,
+                          isImagePatch: true,
+                          patchDataUrl: matePatch.patchDataUrl,
+                          rect: matePatch.rect,
+                        });
+                        baseDrawings[mate.pageName] = mateDrawings;
+                        cleanedCount++;
+                      }
+                    }
+                  }
+                } catch (mateErr) {
+                  console.warn(`Seam mate clean failed on ${mate.pageName}:`, mateErr);
+                } finally {
+                  if (mateBlobUrl && mateBlobUrl.startsWith('blob:')) {
+                    URL.revokeObjectURL(mateBlobUrl);
+                  }
+                }
+              }
+
+              const scriptLine = marker.number >= 1 ? chapterScriptLines[marker.number - 1] : undefined;
+              const rawDialogue = cleanSfxText(scriptLine?.text || '');
+              if (rawDialogue && !isSfxText(rawDialogue)) {
+                const isOpenBg = cleanedPatch
+                  ? cleanedPatch.cleanType === 'text-cluster'
+                  : markerMeta?.isInsideBubble === false;
+                let posX = marker.x;
+                const posY = marker.y;
+                const interiorNearMarker =
+                  cleanedPatch?.bubbleInterior &&
+                  Math.abs(cleanedPatch.bubbleInterior.centerX - marker.x) <= 6.5 &&
+                  Math.abs(cleanedPatch.bubbleInterior.centerY - marker.y) <= 4.5
+                    ? cleanedPatch.bubbleInterior
+                    : null;
+                const targetW = interiorNearMarker
+                  ? interiorNearMarker.widthPct
+                  : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
+                const targetH = interiorNearMarker
+                  ? interiorNearMarker.heightPct
+                  : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
+
+                const alreadyHasDialogue = currentPageTexts.some(
+                  (t) => !t.isShape && Math.hypot(t.x - posX, t.y - posY) < 4.2
+                );
+
+                if (!alreadyHasDialogue) {
+                  const formattedText = formatDialogueTextCase(rawDialogue, baseTextCase);
+                  const layout = computePerfectBubbleTextLayout({
+                    text: formattedText,
+                    targetWidthPct: targetW,
+                    targetHeightPct: targetH,
+                    pageAspectRatio: cleanedPatch?.pageAspectRatio,
+                    baseFontSize,
+                    fontFamily: baseFontFamily,
+                    fontWeight: baseFontWeight,
+                    fontStyle: baseFontStyle,
+                    lineHeightOffset: baseLineHeight,
+                    origFontSizePct: markerMeta?.origFontSizePct,
+                    origWidthPct: Math.max(marker.width, cleanedPatch?.rect?.w || 0),
+                    origHeightPct: Math.max(marker.height, cleanedPatch?.rect?.h || 0),
+                    origLineCount: markerMeta?.origLineCount,
+                    isOpenBackground: isOpenBg,
+                    centerX: posX,
+                  });
+
+                  if (isOpenBg) {
+                    const minSafeX = Math.min(48, layout.width / 2 + 2.5);
+                    const maxSafeX = Math.max(52, 100 - layout.width / 2 - 2.5);
+                    posX = Math.max(minSafeX, Math.min(maxSafeX, posX));
+                  }
+
+                  currentPageTexts.push({
+                    id: `auto_clean_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+                    text: formattedText,
+                    lText: scriptLine?.lText ? cleanSfxText(scriptLine.lText) : undefined,
+                    x: Number(posX.toFixed(3)),
+                    y: Number(posY.toFixed(3)),
+                    fontSize: layout.fontSize,
+                    scale: 1.0,
+                    width: layout.width,
+                    height: undefined,
+                    rotation: 0,
+                    shape: 'rectangle',
+                    textAlign: baseTextAlign || 'center',
+                    strokeWidth: (isOpenBg && cleanedPatch?.hasTexturedArtBg)
+                      ? Math.max(2, baseStrokeWidth || 0)
+                      : (baseStrokeWidth || 0),
+                    backgroundColor: 'transparent',
+                    textColor: cleanedPatch?.isDark ? '#FFFFFF' : '#000000',
+                    paddingX: 0,
+                    paddingY: 0,
+                    fontStyle: baseFontStyle,
+                    fontWeight: baseFontWeight,
+                    fontFamily: baseFontFamily,
+                    lineHeight: baseLineHeight,
+                    lineWrap: layout.lineWrap,
+                  });
+                  pastedCount++;
+                  pageTextsModified = true;
+                }
+              } else {
+                remainingMarkers.push(marker);
+              }
+            }
+
+            if (currentPageDrawings.length > 0) {
+              baseDrawings[pageName] = currentPageDrawings;
+            }
+            if (pageTextsModified) {
+              basePlacedTexts[pageName] = currentPageTexts;
+            }
+            if (remainingMarkers.length > 0) {
+              finalMap[pageName] = remainingMarkers;
+            } else {
+              delete finalMap[pageName];
+            }
+          } finally {
+            if (tempBlobUrl && tempBlobUrl.startsWith('blob:')) {
+              URL.revokeObjectURL(tempBlobUrl);
+            }
+          }
+        }
+
+        if (cleanedCount > 0) {
+          updatedDrawings = baseDrawings;
+        }
+        if (pastedCount > 0) {
+          updatedPlacedTexts = basePlacedTexts;
+        }
+      }
+
+      // Persist onto the chapter BEFORE marking completed so newly opened chapters receive markers, patches & pasted dialogues immediately
       if (globalUpdateChapter) {
-        globalUpdateChapter(chapterId, { bubbleSelections: finalMap });
+        globalUpdateChapter(chapterId, {
+          bubbleSelections: finalMap,
+          ...(updatedDrawings ? { drawings: updatedDrawings } : {}),
+          ...(updatedPlacedTexts ? { placedTexts: updatedPlacedTexts } : {}),
+        });
       }
 
       currentBatchState = {
@@ -443,9 +822,13 @@ export const startAutoMarkAllChapters = async ({
             totalPages: sortedPages.length,
             pageProgress: 100,
             addedCount,
-            statusText: `Completed (${addedCount} dialogues)`,
+            cleanedCount,
+            pastedCount,
+            statusText: `Completed (${addedCount} matched${cleanedCount > 0 ? `, ${cleanedCount} cleaned` : ''}${pastedCount > 0 ? `, ${pastedCount} pasted` : ''})`,
             completedAt: Date.now(),
             bubbleSelections: finalMap,
+            ...(updatedDrawings ? { drawings: updatedDrawings } : {}),
+            ...(updatedPlacedTexts ? { placedTexts: updatedPlacedTexts } : {}),
           },
         },
       };

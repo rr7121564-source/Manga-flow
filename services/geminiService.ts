@@ -960,22 +960,123 @@ export const hasTranslationApiKeyConfigured = (): boolean => {
   return Boolean(settings.apiKeys && settings.apiKeys.some((k) => k.trim().length > 0));
 };
 
-function computeTokenSimilarity(a: string, b: string): number {
-  const norm = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .split(/\s+/)
-      .filter(Boolean);
-  const wa = norm(a);
-  const wb = norm(b);
-  if (wa.length === 0 || wb.length === 0) return 0;
+function normalizeForOcrMatch(s: string): string {
+  return (s || '')
+    .toLowerCase()
+    .replace(/rn/g, 'm')
+    .replace(/0/g, 'o')
+    .replace(/[1|]/g, 'l')
+    .replace(/5/g, 's')
+    .replace(/8/g, 'b')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getCharNgrams(s: string, n: number): Map<string, number> {
+  const map = new Map<string, number>();
+  if (s.length < n) {
+    if (s.length > 0) map.set(s, 1);
+    return map;
+  }
+  for (let i = 0; i <= s.length - n; i++) {
+    const gram = s.slice(i, i + n);
+    map.set(gram, (map.get(gram) || 0) + 1);
+  }
+  return map;
+}
+
+function computeDiceSimilarity(a: string, b: string, n: number): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const gA = getCharNgrams(a, n);
+  const gB = getCharNgrams(b, n);
+  let totalA = 0;
+  let totalB = 0;
+  let inter = 0;
+  gA.forEach((cnt, gram) => {
+    totalA += cnt;
+    const bCnt = gB.get(gram);
+    if (bCnt) inter += Math.min(cnt, bCnt);
+  });
+  gB.forEach((cnt) => {
+    totalB += cnt;
+  });
+  return totalA + totalB > 0 ? (2 * inter) / (totalA + totalB) : 0;
+}
+
+function computeContainment(shorter: string, longer: string, n: number): number {
+  if (!shorter || !longer) return 0;
+  if (longer.includes(shorter)) return 1;
+  const gS = getCharNgrams(shorter, n);
+  const gL = getCharNgrams(longer, n);
+  let totalS = 0;
+  let inter = 0;
+  gS.forEach((cnt, gram) => {
+    totalS += cnt;
+    const lCnt = gL.get(gram);
+    if (lCnt) inter += Math.min(cnt, lCnt);
+  });
+  return totalS > 0 ? inter / totalS : 0;
+}
+
+function computeOcrMatchMetrics(ocrText: string, scriptText: string): {
+  simScore: number;
+  containment: number;
+  tokenOverlap: number;
+  charDice: number;
+  normOcrLen: number;
+  normScriptLen: number;
+  exactNorm: boolean;
+} {
+  const normA = normalizeForOcrMatch(ocrText);
+  const normB = normalizeForOcrMatch(scriptText);
+  const compactA = normA.replace(/\s+/g, '');
+  const compactB = normB.replace(/\s+/g, '');
+
+  if (!compactA || !compactB) {
+    return {
+      simScore: 0,
+      containment: 0,
+      tokenOverlap: 0,
+      charDice: 0,
+      normOcrLen: compactA.length,
+      normScriptLen: compactB.length,
+      exactNorm: false,
+    };
+  }
+
+  const exactNorm = compactA === compactB;
+  const wa = normA.split(' ').filter(Boolean);
+  const wb = normB.split(' ').filter(Boolean);
   const setB = new Set(wb);
   let hits = 0;
   for (const w of wa) {
     if (setB.has(w)) hits++;
   }
-  return hits / Math.max(wa.length, wb.length);
+  const tokenOverlap = hits / Math.max(1, Math.max(wa.length, wb.length));
+
+  const minLen = Math.min(compactA.length, compactB.length);
+  const n = minLen >= 6 ? 3 : 2;
+  const charDice = computeDiceSimilarity(compactA, compactB, n);
+  const shorter = compactA.length <= compactB.length ? compactA : compactB;
+  const longer = compactA.length <= compactB.length ? compactB : compactA;
+  const containment = shorter.length >= 4 ? computeContainment(shorter, longer, n) : (exactNorm ? 1 : 0);
+
+  const simScore = exactNorm ? 1 : Math.max(tokenOverlap, charDice);
+  return {
+    simScore,
+    containment,
+    tokenOverlap,
+    charDice,
+    normOcrLen: compactA.length,
+    normScriptLen: compactB.length,
+    exactNorm,
+  };
+}
+
+function computeTokenSimilarity(a: string, b: string): number {
+  return computeOcrMatchMetrics(a, b).simScore;
 }
 
 function cleanEnglishLOnly(raw: string): string {
@@ -1032,10 +1133,10 @@ Match each OCR-detected comic bubble text ("ocrDialogues") to its EXACT correspo
 
 IMPORTANT MATCHING RULES:
 1. Match STRICTLY against the English "L" dialogue ("en") in "scriptLines" (never match against translated TL/Hinglish text).
-2. TOLERATE OCR ERRORS: Raw OCR often has typos, uppercase/lowercase differences, missing/broken spaces, character confusions (0/O, 1/I/l, rn/m, cl/d, 5/S, 8/B), garbled or missing punctuation, line-break hyphens, or slightly clipped words. If an OCR line clearly represents a script dialogue despite OCR mistakes, MATCH IT!
-3. REMOVE ONLY UNMATCHED NOISE: Keep EVERY OCR item that matches a dialogue in "scriptLines" (including short lines or vocalizations like "AH", "AHH", "MMM", "HAA", "OH", "HMM", "NNGH" if they appear in "scriptLines"). Only omit OCR items that do NOT match any line in "scriptLines".
-4. ONE-TO-ONE BEST MATCH: Each "ocrId" can match at most ONE "scriptPos", and each "scriptPos" should normally be matched to at most ONE "ocrId".
-5. TIE-BREAKER: If short common lines appear multiple times in "scriptLines", use surrounding matched lines and reading order to pick the right "scriptPos".
+2. TOLERATE OCR ERRORS: Raw OCR often has typos, uppercase/lowercase differences, missing/broken spaces, character confusions (0/O, 1/I/l, rn/m, cl/d, 5/S, 8/B), garbled or missing punctuation, line-break hyphens, or slightly clipped words. If an OCR line clearly represents the SAME dialogue despite OCR mistakes, MATCH IT!
+3. ACCURACY FIRST — NEVER GUESS OR SWAP: Do NOT assign a dialogue from a different sentence or shift indices by ±1 just to fill slots. If an OCR item does not clearly match a specific "en" line (different words/meaning, unscripted SFX, credits, noise, or gibberish), OMIT it. It is far better to omit an uncertain line than to paste the wrong dialogue!
+4. ONE-TO-ONE BEST MATCH: Each "ocrId" can match at most ONE "scriptPos", and each "scriptPos" can match at most ONE "ocrId".
+5. TIE-BREAKER: If short common lines (like "AH", "OH", "WHAT?", "WAIT!", "YEAH") appear multiple times in "scriptLines", use strictly surrounding high-confidence matched lines and reading order to pick the exact "scriptPos".
 ${orderGuidance}
 
 OCR DIALOGUES:
@@ -1046,7 +1147,7 @@ ${JSON.stringify(scriptLines)}
 
 OUTPUT FORMAT:
 Return ONLY a JSON array of matched objects: [{"ocrId": number, "scriptPos": number}]
-Omit all unmatched OCR items. No markdown, no explanation.`;
+Omit all unmatched or uncertain OCR items. No markdown, no explanation.`;
 }
 
 function parseMatchesArrayFromText(rawText: string): Array<{ ocrId: number; scriptPos: number }> {
@@ -1108,7 +1209,9 @@ async function callDirectGeminiMatchApi(
         { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
         { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
       ],
-      ...(withJsonConfig ? { generationConfig: { responseMimeType: 'application/json' } } : {}),
+      ...(withJsonConfig
+        ? { generationConfig: { responseMimeType: 'application/json', temperature: 0 } }
+        : { generationConfig: { temperature: 0 } }),
     };
 
     const res = await fetch(url, {
@@ -1276,29 +1379,150 @@ export const matchOcrDialoguesWithScriptAI = async ({
 
       const validOcrIds = new Set(formattedOcr.map((o) => o.id));
       const ocrById = new Map(formattedOcr.map((o) => [o.id, o]));
-      const bestForScriptPos = new Map<number, { ocrId: number; score: number }>();
 
-      // Enforce clean 1-to-1 scriptPos allocation (if two OCR boxes collide on 1 scriptPos, keep best similarity)
+      // Step 1: Score every AI-proposed pair & strictly reject hallucinated / wrong-dialogue swaps
+      interface ScoredMatch {
+        ocrId: number;
+        scriptPos: number;
+        simScore: number;
+        containment: number;
+        exactNorm: boolean;
+      }
+
+      const scoredCandidates: ScoredMatch[] = [];
       for (const m of rawMatches) {
         if (!validOcrIds.has(m.ocrId)) continue;
         const scriptItem = scriptByPos.get(m.scriptPos);
         if (!scriptItem) continue;
 
         const ocrItem = ocrById.get(m.ocrId);
-        const simScore = computeTokenSimilarity(ocrItem?.text || '', scriptItem.en);
+        const metrics = computeOcrMatchMetrics(ocrItem?.text || '', scriptItem.en);
+        const maxLen = Math.max(metrics.normOcrLen, metrics.normScriptLen);
+        const minLen = Math.min(metrics.normOcrLen, metrics.normScriptLen);
 
-        const existing = bestForScriptPos.get(m.scriptPos);
-        if (!existing || simScore > existing.score) {
-          bestForScriptPos.set(m.scriptPos, { ocrId: m.ocrId, score: simScore });
+        let isValidMatch = false;
+        if (metrics.exactNorm) {
+          isValidMatch = true;
+        } else if (maxLen >= 10) {
+          // Allow partial cut-seam bubbles via containment, otherwise require meaningful text overlap
+          isValidMatch =
+            metrics.simScore >= 0.30 ||
+            (minLen >= 6 && metrics.containment >= 0.56);
+        } else if (maxLen >= 5) {
+          isValidMatch =
+            metrics.simScore >= 0.38 ||
+            (minLen >= 4 && metrics.containment >= 0.70);
+        } else {
+          // Very short vocalizations ("AH", "OH", "NO", "WAIT") must match closely
+          isValidMatch = metrics.simScore >= 0.50;
         }
+
+        if (!isValidMatch) continue;
+        scoredCandidates.push({
+          ocrId: m.ocrId,
+          scriptPos: m.scriptPos,
+          simScore: metrics.simScore,
+          containment: metrics.containment,
+          exactNorm: metrics.exactNorm,
+        });
       }
 
-      const resultMap = new Map<number, number>();
-      bestForScriptPos.forEach((val, scriptPos) => {
-        if (!resultMap.has(val.ocrId)) {
-          resultMap.set(val.ocrId, scriptPos);
-        }
+      // Step 2: Conflict-free 1-to-1 greedy allocation (highest similarity always wins both ocrId & scriptPos)
+      scoredCandidates.sort((a, b) => {
+        if (b.simScore !== a.simScore) return b.simScore - a.simScore;
+        return b.containment - a.containment;
       });
+
+      const usedOcr = new Set<number>();
+      const usedScript = new Set<number>();
+      const allocated: ScoredMatch[] = [];
+
+      for (const cand of scoredCandidates) {
+        if (usedOcr.has(cand.ocrId) || usedScript.has(cand.scriptPos)) continue;
+        usedOcr.add(cand.ocrId);
+        usedScript.add(cand.scriptPos);
+        allocated.push(cand);
+      }
+
+      // Step 3: Monotonic reading-order outlier rejection (drops stray cross-page/wrong-speaker jumps!)
+      allocated.sort((a, b) => a.ocrId - b.ocrId);
+      const isReliableAnchor = (m: ScoredMatch) => m.exactNorm || m.simScore >= 0.58;
+
+      const resultMap = new Map<number, number>();
+      if (allocated.length >= 4) {
+        // Compute longest increasing anchor sequence indices so a single bad high-score duplicate can't become an anchor
+        const anchorIndices: number[] = [];
+        for (let i = 0; i < allocated.length; i++) {
+          if (isReliableAnchor(allocated[i])) anchorIndices.push(i);
+        }
+
+        // Keep anchors that form a mostly monotonic chain
+        const keptAnchors = new Set<number>();
+        if (anchorIndices.length >= 2) {
+          const dp = new Int32Array(anchorIndices.length).fill(1);
+          const prev = new Int32Array(anchorIndices.length).fill(-1);
+          let bestEnd = 0;
+          for (let i = 0; i < anchorIndices.length; i++) {
+            const curPos = allocated[anchorIndices[i]].scriptPos;
+            for (let j = 0; j < i; j++) {
+              if (allocated[anchorIndices[j]].scriptPos < curPos && dp[j] + 1 > dp[i]) {
+                dp[i] = dp[j] + 1;
+                prev[i] = j;
+              }
+            }
+            if (dp[i] > dp[bestEnd]) bestEnd = i;
+          }
+          let cur = bestEnd;
+          while (cur !== -1) {
+            keptAnchors.add(anchorIndices[cur]);
+            cur = prev[cur];
+          }
+        }
+
+        const anchorList = Array.from(keptAnchors).sort((a, b) => a - b);
+        for (let i = 0; i < allocated.length; i++) {
+          const m = allocated[i];
+          if (keptAnchors.has(i) || m.simScore >= 0.78) {
+            resultMap.set(m.ocrId, m.scriptPos);
+            continue;
+          }
+
+          // Find nearest monotonic anchors before & after reading position i
+          let prevAIdx = -1;
+          let nextAIdx = -1;
+          for (const aIdx of anchorList) {
+            if (aIdx < i) prevAIdx = aIdx;
+            else if (aIdx > i && nextAIdx === -1) nextAIdx = aIdx;
+          }
+
+          let outOfOrder = false;
+          if (prevAIdx !== -1 && nextAIdx !== -1) {
+            const minAllowed = allocated[prevAIdx].scriptPos - 4;
+            const maxAllowed = allocated[nextAIdx].scriptPos + 4;
+            if (m.scriptPos < minAllowed || m.scriptPos > maxAllowed) {
+              outOfOrder = true;
+            }
+          } else if (prevAIdx !== -1) {
+            const span = Math.max(8, (i - prevAIdx) * 4 + 8);
+            if (m.scriptPos < allocated[prevAIdx].scriptPos - 6 || m.scriptPos > allocated[prevAIdx].scriptPos + span) {
+              if (m.simScore < 0.62) outOfOrder = true;
+            }
+          } else if (nextAIdx !== -1) {
+            const span = Math.max(8, (nextAIdx - i) * 4 + 8);
+            if (m.scriptPos > allocated[nextAIdx].scriptPos + 6 || m.scriptPos < allocated[nextAIdx].scriptPos - span) {
+              if (m.simScore < 0.62) outOfOrder = true;
+            }
+          }
+
+          if (!outOfOrder) {
+            resultMap.set(m.ocrId, m.scriptPos);
+          }
+        }
+      } else {
+        for (const m of allocated) {
+          resultMap.set(m.ocrId, m.scriptPos);
+        }
+      }
 
       return resultMap;
     } catch (err) {

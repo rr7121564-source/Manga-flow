@@ -2163,3 +2163,303 @@ export const calculateSmartDialogueWrap = (
     lineWrap: targetMaxLines
   };
 };
+
+export const formatDialogueTextCase = (
+  text: string,
+  casing: 'uppercase' | 'lowercase' | 'sentence' = 'uppercase'
+): string => {
+  if (!text) return '';
+  const normalized = normalizeText(text);
+  if (casing === 'uppercase') {
+    return normalized.toUpperCase();
+  }
+  if (casing === 'lowercase') {
+    return normalized.toLowerCase();
+  }
+  if (casing === 'sentence') {
+    return normalized.charAt(0).toUpperCase() + normalized.slice(1).toLowerCase();
+  }
+  return normalized;
+};
+
+export interface PerfectBubbleTextLayoutOptions {
+  text: string;
+  targetWidthPct: number;     // Safe interior width in % of page width
+  targetHeightPct: number;    // Safe interior height in % of page height
+  pageAspectRatio?: number;   // pageHeight / pageWidth (defaults to 1.45)
+  baseFontSize?: number;      // Preset / default fontSize (% of page width)
+  fontFamily?: string;
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  lineHeightOffset?: number;  // DraggableText lineHeight offset (cssLineHeight = 1.2 + offset * 0.1)
+  minFontSize?: number;
+  maxFontSize?: number;
+  origFontSizePct?: number;   // Original removed dialogue font size (% of page width)
+  origWidthPct?: number;      // Original removed dialogue box width (% of page width)
+  origHeightPct?: number;     // Original removed dialogue box height (% of page height)
+  origLineCount?: number;     // Original removed dialogue line count
+  isOpenBackground?: boolean; // True for borderless/floating/artwork dialogue (open canvas)
+  centerX?: number;           // Center X (%) on page to respect side margins
+}
+
+export interface PerfectBubbleTextLayoutResult {
+  fontSize: number;
+  width: number;
+  lineWrap: number;
+}
+
+/**
+ * Computes optimal fontSize, box width (%), and lineWrap for a dialogue so it matches
+ * the original removed dialogue's scale & natural wrap while fitting cleanly inside
+ * speech bubbles or balanced across open/artwork backgrounds without edge overflow.
+ */
+export const computePerfectBubbleTextLayout = (
+  options: PerfectBubbleTextLayoutOptions
+): PerfectBubbleTextLayoutResult => {
+  const cleanText = (options.text || '').replace(/\r\n/g, '\n').trim();
+  const baseSize = Math.max(1.1, Math.min(4.5, options.baseFontSize || 2.1));
+  const hasOrigSize = typeof options.origFontSizePct === 'number' && options.origFontSizePct > 0.7;
+  const origSize = hasOrigSize
+    ? Math.max(1.05, Math.min(3.8, options.origFontSizePct!))
+    : null;
+  const preferredSize = origSize !== null
+    ? Number(
+        Math.max(
+          Math.max(1.05, origSize * 0.85),
+          Math.min(
+            Math.min(3.85, Math.max(origSize * 1.15, baseSize * 1.05)),
+            origSize * 0.75 + baseSize * 0.25
+          )
+        ).toFixed(2)
+      )
+    : baseSize;
+
+  const safeWeight: 'normal' | 'bold' = options.fontWeight === 'bold' ? 'bold' : 'normal';
+  const safeStyle: 'normal' | 'italic' = options.fontStyle === 'italic' ? 'italic' : 'normal';
+  const lhOffset = options.lineHeightOffset || 0;
+
+  if (!cleanText) {
+    return {
+      fontSize: preferredSize,
+      width: Math.max(8, Math.min(88, options.origWidthPct || options.targetWidthPct || 18)),
+      lineWrap: 1,
+    };
+  }
+
+  const aspect = Math.max(0.4, Math.min(35, options.pageAspectRatio || 1.45));
+  const words = cleanText.replace(/\s+/g, ' ').split(' ').filter(Boolean);
+  const wordCount = Math.max(1, words.length);
+  const charCount = cleanText.replace(/\s+/g, ' ').length;
+  const isOpenBg = Boolean(options.isOpenBackground);
+
+  let effTargetWidthPct = Math.max(8, options.targetWidthPct || 18);
+  let effTargetHeightPct = Math.max(4, options.targetHeightPct || 8);
+
+  if (isOpenBg) {
+    const centerX = typeof options.centerX === 'number' ? options.centerX : 50;
+    const maxHalfSpan = Math.max(14, Math.min(centerX, 100 - centerX) - 2.5);
+    const maxPageSafeW = Math.min(84, Math.max(42, maxHalfSpan * 2 + 8));
+    const rawOrigW = Math.max(options.targetWidthPct || 0, options.origWidthPct || 0);
+    if (wordCount >= 3) {
+      effTargetWidthPct = Math.min(
+        maxPageSafeW,
+        Math.max(rawOrigW * 1.18, Math.min(60, Math.max(36, rawOrigW * 1.35)))
+      );
+    } else {
+      effTargetWidthPct = Math.min(maxPageSafeW, Math.max(rawOrigW * 1.15, 20));
+    }
+    effTargetHeightPct = Math.max(
+      options.targetHeightPct || 0,
+      (options.origHeightPct || 0) * 1.45,
+      6.5
+    );
+  }
+
+  // Reference 1000px width (1% of pageWidth = 10px, matching calculateSmartDialogueWrap)
+  const availWidthPx = Math.max(48, Math.min(920, (effTargetWidthPct / 100) * 1000));
+  const availHeightPx = Math.max(26, (effTargetHeightPct / 100) * 1000 * aspect);
+  const bubbleAspect = availWidthPx / Math.max(1, availHeightPx);
+
+  let targetAspect = bubbleAspect;
+  if (options.origWidthPct && options.origHeightPct && options.origWidthPct > 1 && options.origHeightPct > 0.4) {
+    const origWpx = (options.origWidthPct / 100) * 1000;
+    const origHpx = (options.origHeightPct / 100) * 1000 * aspect;
+    const origAspect = origWpx / Math.max(1, origHpx);
+    if (isOpenBg) {
+      targetAspect = Math.max(bubbleAspect, origAspect, wordCount >= 6 ? 1.85 : 1.35);
+    } else {
+      targetAspect = bubbleAspect * 0.78 + origAspect * 0.22;
+    }
+  } else if (isOpenBg) {
+    targetAspect = Math.max(bubbleAspect, wordCount >= 6 ? 1.85 : 1.35);
+  }
+
+  const cssLineHeight = 1.2 + lhOffset * 0.1;
+  const minSize = Math.max(
+    0.95,
+    options.minFontSize ?? (origSize !== null ? Math.min(1.1, origSize * 0.72) : 1.1)
+  );
+  const isVeryShort = wordCount <= 2 && charCount <= 12;
+  const ceilingSize = origSize !== null
+    ? Math.min(
+        options.maxFontSize ?? 4.0,
+        isVeryShort
+          ? Math.max(preferredSize * 1.22, 2.2)
+          : Math.max(preferredSize * 1.14, baseSize * 1.05)
+      )
+    : Math.min(
+        options.maxFontSize ?? 4.0,
+        isVeryShort ? Math.max(baseSize * 1.32, 2.5) : Math.max(baseSize * 1.16, 2.25)
+      );
+
+  const lineCandidates: Array<number | 'auto'> = ['auto'];
+  const maxLineCand = Math.min(wordCount, 7);
+  for (let l = 1; l <= maxLineCand; l++) {
+    lineCandidates.push(l);
+  }
+
+  interface CandidateFit {
+    fontSize: number;
+    width: number;
+    lineWrap: number;
+    score: number;
+  }
+
+  let bestFit: CandidateFit | null = null;
+  let fallbackBest: CandidateFit | null = null;
+  let minOverflowRatio = Infinity;
+  const idealLineAnchor = options.origLineCount
+    ? Math.max(1, Math.min(6, options.origLineCount))
+    : null;
+
+  const evaluateAtSize = (fSize: number) => {
+    const fontSizePx = fSize * 10;
+
+    for (const targetLines of lineCandidates) {
+      // Avoid forcing single-line on long multi-word sentences or forcing 3+ lines on 2 words
+      if (targetLines === 1 && wordCount > 5) continue;
+      if (typeof targetLines === 'number' && targetLines >= 3 && wordCount <= targetLines && charCount <= 18) continue;
+
+      const wrap = calculateSmartDialogueWrap(cleanText, {
+        fontSize: fSize,
+        fontFamily: options.fontFamily,
+        fontWeight: safeWeight,
+        fontStyle: safeStyle,
+        lineHeight: lhOffset,
+        targetLines,
+      });
+
+      const wrapWidthPx = wrap.width * 10;
+      const lines = Math.max(1, wrap.lineWrap || 1);
+      const estHeightPx = lines * fontSizePx * cssLineHeight;
+
+      const widthAllowance = isOpenBg ? 1.04 : 0.98;
+      const heightAllowance = isOpenBg ? 1.12 : 0.97;
+      const widthRatio = wrapWidthPx / (availWidthPx * widthAllowance);
+      const heightRatio = estHeightPx / (availHeightPx * heightAllowance);
+      const fits = widthRatio <= 1.0 && heightRatio <= 1.0;
+
+      if (!fits) {
+        const overflow = Math.max(widthRatio, heightRatio);
+        if (overflow < minOverflowRatio) {
+          minOverflowRatio = overflow;
+          fallbackBest = {
+            fontSize: Number(fSize.toFixed(2)),
+            width: Number(Math.max(6, Math.min(90, wrap.width)).toFixed(2)),
+            lineWrap: lines,
+            score: overflow,
+          };
+        }
+        continue;
+      }
+
+      // Score valid candidates:
+      // 1. Anchor font size closely to original lettering size (preferredSize) rather than bloating
+      // 2. Match natural bubble/original dialogue aspect ratio (prevents narrow tall columns in open space)
+      // 3. Strongly prefer balanced 'auto' wrapping and avoid needless extra vertical wrapping
+      const visualContentW = wrapWidthPx * 0.92;
+      const textAspect = visualContentW / Math.max(1, estHeightPx);
+      const aspectMismatch = Math.abs(Math.log(Math.max(0.2, textAspect) / Math.max(0.2, targetAspect)));
+      const fillBalance = Math.min(widthRatio, heightRatio);
+      const autoBonus = targetLines === 'auto' ? (isOpenBg ? 0.28 : 0.18) : 0;
+
+      const sizeScore = origSize !== null
+        ? -Math.abs(fSize - preferredSize) * 1.65 + (fSize <= preferredSize ? 0.12 : 0.0)
+        : (fSize <= baseSize ? fSize * 1.8 : baseSize * 1.8 + (fSize - baseSize) * 1.15);
+
+      let skinnyPenalty = 0;
+      if (isOpenBg && wordCount >= 4 && textAspect < 1.15) {
+        skinnyPenalty = (1.15 - textAspect) * 0.95;
+      }
+
+      let lineDiffPenalty = 0;
+      if (idealLineAnchor !== null && lines > idealLineAnchor + 1) {
+        lineDiffPenalty = (lines - (idealLineAnchor + 1)) * 0.28;
+      }
+
+      const score =
+        sizeScore +
+        fillBalance * 0.32 +
+        autoBonus -
+        aspectMismatch * (isOpenBg ? 0.48 : 0.34) -
+        skinnyPenalty -
+        lineDiffPenalty;
+
+      if (!bestFit || score > bestFit.score) {
+        bestFit = {
+          fontSize: Number(fSize.toFixed(2)),
+          width: wrap.width,
+          lineWrap: lines,
+          score,
+        };
+      }
+    }
+  };
+
+  const step = 0.07;
+  for (let s = ceilingSize; s >= minSize - 0.001; s -= step) {
+    evaluateAtSize(Math.max(minSize, s));
+  }
+
+  if (bestFit) {
+    return {
+      fontSize: bestFit.fontSize,
+      width: bestFit.width,
+      lineWrap: bestFit.lineWrap,
+    };
+  }
+
+  // Last-resort micro-shrink if a very long text sits inside an unusually tiny bubble
+  for (let s = minSize - 0.07; s >= 0.82; s -= 0.07) {
+    evaluateAtSize(s);
+    if (bestFit) {
+      return {
+        fontSize: bestFit.fontSize,
+        width: bestFit.width,
+        lineWrap: bestFit.lineWrap,
+      };
+    }
+  }
+
+  if (fallbackBest) {
+    return {
+      fontSize: fallbackBest.fontSize,
+      width: fallbackBest.width,
+      lineWrap: fallbackBest.lineWrap,
+    };
+  }
+
+  const defaultWrap = calculateSmartDialogueWrap(cleanText, {
+    fontSize: minSize,
+    fontFamily: options.fontFamily,
+    fontWeight: safeWeight,
+    fontStyle: safeStyle,
+    lineHeight: lhOffset,
+    targetLines: 'auto',
+  });
+  return {
+    fontSize: Number(minSize.toFixed(2)),
+    width: defaultWrap.width,
+    lineWrap: defaultWrap.lineWrap,
+  };
+};

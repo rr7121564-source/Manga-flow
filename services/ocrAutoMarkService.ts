@@ -23,6 +23,9 @@ export interface DetectedDialogueBox {
   pageName?: string;
   lineBoxes?: Array<{ x: number; y: number; width: number; height: number }>;
   contourPoints?: Array<{ x: number; y: number }>;
+  origFontSizePct?: number;
+  origLineCount?: number;
+  edgeCut?: 'top' | 'bottom';
 }
 
 interface TextLineBox {
@@ -42,6 +45,8 @@ interface TextLineBox {
   colorRatio: number;
   recognizedText: string;
   recConfidence: number;
+  bubbleOwnerId?: number;
+  freeOwnerId?: number;
 }
 
 interface DialogueParagraph {
@@ -58,49 +63,99 @@ interface DialogueParagraph {
   isDarkBg: boolean;
   isInsideBubble: boolean;
   isNarration?: boolean;
+  bubbleOwnerId?: number;
+  freeOwnerId?: number;
+}
+
+interface ComicDetection {
+  label: 0 | 1 | 2; // 0 = bubble, 1 = text_bubble, 2 = text_free
+  score: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
 }
 
 let cachedDetSession: ort.InferenceSession | null = null;
 let cachedRecSession: ort.InferenceSession | null = null;
+let cachedBubbleDetSession: ort.InferenceSession | null = null;
 let cachedDictionary: string[] | null = null;
+let detInitPromise: Promise<ort.InferenceSession> | null = null;
 let initPromise: Promise<{
-  det: ort.InferenceSession;
   rec: ort.InferenceSession;
+  bubbleDet: ort.InferenceSession | null;
   dict: string[];
 }> | null = null;
 
+function configureOrtWasm() {
+  ort.env.wasm.simd = true;
+  ort.env.wasm.numThreads =
+    typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated
+      ? Math.min(4, Math.max(2, (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2))
+      : 1;
+  ort.env.wasm.proxy = false;
+}
+
+const ORT_SESSION_OPTIONS: ort.InferenceSession.SessionOptions = {
+  executionProviders: ['wasm'],
+  graphOptimizationLevel: 'all',
+  enableCpuMemArena: true,
+  enableMemPattern: true,
+};
+
 /**
- * Initializes the complete PP-OCRv4 Pipeline:
- * 1. Detection Model (`ch_PP-OCRv4_det_infer.onnx`)
- * 2. Recognition Model (`ch_PP-OCRv4_rec_infer.onnx`)
+ * Lazy DBNet loader: only loaded if Comic Bubble ONNX fails or finds 0 detections on an unusual page.
+ */
+async function getOrCreateDetFallbackSession(): Promise<ort.InferenceSession> {
+  if (cachedDetSession) return cachedDetSession;
+  if (detInitPromise) return detInitPromise;
+  configureOrtWasm();
+  detInitPromise = ort.InferenceSession.create('/models/ch_PP-OCRv4_det_infer.onnx', ORT_SESSION_OPTIONS)
+    .then((sess) => {
+      cachedDetSession = sess;
+      detInitPromise = null;
+      return sess;
+    })
+    .catch((err) => {
+      detInitPromise = null;
+      throw err;
+    });
+  return detInitPromise;
+}
+
+/**
+ * Initializes the Fast Offline Comic Auto-Mark Pipeline upfront:
+ * 1. Comic Speech Bubble & Text Detector (`comic_bubble_det.onnx`, 10.6 MB)
+ * 2. PP-OCRv4 Text Recognition (`ch_PP-OCRv4_rec_infer.onnx`)
  * 3. Character Dictionary (`ppocr_keys_v1.txt`)
+ * (`ch_PP-OCRv4_det_infer.onnx` DBNet is loaded lazily ONLY if needed as fallback.)
  */
 async function getOrCreatePpOcrPipeline(): Promise<{
-  det: ort.InferenceSession;
   rec: ort.InferenceSession;
+  bubbleDet: ort.InferenceSession | null;
   dict: string[];
 }> {
-  if (cachedDetSession && cachedRecSession && cachedDictionary) {
+  if (cachedRecSession && cachedDictionary) {
     return {
-      det: cachedDetSession,
       rec: cachedRecSession,
+      bubbleDet: cachedBubbleDetSession,
       dict: cachedDictionary,
     };
   }
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.proxy = false;
+    configureOrtWasm();
 
-    const [det, rec, dictResp] = await Promise.all([
-      ort.InferenceSession.create('/models/ch_PP-OCRv4_det_infer.onnx', {
-        executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all',
-      }),
-      ort.InferenceSession.create('/models/ch_PP-OCRv4_rec_infer.onnx', {
-        executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all',
+    const [rec, bubbleDet, dictResp] = await Promise.all([
+      ort.InferenceSession.create('/models/ch_PP-OCRv4_rec_infer.onnx', ORT_SESSION_OPTIONS),
+      ort.InferenceSession.create('/models/comic_bubble_det.onnx', ORT_SESSION_OPTIONS).catch((err) => {
+        console.warn('Comic bubble ONNX detector failed to load, falling back to DBNet:', err);
+        return null;
       }),
       fetch('/models/ppocr_keys_v1.txt'),
     ]);
@@ -108,12 +163,12 @@ async function getOrCreatePpOcrPipeline(): Promise<{
     const dictText = await dictResp.text();
     const dict = [...dictText.split(/\r?\n/), ' '];
 
-    cachedDetSession = det;
     cachedRecSession = rec;
+    cachedBubbleDetSession = bubbleDet;
     cachedDictionary = dict;
     initPromise = null;
 
-    return { det, rec, dict };
+    return { rec, bubbleDet, dict };
   })();
 
   return initPromise;
@@ -168,7 +223,9 @@ const SFX_AND_MOAN_WORD_REGEX = new RegExp(
     'K+Y+A+A+|K+Y+A+H+|E+E+K+|A+C+K+|E+R+K+|U+R+K+|G+R+R+|G+R+R+R+|B+R+R+|S+H+H+|P+S+S+T+|' +
     'T+S+K+|T+C+H+|H+M+P+H+|P+F+F+T+|B+W+A+H+A+|H+A+H+A+|H+E+H+E+|H+I+H+I+|K+E+K+E+|' +
     'C+H+U+C+K+L+E+|G+I+G+G+L+E+|S+N+I+C+K+E+R+|C+O+U+G+H+|A+H+E+M+|S+N+E+E+Z+E+|' +
-    'Y+A+W+N+|S+N+O+R+E+|Z+Z+Z+|S+M+O+O+C+H+|C+H+U+|K+I+S+S+|L+I+C+K+|S+U+C+K+|B+I+T+E+' +
+    'Y+A+W+N+|S+N+O+R+E+|Z+Z+Z+|S+M+O+O+C+H+|C+H+U+|K+I+S+S+|L+I+C+K+|S+U+C+K+|B+I+T+E+|' +
+    // Drawn Expression / Visual Action SFX outside bubbles
+    'S+M+I+R+K+|G+R+I+N+|S+T+A+R+E+|G+L+A+R+E+|B+L+U+S+H+|S+H+R+U+G+|G+U+L+P+S+|P+E+E+K+|S+T+I+L+L+N+E+S+S+' +
   ')$',
   'i'
 );
@@ -204,7 +261,8 @@ const REAL_DIALOGUE_WORDS = new Set([
  * vs SFX / Moan / Breath / Sign / Non-Dialogue!
  */
 function isParagraphRealDialogue(
-  para: DialogueParagraph
+  para: DialogueParagraph,
+  pageH = 0
 ): boolean {
   const fullText = para.lines
     .map((l) => l.recognizedText.trim())
@@ -279,17 +337,27 @@ function isParagraphRealDialogue(
   }
 
   // 3. Distinguish Inside-Bubble vs Outside-Bubble (Floating narration / caption boxes)
+  const touchesTopOrBotEdge =
+    para.lines.some((l) => l.y0 <= 12 || (pageH > 0 && l.y1 >= pageH - 12));
+
   if (para.isInsideBubble) {
     // Inside a verified speech bubble or narration box:
-    if (totalEnglishLetters >= 2 && avgRecConf >= 0.48) {
+    // Be generous so bold/italic/stylized comic fonts, half-cut seam bubbles & short 1-word bubbles are never missed!
+    if (totalEnglishLetters >= 2 && avgRecConf >= 0.27) {
+      return true;
+    }
+    if (totalEnglishLetters === 1 && (realDialogueWordCount >= 1 || /[?!.]/.test(fullText) || touchesTopOrBotEdge) && avgRecConf >= 0.36) {
+      return true;
+    }
+    if (touchesTopOrBotEdge && totalEnglishLetters >= 1 && avgRecConf >= 0.24) {
       return true;
     }
     return false;
   } else {
-    // OUTSIDE a bubble (floating narration text, caption panels, thought monologues on screentones):
-    // Reject single stylized characters without sentence punctuation (common manga SFX like "D", "K", "Z", "Ah", "B")
+    // OUTSIDE a bubble (floating narration text, caption panels, thought monologues on art/screentones):
+    // Reject single stylized action/SFX characters without sentence punctuation (e.g. "SMIRK", "D", "Ah")
     if (alphaWords.length === 1 && !/[.!?,"']/.test(fullText)) {
-      if (realDialogueWordCount === 0 || totalEnglishLetters <= 2) {
+      if (realDialogueWordCount === 0 || totalEnglishLetters <= 3) {
         return false;
       }
     }
@@ -299,18 +367,21 @@ function isParagraphRealDialogue(
     const avgBgUniformity =
       para.lines.reduce((s, l) => s + l.bgUniformity, 0) / Math.max(1, para.lines.length);
 
-    // Accept narration even on screentones or colored narrative caption boxes (colorRatio up to 0.45, uniformity >= 0.28)
-    if (avgColorRatio > 0.48 || avgBgUniformity < 0.22) {
-      return false;
-    }
-
-    // Outside single word without any conversational marker is rejected as sign/SFX
+    // Reject single word without conversational marker when outside a bubble
     if (alphaWords.length === 1 && realDialogueWordCount === 0) {
       return false;
     }
 
-    // Accept real narrative dialogue with >= 2 words or recognized dialogue keyword
-    if (avgRecConf >= 0.50 && (realDialogueWordCount >= 1 || (alphaWords.length >= 2 && totalEnglishLetters >= 4))) {
+    // Floating multi-word English dialogue over colored artwork / gradients (like "I'm in...")
+    const looksLikeRealSentence =
+      realDialogueWordCount >= 1 || (alphaWords.length >= 2 && totalEnglishLetters >= 4);
+
+    if (looksLikeRealSentence && avgRecConf >= 0.37) {
+      return true;
+    }
+
+    // Fallback for narration boxes with cleaner background
+    if (avgColorRatio <= 0.62 && avgBgUniformity >= 0.14 && avgRecConf >= 0.35 && totalEnglishLetters >= 3) {
       para.isNarration = true;
       return true;
     }
@@ -319,78 +390,25 @@ function isParagraphRealDialogue(
   }
 }
 
+let cachedBatchRecSupported: boolean | null = null;
+
 /**
- * Runs the PP-OCRv4 Recognition Model (`ch_PP-OCRv4_rec_infer.onnx`) on a cropped text line
- * to decode the exact English text string and confidence score.
+ * Decodes CTC sequence for a single item in output tensor `[batch, timeSteps, vocabSize]`.
  */
-async function recognizeLineWithPpOcr(
-  recSession: ort.InferenceSession,
-  dict: string[],
-  fullCanvas: HTMLCanvasElement,
-  line: TextLineBox
-): Promise<{ text: string; confidence: number }> {
-  const padX = Math.max(4, Math.round(line.h * 0.25));
-  const padY = Math.max(2, Math.round(line.h * 0.15));
-  const sx = Math.max(0, Math.floor(line.x0 - padX));
-  const sy = Math.max(0, Math.floor(line.y0 - padY));
-  const sw = Math.min(fullCanvas.width - sx, Math.ceil(line.w + padX * 2));
-  const sh = Math.min(fullCanvas.height - sy, Math.ceil(line.h + padY * 2));
-
-  if (sw < 6 || sh < 4) {
-    return { text: '', confidence: 0 };
-  }
-
-  // PP-OCRv4 recognition input height is fixed at 48px
-  const targetH = 48;
-  const targetW = Math.max(32, Math.min(960, Math.round((sw / sh) * targetH)));
-
-  const cropCanvas = document.createElement('canvas');
-  cropCanvas.width = targetW;
-  cropCanvas.height = targetH;
-  const ctx = cropCanvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return { text: '', confidence: 0 };
-
-  ctx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, targetW, targetH);
-  const imgData = ctx.getImageData(0, 0, targetW, targetH).data;
-  const area = targetW * targetH;
-  const floatData = new Float32Array(3 * area);
-
-  // Match @gutenye/ocr-common ModelBase.imageToInput: BGR in [0, 1] range
-  for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
-    let r = imgData[i];
-    let g = imgData[i + 1];
-    let b = imgData[i + 2];
-    if (line.isDarkBg) {
-      r = 255 - r;
-      g = 255 - g;
-      b = 255 - b;
-    }
-    floatData[p] = b / 255.0;
-    floatData[area + p] = g / 255.0;
-    floatData[2 * area + p] = r / 255.0;
-  }
-
-  const inputTensor = new ort.Tensor('float32', floatData, [1, 3, targetH, targetW]);
-  const inputName = recSession.inputNames[0];
-  const outputName = recSession.outputNames[0];
-
-  const outputs = await recSession.run({ [inputName]: inputTensor });
-  const outTensor = outputs[outputName];
-  if (!outTensor || !outTensor.data) {
-    return { text: '', confidence: 0 };
-  }
-
-  // CTC Greedy Decoder over [1, timeSteps, vocabSize]
-  const data = outTensor.data as Float32Array;
-  const timeSteps = outTensor.dims[1];
-  const vocabSize = outTensor.dims[2];
-
+function decodeCtcSlice(
+  data: Float32Array,
+  batchIdx: number,
+  timeSteps: number,
+  vocabSize: number,
+  dict: string[]
+): { text: string; confidence: number } {
+  const batchOffset = batchIdx * timeSteps * vocabSize;
   const chars: string[] = [];
   const probs: number[] = [];
   let prevIdx = 0;
 
   for (let t = 0; t < timeSteps; t++) {
-    const offset = t * vocabSize;
+    const offset = batchOffset + t * vocabSize;
     let maxProb = -Infinity;
     let maxIdx = 0;
     for (let v = 0; v < vocabSize; v++) {
@@ -415,9 +433,244 @@ async function recognizeLineWithPpOcr(
     return { text: '', confidence: 0 };
   }
 
-  const text = chars.join('');
-  const confidence = probs.reduce((a, b) => a + b, 0) / probs.length;
-  return { text, confidence };
+  return {
+    text: chars.join(''),
+    confidence: probs.reduce((a, b) => a + b, 0) / probs.length,
+  };
+}
+
+/**
+ * Runs the PP-OCRv4 Recognition Model (`ch_PP-OCRv4_rec_infer.onnx`) on a cropped text line
+ * to decode the exact English text string and confidence score.
+ */
+async function recognizeLineWithPpOcr(
+  recSession: ort.InferenceSession,
+  dict: string[],
+  fullCanvas: HTMLCanvasElement,
+  line: TextLineBox
+): Promise<{ text: string; confidence: number }> {
+  const padX = Math.max(4, Math.round(line.h * 0.25));
+  const padY = Math.max(2, Math.round(line.h * 0.15));
+  const sx = Math.max(0, Math.floor(line.x0 - padX));
+  const sy = Math.max(0, Math.floor(line.y0 - padY));
+  const sw = Math.min(fullCanvas.width - sx, Math.ceil(line.w + padX * 2));
+  const sh = Math.min(fullCanvas.height - sy, Math.ceil(line.h + padY * 2));
+
+  if (sw < 6 || sh < 4) {
+    return { text: '', confidence: 0 };
+  }
+
+  // PP-OCRv4 recognition input height is fixed at 48px; 480px width is sharp for comic lines & ~2x faster
+  const targetH = 48;
+  const targetW = Math.max(32, Math.min(480, Math.round((sw / sh) * targetH)));
+
+  const cropCanvas = document.createElement('canvas');
+  cropCanvas.width = targetW;
+  cropCanvas.height = targetH;
+  const ctx = cropCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { text: '', confidence: 0 };
+
+  ctx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, targetW, targetH);
+  const imgData = ctx.getImageData(0, 0, targetW, targetH).data;
+  const area = targetW * targetH;
+  const floatData = new Float32Array(3 * area);
+
+  for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
+    let r = imgData[i];
+    let g = imgData[i + 1];
+    let b = imgData[i + 2];
+    if (line.isDarkBg) {
+      r = 255 - r;
+      g = 255 - g;
+      b = 255 - b;
+    }
+    floatData[p] = b / 255.0;
+    floatData[area + p] = g / 255.0;
+    floatData[2 * area + p] = r / 255.0;
+  }
+
+  const inputTensor = new ort.Tensor('float32', floatData, [1, 3, targetH, targetW]);
+  const inputName = recSession.inputNames[0];
+  const outputName = recSession.outputNames[0];
+
+  const outputs = await recSession.run({ [inputName]: inputTensor });
+  const outTensor = outputs[outputName];
+  if (!outTensor || !outTensor.data) {
+    return { text: '', confidence: 0 };
+  }
+
+  const data = outTensor.data as Float32Array;
+  const timeSteps = outTensor.dims[1];
+  const vocabSize = outTensor.dims[2];
+  return decodeCtcSlice(data, 0, timeSteps, vocabSize, dict);
+}
+
+/**
+ * Width-sorted mini-batch PP-OCRv4 recognition with reusable canvas, tight 480px width cap,
+ * and smart representative-line sampling for very wordy 4+ line bubbles.
+ */
+async function recognizeLinesBatchWithPpOcr(
+  recSession: ort.InferenceSession,
+  dict: string[],
+  fullCanvas: HTMLCanvasElement,
+  lines: TextLineBox[],
+  onProgress?: (done: number, total: number) => void,
+  shouldCancel?: () => boolean
+): Promise<void> {
+  if (lines.length === 0 || shouldCancel?.()) return;
+
+  // Group very long bubbles (>6 lines) so we keep accurate OCR text for up to 6 lines per bubble
+  // while keeping all tight `lineBoxes` intact for Auto-Clean & Layout!
+  const linesByBubbleGroup = new Map<string, TextLineBox[]>();
+  const deferredFollowerLines = new Map<string, TextLineBox[]>();
+  const linesToRecognize: TextLineBox[] = [];
+
+  for (const ln of lines) {
+    const gKey =
+      ln.bubbleOwnerId !== undefined
+        ? `b_${ln.bubbleOwnerId}`
+        : ln.freeOwnerId !== undefined
+        ? `f_${ln.freeOwnerId}`
+        : '';
+    if (gKey) {
+      const list = linesByBubbleGroup.get(gKey) || [];
+      list.push(ln);
+      linesByBubbleGroup.set(gKey, list);
+    } else {
+      linesToRecognize.push(ln);
+    }
+  }
+
+  for (const [gKey, grp] of linesByBubbleGroup.entries()) {
+    if (grp.length <= 6) {
+      linesToRecognize.push(...grp);
+    } else {
+      const ranked = [...grp].sort((a, b) => b.w - a.w);
+      linesToRecognize.push(...ranked.slice(0, 6));
+      deferredFollowerLines.set(gKey, ranked.slice(6));
+    }
+  }
+
+  const targetH = 48;
+  const maxRecW = 480;
+  const prepared = linesToRecognize.map((line, origIdx) => {
+    const padX = Math.max(4, Math.round(line.h * 0.22));
+    const padY = Math.max(2, Math.round(line.h * 0.14));
+    const sx = Math.max(0, Math.floor(line.x0 - padX));
+    const sy = Math.max(0, Math.floor(line.y0 - padY));
+    const sw = Math.min(fullCanvas.width - sx, Math.ceil(line.w + padX * 2));
+    const sh = Math.min(fullCanvas.height - sy, Math.ceil(line.h + padY * 2));
+    const targetW = sw >= 6 && sh >= 4 ? Math.max(32, Math.min(maxRecW, Math.round((sw / sh) * targetH))) : 0;
+    return { line, origIdx, sx, sy, sw, sh, targetW };
+  });
+
+  if (cachedBatchRecSupported === false || prepared.length <= 2) {
+    for (let i = 0; i < linesToRecognize.length; i++) {
+      if (shouldCancel?.()) return;
+      const res = await recognizeLineWithPpOcr(recSession, dict, fullCanvas, linesToRecognize[i]);
+      linesToRecognize[i].recognizedText = res.text;
+      linesToRecognize[i].recConfidence = res.confidence;
+      onProgress?.(i + 1, linesToRecognize.length);
+    }
+  } else {
+    const validItems = prepared.filter((p) => p.targetW > 0).sort((a, b) => a.targetW - b.targetW);
+    const batchSize = 4;
+    const inputName = recSession.inputNames[0];
+    const outputName = recSession.outputNames[0];
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = maxRecW;
+    cropCanvas.height = targetH;
+    const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
+
+    let doneCount = prepared.length - validItems.length;
+    if (doneCount > 0) onProgress?.(doneCount, linesToRecognize.length);
+
+    for (let start = 0; start < validItems.length; start += batchSize) {
+      if (shouldCancel?.()) return;
+      const chunk = validItems.slice(start, start + batchSize);
+      const maxW = Math.max(...chunk.map((c) => c.targetW));
+      const area = maxW * targetH;
+      const batchFloat = new Float32Array(chunk.length * 3 * area);
+      batchFloat.fill(1.0);
+
+      try {
+        for (let bIdx = 0; bIdx < chunk.length; bIdx++) {
+          const item = chunk[bIdx];
+          if (!cropCtx) continue;
+
+          cropCtx.drawImage(fullCanvas, item.sx, item.sy, item.sw, item.sh, 0, 0, item.targetW, targetH);
+          const imgData = cropCtx.getImageData(0, 0, item.targetW, targetH).data;
+          const bOff = bIdx * 3 * area;
+
+          for (let y = 0; y < targetH; y++) {
+            const rowSrc = y * item.targetW * 4;
+            const rowDst = y * maxW;
+            for (let x = 0; x < item.targetW; x++) {
+              const si = rowSrc + x * 4;
+              let r = imgData[si];
+              let g = imgData[si + 1];
+              let b = imgData[si + 2];
+              if (item.line.isDarkBg) {
+                r = 255 - r;
+                g = 255 - g;
+                b = 255 - b;
+              }
+              const dst = bOff + rowDst + x;
+              batchFloat[dst] = b / 255.0;
+              batchFloat[area + dst] = g / 255.0;
+              batchFloat[2 * area + dst] = r / 255.0;
+            }
+          }
+        }
+
+        const inputTensor = new ort.Tensor('float32', batchFloat, [chunk.length, 3, targetH, maxW]);
+        const outputs = await recSession.run({ [inputName]: inputTensor });
+        if (shouldCancel?.()) return;
+        const outTensor = outputs[outputName];
+        if (!outTensor || !outTensor.data) {
+          throw new Error('Empty batch recognition output');
+        }
+
+        cachedBatchRecSupported = true;
+        const data = outTensor.data as Float32Array;
+        const timeSteps = outTensor.dims[1];
+        const vocabSize = outTensor.dims[2];
+
+        for (let bIdx = 0; bIdx < chunk.length; bIdx++) {
+          const res = decodeCtcSlice(data, bIdx, timeSteps, vocabSize, dict);
+          chunk[bIdx].line.recognizedText = res.text;
+          chunk[bIdx].line.recConfidence = res.confidence;
+        }
+        doneCount += chunk.length;
+        onProgress?.(doneCount, linesToRecognize.length);
+      } catch (batchErr) {
+        console.warn('Batch PP-OCRv4 inference unsupported, falling back to sequential line rec:', batchErr);
+        cachedBatchRecSupported = false;
+        for (let idx = start; idx < validItems.length; idx++) {
+          if (shouldCancel?.()) return;
+          const res = await recognizeLineWithPpOcr(recSession, dict, fullCanvas, validItems[idx].line);
+          validItems[idx].line.recognizedText = res.text;
+          validItems[idx].line.recConfidence = res.confidence;
+          doneCount++;
+          onProgress?.(doneCount, linesToRecognize.length);
+        }
+        break;
+      }
+    }
+  }
+
+  // Propagate representative confidence to any skipped 4th+ follower lines inside the same bubble
+  for (const [gKey, followers] of deferredFollowerLines.entries()) {
+    const grp = linesByBubbleGroup.get(gKey) || [];
+    const recognizedSiblings = grp.filter((l) => l.recognizedText.trim().length > 0 && l.recConfidence > 0);
+    if (recognizedSiblings.length > 0) {
+      const avgConf =
+        recognizedSiblings.reduce((s, l) => s + l.recConfidence, 0) / recognizedSiblings.length;
+      for (const fl of followers) {
+        fl.recConfidence = avgConf;
+      }
+    }
+  }
 }
 
 /**
@@ -439,26 +692,53 @@ function checkIsInsideSpeechBubble(
 ): { isInsideBubble: boolean; isNarration: boolean } {
   const cx = Math.round((x0 + x1) / 2);
   const cy = Math.round((y0 + y1) / 2);
-  const maxRayX = Math.round(w * 0.40);
-  const maxRayY = Math.round(h * 0.28);
+  const maxRayX = Math.round(w * 0.44);
+  const maxRayY = Math.round(h * 0.32);
+
+  // Sample median outer background brightness around the box perimeter (supports pastel/tinted/gray bubbles)
+  const bgSamples: number[] = [];
+  const sampleRingY0 = Math.max(0, Math.round(y0 - 4));
+  const sampleRingY1 = Math.min(h - 1, Math.round(y1 + 4));
+  const sampleRingX0 = Math.max(0, Math.round(x0 - 5));
+  const sampleRingX1 = Math.min(w - 1, Math.round(x1 + 5));
+  for (let x = sampleRingX0; x <= sampleRingX1; x += 4) {
+    bgSamples.push(lum[sampleRingY0 * w + x], lum[sampleRingY1 * w + x]);
+  }
+  for (let y = sampleRingY0; y <= sampleRingY1; y += 4) {
+    bgSamples.push(lum[y * w + sampleRingX0], lum[y * w + sampleRingX1]);
+  }
+  bgSamples.sort((a, b) => a - b);
+  const refBgLum =
+    bgSamples.length > 0
+      ? bgSamples[isDarkBg ? Math.floor(bgSamples.length * 0.35) : Math.floor(bgSamples.length * 0.72)]
+      : (isDarkBg ? 25 : 240);
 
   const castRayForBubbleBorder = (sx: number, sy: number, dx: number, dy: number, maxDist: number): boolean => {
     let cleanBgSteps = 0;
     for (let d = 1; d < maxDist; d += 2) {
       const px = sx + dx * d;
       const py = sy + dy * d;
-      if (px <= 1 || px >= w - 2 || py <= 1 || py >= h - 2) return false;
+      if (px <= 1 || px >= w - 2) return false;
+      if (py <= 1 || py >= h - 2) {
+        // Half-cut bubble touching top/bottom page seam: if walking on clean bubble paper, treat cut seam as neutral-compatible!
+        return cleanBgSteps >= 2;
+      }
       const idx = py * w + px;
       const l = lum[idx];
       const s = sat[idx];
 
-      // Relaxed background check (supports screentone / tinted bubbles too)
-      const isBg = !isDarkBg ? (l >= 170 && s <= 65) : (l <= 80 && s <= 65);
-      const isBorder = !isDarkBg ? l <= 140 : l >= 140;
+      // Relative to sampled bubble paper (handles white, gray, cream, pastel tinted & dark bubbles)
+      const isBg = !isDarkBg
+        ? (l >= Math.max(135, refBgLum - 42) && s <= 85)
+        : (l <= Math.min(105, refBgLum + 42) && s <= 85);
+      const isBorder = !isDarkBg ? (l <= Math.min(145, refBgLum - 45)) : (l >= Math.max(130, refBgLum + 45));
 
       if (isBg) {
         cleanBgSteps++;
       } else if (isBorder && cleanBgSteps >= 2) {
+        return true;
+      } else if (!isBg && cleanBgSteps >= 4) {
+        // Reached sustained exterior color change (e.g. colored background outside borderless bubble)
         return true;
       }
     }
@@ -541,8 +821,8 @@ function extractLineBoxesFromDbNetMap(
   const numPixels = netW * netH;
   const visited = new Uint8Array(numPixels);
   const queue = new Int32Array(numPixels);
-  const thresh = 0.30;
-  const minBoxThresh = 0.54;
+  const thresh = 0.28;
+  const minBoxThresh = 0.42;
 
   const boxes: TextLineBox[] = [];
 
@@ -605,14 +885,14 @@ function extractLineBoxesFromDbNetMap(
       }
 
       const pixelCount = tail;
-      if (pixelCount < 10) continue;
+      if (pixelCount < 6) continue;
 
       const meanScore = sumScore / pixelCount;
       if (meanScore < minBoxThresh) continue;
 
       const coreW = maxX - minX + 1;
       const coreH = maxY - minY + 1;
-      if (coreW < 3 || coreH < 2) continue;
+      if (coreW < 2 || coreH < 2) continue;
 
       const unclipRatio = 1.6;
       const perimeter = 2 * (coreW + coreH);
@@ -626,9 +906,9 @@ function extractLineBoxesFromDbNetMap(
       const bw = ux1 - ux0;
       const bh = uy1 - uy0;
 
-      if (bw < 8 || bh < 6) continue;
-      if (bh > fullW * 0.12) continue; // Reject oversized drawn SFX
-      if (bh > bw * 1.9) continue; // Reject vertical SFX / strokes
+      if (bw < 6 || bh < 5) continue;
+      if (bh > fullW * 0.16) continue; // Reject oversized drawn SFX
+      if (bh > bw * 2.4) continue; // Reject vertical SFX / strokes
 
       const bgInfo = analyzeLineBackground(lum, sat, fullW, fullH, ux0, uy0, ux1, uy1);
       if (!bgInfo.valid) continue;
@@ -679,7 +959,8 @@ function analyzeLineBackground(
   x1: number,
   y1: number
 ): { valid: boolean; isDarkBg: boolean; bgUniformity: number; colorRatio: number } {
-  const pad = 4;
+  // Sample generous halo around the text line so thick letters don't skew background detection
+  const pad = 6;
   const sx0 = Math.max(0, Math.floor(x0 - pad));
   const sy0 = Math.max(0, Math.floor(y0 - pad));
   const sx1 = Math.min(w - 1, Math.ceil(x1 + pad));
@@ -687,7 +968,9 @@ function analyzeLineBackground(
 
   let lightPixels = 0;
   let darkPixels = 0;
+  let pastelOrGrayBgPixels = 0;
   let colorfulPixels = 0;
+  let highContrastPixels = 0;
   let total = 0;
 
   for (let y = sy0; y <= sy1; y += 2) {
@@ -697,9 +980,12 @@ function analyzeLineBackground(
       const s = sat[idx];
       total++;
 
-      if (s > 48) colorfulPixels++;
-      if (l >= 200 && s <= 35) lightPixels++;
-      else if (l <= 55 && s <= 38) darkPixels++;
+      if (s > 68) colorfulPixels++;
+      if (l >= 185 && s <= 58) lightPixels++;
+      else if (l <= 72 && s <= 58) darkPixels++;
+      else if (s <= 68 && l >= 95 && l <= 185) pastelOrGrayBgPixels++;
+
+      if (l < 75 || l > 205) highContrastPixels++;
     }
   }
 
@@ -707,21 +993,235 @@ function analyzeLineBackground(
 
   const lightRatio = lightPixels / total;
   const darkRatio = darkPixels / total;
+  const midRatio = pastelOrGrayBgPixels / total;
   const colorRatio = colorfulPixels / total;
+  const contrastRatio = highContrastPixels / total;
 
-  // Reject colorful drawn SFX
-  if (colorRatio > 0.25) {
+  const isDarkBg = darkRatio > lightRatio && darkRatio >= 0.30;
+  const bgUniformity = Math.max(isDarkBg ? darkRatio : lightRatio, (lightRatio + midRatio) * 0.88);
+
+  // Allow pastel/colored/floating narration boxes or high-contrast white/black outlined text on art;
+  // only reject noisy low-contrast multicolored art textures with no clear text contrast.
+  if (colorRatio > 0.62 && contrastRatio < 0.25 && bgUniformity < 0.20) {
     return { valid: false, isDarkBg: false, bgUniformity: 0, colorRatio };
   }
 
-  const isDarkBg = darkRatio > lightRatio && darkRatio >= 0.38;
-  const bgUniformity = isDarkBg ? darkRatio : lightRatio;
-
-  if (bgUniformity < 0.35) {
+  if (bgUniformity < 0.16 && contrastRatio < 0.22) {
     return { valid: false, isDarkBg: false, bgUniformity, colorRatio };
   }
 
   return { valid: true, isDarkBg, bgUniformity, colorRatio };
+}
+
+function estimateLocalPaperLum(
+  lum: Uint8Array,
+  w: number,
+  h: number,
+  box: { x0: number; y0: number; x1: number; y1: number },
+  isDarkBg: boolean
+): number {
+  const samples: number[] = [];
+  const sy0 = Math.max(0, Math.round(box.y0 - 4));
+  const sy1 = Math.min(h - 1, Math.round(box.y1 + 4));
+  const sx0 = Math.max(0, Math.round(box.x0 - 4));
+  const sx1 = Math.min(w - 1, Math.round(box.x1 + 4));
+
+  for (let x = sx0; x <= sx1; x += 3) {
+    samples.push(lum[sy0 * w + x], lum[sy1 * w + x]);
+  }
+  for (let y = sy0; y <= sy1; y += 3) {
+    samples.push(lum[y * w + sx0], lum[y * w + sx1]);
+  }
+  if (samples.length === 0) return isDarkBg ? 25 : 242;
+  samples.sort((a, b) => a - b);
+  return samples[isDarkBg ? Math.floor(samples.length * 0.25) : Math.floor(samples.length * 0.78)];
+}
+
+/**
+ * Measures full interior bubble horizontal span at row `ry` skipping internal letters inside [textMinX, textMaxX]
+ * so two connected bubbles never fail the pinch-waist check just because black glyphs sat on centerX!
+ */
+function measureBubbleRowSpanSkippingText(
+  lum: Uint8Array,
+  w: number,
+  h: number,
+  ry: number,
+  sx: number,
+  textMinX: number,
+  textMaxX: number,
+  paperLum: number,
+  isDarkBg: boolean
+): { left: number; right: number; width: number } {
+  const y = Math.max(0, Math.min(h - 1, Math.round(ry)));
+  const startX = Math.max(0, Math.min(w - 1, Math.round(sx)));
+  const maxSearch = Math.round(w * 0.48);
+
+  const isPaper = (l: number) =>
+    !isDarkBg ? l >= Math.max(145, paperLum - 42) : l <= Math.min(105, paperLum + 42);
+
+  const traceDir = (dir: -1 | 1): number => {
+    let lastValidX = startX;
+    let d = 1;
+    while (d < maxSearch) {
+      const px = startX + dir * d;
+      if (px < 0 || px >= w) break;
+      const l = lum[y * w + px];
+      if (isPaper(l)) {
+        lastValidX = px;
+        d++;
+        continue;
+      }
+
+      // If still near/inside the text bounding box (or crossing thin internal character ink),
+      // look ahead up to 16px to see if clean bubble paper resumes on the other side of the letter!
+      const inTextZone = px >= textMinX - 8 && px <= textMaxX + 8;
+      const maxSkip = inTextZone ? 16 : 6;
+      let resumedAt = -1;
+      let paperRun = 0;
+      for (let s = 1; s <= maxSkip; s++) {
+        const tx = px + dir * s;
+        if (tx < 0 || tx >= w) break;
+        if (isPaper(lum[y * w + tx])) {
+          if (resumedAt === -1) resumedAt = d + s;
+          paperRun++;
+          if (paperRun >= 2) break;
+        } else {
+          resumedAt = -1;
+          paperRun = 0;
+        }
+      }
+
+      if (resumedAt !== -1 && paperRun >= 2) {
+        lastValidX = startX + dir * (resumedAt + 1);
+        d = resumedAt + 2;
+      } else {
+        break; // Hit the true outer bubble wall!
+      }
+    }
+    return lastValidX;
+  };
+
+  const left = traceDir(-1);
+  const right = traceDir(1);
+  return { left, right, width: Math.max(0, right - left) };
+}
+
+/**
+ * Checks whether TWO horizontally adjacent segments sit in SEPARATE connected bubbles
+ * (separated by a vertical dividing line or an inward vertical pinch / waist).
+ */
+function hasHorizontalBubbleWallOrPinch(
+  lum: Uint8Array,
+  w: number,
+  h: number,
+  segA: TextLineBox,
+  segB: TextLineBox,
+  isDarkBg: boolean
+): boolean {
+  const leftSeg = segA.cx <= segB.cx ? segA : segB;
+  const rightSeg = segA.cx <= segB.cx ? segB : segA;
+
+  const startX = Math.round(leftSeg.x1) + 1;
+  const endX = Math.round(rightSeg.x0) - 1;
+  if (endX <= startX) return false;
+
+  const paperLum = Math.round(
+    (estimateLocalPaperLum(lum, w, h, leftSeg, isDarkBg) +
+      estimateLocalPaperLum(lum, w, h, rightSeg, isDarkBg)) /
+      2
+  );
+
+  const yTop = Math.max(0, Math.round(Math.min(leftSeg.y0, rightSeg.y0)));
+  const yBot = Math.min(h - 1, Math.round(Math.max(leftSeg.y1, rightSeg.y1)));
+  const spanH = Math.max(6, yBot - yTop);
+  const numRays = 7;
+  let raysHitWall = 0;
+
+  for (let r = 0; r < numRays; r++) {
+    const ry = Math.round(yTop + (spanH * r) / Math.max(1, numRays - 1));
+    let hit = false;
+    for (let x = startX; x <= endX; x++) {
+      const l = lum[ry * w + x];
+      if (!isDarkBg && l < paperLum - 38) {
+        hit = true;
+        break;
+      }
+      if (isDarkBg && l > paperLum + 38) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) raysHitWall++;
+  }
+
+  if (raysHitWall >= 5) {
+    return true;
+  }
+
+  // Also check vertical height profile across the gap between leftSeg and rightSeg to detect vertical pinch waist
+  const isPaper = (l: number) =>
+    !isDarkBg ? l >= Math.max(145, paperLum - 42) : l <= Math.min(105, paperLum + 42);
+
+  const measureColH = (rx: number, sy: number, textY0: number, textY1: number): number => {
+    const x = Math.max(0, Math.min(w - 1, rx));
+    const midY = Math.max(0, Math.min(h - 1, sy));
+    const maxSearch = Math.round(h * 0.25);
+
+    const traceV = (dir: -1 | 1) => {
+      let lastY = midY;
+      let d = 1;
+      while (d < maxSearch) {
+        const py = midY + dir * d;
+        if (py < 0 || py >= h) break;
+        if (isPaper(lum[py * w + x])) {
+          lastY = py;
+          d++;
+          continue;
+        }
+        const inText = py >= textY0 - 6 && py <= textY1 + 6;
+        const maxSkip = inText ? 14 : 5;
+        let resumed = -1;
+        let run = 0;
+        for (let s = 1; s <= maxSkip; s++) {
+          const ty = py + dir * s;
+          if (ty < 0 || ty >= h) break;
+          if (isPaper(lum[ty * w + x])) {
+            if (resumed === -1) resumed = d + s;
+            run++;
+            if (run >= 2) break;
+          } else {
+            resumed = -1;
+            run = 0;
+          }
+        }
+        if (resumed !== -1 && run >= 2) {
+          lastY = midY + dir * (resumed + 1);
+          d = resumed + 2;
+        } else {
+          break;
+        }
+      }
+      return lastY;
+    };
+
+    return Math.max(0, traceV(1) - traceV(-1));
+  };
+
+  const leftH = measureColH(Math.round(leftSeg.cx), Math.round(leftSeg.cy), leftSeg.y0, leftSeg.y1);
+  const rightH = measureColH(Math.round(rightSeg.cx), Math.round(rightSeg.cy), rightSeg.y0, rightSeg.y1);
+  const minLobeH = Math.min(leftH, rightH);
+  if (minLobeH > 24) {
+    let minGapH = Infinity;
+    for (let x = startX; x <= endX; x += 2) {
+      const ch = measureColH(x, Math.round((leftSeg.cy + rightSeg.cy) / 2), yTop, yBot);
+      if (ch < minGapH) minGapH = ch;
+    }
+    if (minGapH < minLobeH * 0.78) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 function hasBubbleBorderOrPinchBetweenLines(
@@ -732,15 +1232,22 @@ function hasBubbleBorderOrPinchBetweenLines(
   botLine: TextLineBox,
   isDarkBg: boolean
 ): boolean {
+  const paperLum = Math.round(
+    (estimateLocalPaperLum(lum, w, h, topLine, isDarkBg) +
+      estimateLocalPaperLum(lum, w, h, botLine, isDarkBg)) /
+      2
+  );
+
   const startY = Math.round(topLine.y1) + 1;
   const endY = Math.round(botLine.y0) - 1;
 
+  // 1. Check for horizontal/curved dividing stroke between top and bottom boxes
   if (endY > startY) {
-    const spanW = Math.min(topLine.w, botLine.w);
+    const spanW = Math.max(16, Math.min(topLine.w, botLine.w));
     const midX = (topLine.cx + botLine.cx) / 2;
-    const xStart = Math.max(0, Math.round(midX - spanW * 0.3));
-    const xEnd = Math.min(w - 1, Math.round(midX + spanW * 0.3));
-    const numRays = 5;
+    const xStart = Math.max(0, Math.round(midX - spanW * 0.35));
+    const xEnd = Math.min(w - 1, Math.round(midX + spanW * 0.35));
+    const numRays = 7;
     let raysHitBorder = 0;
 
     for (let r = 0; r < numRays; r++) {
@@ -749,11 +1256,11 @@ function hasBubbleBorderOrPinchBetweenLines(
       for (let y = startY; y <= endY; y++) {
         if (y < 0 || y >= h) continue;
         const l = lum[y * w + rx];
-        if (!isDarkBg && l < 125) {
+        if (!isDarkBg && l < paperLum - 38) {
           hit = true;
           break;
         }
-        if (isDarkBg && l > 145) {
+        if (isDarkBg && l > paperLum + 38) {
           hit = true;
           break;
         }
@@ -761,52 +1268,79 @@ function hasBubbleBorderOrPinchBetweenLines(
       if (hit) raysHitBorder++;
     }
 
-    if (raysHitBorder >= 4) {
+    if (raysHitBorder >= 5) {
       return true;
     }
   }
 
-  const midY = Math.round((topLine.y1 + botLine.y0) / 2);
-  const cx = Math.round((topLine.cx + botLine.cx) / 2);
+  // 2. Measure true outer bubble widths across top lobe, bottom lobe, and every row in between (skipping letters!)
+  const topSpanA = measureBubbleRowSpanSkippingText(
+    lum,
+    w,
+    h,
+    topLine.cy,
+    topLine.cx,
+    topLine.x0,
+    topLine.x1,
+    paperLum,
+    isDarkBg
+  );
+  const botSpanA = measureBubbleRowSpanSkippingText(
+    lum,
+    w,
+    h,
+    botLine.cy,
+    botLine.cx,
+    botLine.x0,
+    botLine.x1,
+    paperLum,
+    isDarkBg
+  );
 
-  const measureSpan = (ry: number, sx: number): number => {
-    const y = Math.max(0, Math.min(h - 1, ry));
-    const startX = Math.max(0, Math.min(w - 1, sx));
-    let left = startX;
-    let right = startX;
-    const maxSearch = Math.round(w * 0.42);
+  const minLobe = Math.min(topSpanA.width, botSpanA.width);
+  if (minLobe > 32) {
+    const scanY0 = Math.max(0, Math.round(topLine.cy));
+    const scanY1 = Math.min(h - 1, Math.round(botLine.cy));
+    let minMidW = Infinity;
 
-    for (let d = 1; d < maxSearch; d++) {
-      if (startX - d < 0) break;
-      const l = lum[y * w + (startX - d)];
-      if (!isDarkBg ? l < 130 : l > 140) break;
-      left = startX - d;
+    for (let sy = scanY0; sy <= scanY1; sy += 2) {
+      const t = (sy - scanY0) / Math.max(1, scanY1 - scanY0);
+      const sx = topLine.cx + (botLine.cx - topLine.cx) * t;
+      const tMinX = Math.min(topLine.x0, botLine.x0);
+      const tMaxX = Math.max(topLine.x1, botLine.x1);
+      const midSpan = measureBubbleRowSpanSkippingText(
+        lum,
+        w,
+        h,
+        sy,
+        sx,
+        tMinX,
+        tMaxX,
+        paperLum,
+        isDarkBg
+      );
+      if (midSpan.width < minMidW) minMidW = midSpan.width;
     }
-    for (let d = 1; d < maxSearch; d++) {
-      if (startX + d >= w) break;
-      const l = lum[y * w + (startX + d)];
-      if (!isDarkBg ? l < 130 : l > 140) break;
-      right = startX + d;
+
+    // Figure-8 / snowman connected bubbles narrow cleanly below 80% of the narrower lobe's width
+    if (minMidW < minLobe * 0.80) {
+      return true;
     }
-    return right - left;
-  };
-
-  const spanTop = measureSpan(Math.round(topLine.cy), Math.round(topLine.cx));
-  const spanBot = measureSpan(Math.round(botLine.cy), Math.round(botLine.cx));
-  const spanMid = measureSpan(midY, cx);
-  const minLobe = Math.min(spanTop, spanBot);
-
-  // If there is an inward pinch (waist/neck) between two lobes (ratio < 0.78), they are separate touching bubbles!
-  if (minLobe > 35 && spanMid < minLobe * 0.78) {
-    return true;
   }
 
-  // Check horizontal pinch / vertical boundary if bubbles are side-by-side or touching diagonally
+  // 3. Staggered diagonally-connected bubbles: centers significantly offset horizontally across vertical gap
   const xLeft = Math.min(topLine.x0, botLine.x0);
   const xRight = Math.max(topLine.x1, botLine.x1);
   const centerDx = Math.abs(topLine.cx - botLine.cx);
-  if (centerDx > Math.min(topLine.w, botLine.w) * 0.75 && (xRight - xLeft) > Math.max(topLine.w, botLine.w) * 1.35) {
-    return true; // Separate staggered/connected bubbles
+  if (centerDx > Math.min(topLine.w, botLine.w) * 0.65 && (xRight - xLeft) > Math.max(topLine.w, botLine.w) * 1.28) {
+    return true;
+  }
+
+  // Also check if there is a vertical/diagonal separating stroke between diagonally shifted bubbles
+  if (centerDx > Math.min(topLine.w, botLine.w) * 0.45 && endY >= startY - 2) {
+    if (hasHorizontalBubbleWallOrPinch(lum, w, h, topLine, botLine, isDarkBg)) {
+      return true;
+    }
   }
 
   return false;
@@ -814,8 +1348,14 @@ function hasBubbleBorderOrPinchBetweenLines(
 
 /**
  * Deduplicates and merges horizontal segments into clean lines before running Recognition
+ * while NEVER merging segments separated by a bubble dividing wall or vertical pinch!
  */
-function consolidateHorizontalLines(rawLines: TextLineBox[]): TextLineBox[] {
+function consolidateHorizontalLines(
+  rawLines: TextLineBox[],
+  lum: Uint8Array,
+  w: number,
+  h: number
+): TextLineBox[] {
   if (rawLines.length === 0) return [];
 
   const sorted = [...rawLines].sort((a, b) => a.y0 - b.y0);
@@ -823,6 +1363,13 @@ function consolidateHorizontalLines(rawLines: TextLineBox[]): TextLineBox[] {
 
   for (const ln of sorted) {
     const existing = uniqueLines.find((u) => {
+      if (
+        ln.bubbleOwnerId !== undefined &&
+        u.bubbleOwnerId !== undefined &&
+        ln.bubbleOwnerId !== u.bubbleOwnerId
+      ) {
+        return false;
+      }
       const overlapX = Math.max(0, Math.min(ln.x1, u.x1) - Math.max(ln.x0, u.x0));
       const overlapY = Math.max(0, Math.min(ln.y1, u.y1) - Math.max(ln.y0, u.y0));
       const minArea = Math.min(ln.w * ln.h, u.w * u.h);
@@ -844,23 +1391,56 @@ function consolidateHorizontalLines(rawLines: TextLineBox[]): TextLineBox[] {
       existing.cy = (existing.y0 + existing.y1) / 2;
       existing.score = Math.max(existing.score, ln.score);
       existing.isInsideBubble = existing.isInsideBubble || ln.isInsideBubble;
+      if (existing.bubbleOwnerId === undefined) existing.bubbleOwnerId = ln.bubbleOwnerId;
+      if (existing.freeOwnerId === undefined) existing.freeOwnerId = ln.freeOwnerId;
     } else {
       uniqueLines.push({ ...ln });
     }
   }
 
   const horizontalLines: TextLineBox[] = [];
+  // Process left-to-right within rows so chain merging catches wide word gaps without crossing bubble walls
+  uniqueLines.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+
   for (const seg of uniqueLines) {
     const sameRow = horizontalLines.find((row) => {
       if (row.isDarkBg !== seg.isDarkBg) return false;
+
+      // Strict Comic Bubble ONNX guard: never merge lines belonging to 2 different speech bubbles!
+      if (
+        row.bubbleOwnerId !== undefined &&
+        seg.bubbleOwnerId !== undefined &&
+        row.bubbleOwnerId !== seg.bubbleOwnerId
+      ) {
+        return false;
+      }
+      if ((row.bubbleOwnerId !== undefined) !== (seg.bubbleOwnerId !== undefined)) {
+        return false;
+      }
+
+      const sameFreeGroup =
+        row.freeOwnerId !== undefined &&
+        seg.freeOwnerId !== undefined &&
+        row.freeOwnerId === seg.freeOwnerId;
+      const sameBubbleGroup =
+        row.bubbleOwnerId !== undefined &&
+        seg.bubbleOwnerId !== undefined &&
+        row.bubbleOwnerId === seg.bubbleOwnerId;
+
       const vOverlap = Math.max(0, Math.min(row.y1, seg.y1) - Math.max(row.y0, seg.y0));
       const minH = Math.min(row.h, seg.h);
       const refH = (row.h + seg.h) / 2;
       const hGap = Math.max(0, Math.max(row.x0 - seg.x1, seg.x0 - row.x1));
-      return (
-        (vOverlap / Math.max(1, minH) >= 0.4 || Math.abs(row.cy - seg.cy) <= refH * 0.45) &&
-        hGap <= refH * 1.85
-      );
+      const verticallyAligned =
+        vOverlap / Math.max(1, minH) >= 0.42 || Math.abs(row.cy - seg.cy) <= refH * 0.42;
+      const maxGapAllowed = sameFreeGroup || sameBubbleGroup ? refH * 4.5 : refH * 2.45;
+      if (!verticallyAligned || hGap > maxGapAllowed) return false;
+
+      // CRITICAL: Never merge two horizontally adjacent segments separated by a bubble border or pinch!
+      if (!sameBubbleGroup && hGap > 2 && hasHorizontalBubbleWallOrPinch(lum, w, h, row, seg, row.isDarkBg)) {
+        return false;
+      }
+      return true;
     });
 
     if (sameRow) {
@@ -874,6 +1454,8 @@ function consolidateHorizontalLines(rawLines: TextLineBox[]): TextLineBox[] {
       sameRow.cy = (sameRow.y0 + sameRow.y1) / 2;
       sameRow.score = Math.max(sameRow.score, seg.score);
       sameRow.isInsideBubble = sameRow.isInsideBubble || seg.isInsideBubble;
+      if (sameRow.bubbleOwnerId === undefined) sameRow.bubbleOwnerId = seg.bubbleOwnerId;
+      if (sameRow.freeOwnerId === undefined) sameRow.freeOwnerId = seg.freeOwnerId;
     } else {
       horizontalLines.push({ ...seg });
     }
@@ -908,6 +1490,11 @@ function groupRecognizedLinesIntoDialogues(
     isInsideBubble: ln.isInsideBubble,
   }));
 
+  const getParaBubbleOwner = (p: DialogueParagraph): number | undefined =>
+    p.lines.find((l) => l.bubbleOwnerId !== undefined)?.bubbleOwnerId;
+  const getParaFreeOwner = (p: DialogueParagraph): number | undefined =>
+    p.lines.find((l) => l.freeOwnerId !== undefined)?.freeOwnerId;
+
   let merged = true;
   while (merged) {
     merged = false;
@@ -916,6 +1503,18 @@ function groupRecognizedLinesIntoDialogues(
         const pa = paragraphs[i];
         const pb = paragraphs[j];
         if (pa.isDarkBg !== pb.isDarkBg) continue;
+
+        const ownerA = getParaBubbleOwner(pa);
+        const ownerB = getParaBubbleOwner(pb);
+        if (ownerA !== undefined && ownerB !== undefined && ownerA !== ownerB) continue;
+        if ((ownerA !== undefined) !== (ownerB !== undefined)) continue;
+
+        const freeA = getParaFreeOwner(pa);
+        const freeB = getParaFreeOwner(pb);
+        if (freeA !== undefined && freeB !== undefined && freeA !== freeB) continue;
+
+        const sameComicBubble = ownerA !== undefined && ownerA === ownerB;
+        const sameComicFree = freeA !== undefined && freeA === freeB;
 
         const topP = pa.y0 <= pb.y0 ? pa : pb;
         const botP = pa.y0 <= pb.y0 ? pb : pa;
@@ -930,7 +1529,8 @@ function groupRecognizedLinesIntoDialogues(
         if (hRatio > 2.0) continue;
 
         const vGap = topLineOfBot.y0 - botLineOfTop.y1;
-        if (vGap < -refH * 0.6 || vGap > refH * 1.45) continue;
+        const maxVGap = sameComicBubble || sameComicFree ? refH * 2.1 : refH * 1.45;
+        if (vGap < -refH * 0.6 || vGap > maxVGap) continue;
 
         const overlapX = Math.max(0, Math.min(topP.x1, botP.x1) - Math.max(topP.x0, botP.x0));
         const minW = Math.max(1, Math.min(topP.w, botP.w));
@@ -938,10 +1538,13 @@ function groupRecognizedLinesIntoDialogues(
         const centerDiffX = Math.abs(topP.centerX - botP.centerX);
 
         const isAligned =
-          overlapX / minW >= 0.25 || centerDiffX <= Math.min(maxW * 0.45, refH * 3.0);
+          sameComicBubble ||
+          sameComicFree ||
+          overlapX / minW >= 0.25 ||
+          centerDiffX <= Math.min(maxW * 0.45, refH * 3.0);
         if (!isAligned) continue;
 
-        if (hasBubbleBorderOrPinchBetweenLines(lum, w, h, botLineOfTop, topLineOfBot, pa.isDarkBg)) {
+        if (!sameComicBubble && hasBubbleBorderOrPinchBetweenLines(lum, w, h, botLineOfTop, topLineOfBot, pa.isDarkBg)) {
           continue;
         }
 
@@ -975,9 +1578,10 @@ function groupRecognizedLinesIntoDialogues(
 
   // Filter paragraphs using PP-OCRv4 recognized text + bubble/background verification!
   // This removes SFX, Moans, Breaths, Signs, and Non-Dialogue text!
-  const validDialogues = paragraphs.filter((p) => isParagraphRealDialogue(p));
+  const validDialogues = paragraphs.filter((p) => isParagraphRealDialogue(p, h));
 
-  // Final Same-Dialogue Overlap Consolidation (Guarantees ZERO Multiple Marks on 1 Dialogue!)
+  // Final Same-Dialogue Overlap Consolidation (Guarantees ZERO Multiple Marks on 1 Dialogue
+  // while strictly preserving 2 connected bubbles!)
   let consolidated = true;
   while (consolidated) {
     consolidated = false;
@@ -985,6 +1589,11 @@ function groupRecognizedLinesIntoDialogues(
       for (let j = i + 1; j < validDialogues.length; j++) {
         const a = validDialogues[i];
         const b = validDialogues[j];
+
+        const ownerA = getParaBubbleOwner(a);
+        const ownerB = getParaBubbleOwner(b);
+        if (ownerA !== undefined && ownerB !== undefined && ownerA !== ownerB) continue;
+        if ((ownerA !== undefined) !== (ownerB !== undefined)) continue;
 
         const overlapX = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0));
         const overlapY = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
@@ -1001,7 +1610,11 @@ function groupRecognizedLinesIntoDialogues(
           const botLine = topP.lines[topP.lines.length - 1];
           const topLine = botP.lines[0];
 
-          if (!isOverlapping && hasBubbleBorderOrPinchBetweenLines(lum, w, h, botLine, topLine, a.isDarkBg)) {
+          if (
+            !isOverlapping &&
+            (hasBubbleBorderOrPinchBetweenLines(lum, w, h, botLine, topLine, a.isDarkBg) ||
+              hasHorizontalBubbleWallOrPinch(lum, w, h, botLine, topLine, a.isDarkBg))
+          ) {
             continue;
           }
 
@@ -1050,21 +1663,380 @@ function runWithOcrInferenceLock<T>(task: () => Promise<T>): Promise<T> {
   });
 }
 
+
 /**
- * Main Entry Point: Full PP-OCRv4 Pipeline (DBNet Detection + SVTR/CRNN Recognition + Dialogue/SFX/Moan Classifier)
+ * Runs Comic-Specific Bubble & Text Detector ONNX (`comic_bubble_det.onnx`, 640x640 RGB)
+ * to explicitly detect:
+ *  - class 0: speech bubbles (cleanly splits 2 touching/connected bubbles)
+ *  - class 1: text inside bubbles
+ *  - class 2: floating/borderless comic text on art or paper
+ */
+async function runComicBubbleDetector(
+  bubbleSession: ort.InferenceSession,
+  fullCanvas: HTMLCanvasElement,
+  targetW: number,
+  targetH: number,
+  lum: Uint8Array,
+  sat: Uint8Array,
+  shouldCancel?: () => boolean
+): Promise<ComicDetection[]> {
+  const netSize = 640;
+  const maxSliceH = Math.round(targetW * 1.32);
+  const overlapH = Math.round(targetW * 0.25);
+  const stepH = Math.max(64, maxSliceH - overlapH);
+
+  const slices: Array<{ top: number; height: number }> = [];
+  if (targetH <= Math.round(targetW * 1.50)) {
+    slices.push({ top: 0, height: targetH });
+  } else {
+    for (let y = 0; y < targetH; y += stepH) {
+      let top = y;
+      let h = Math.min(maxSliceH, targetH - top);
+      if (h < Math.min(maxSliceH, Math.round(targetW * 0.55)) && targetH > maxSliceH) {
+        // Shift final seam slice upward so half-cut bottom bubbles keep natural aspect ratio inside 640x640!
+        top = Math.max(0, targetH - maxSliceH);
+        h = targetH - top;
+      }
+      if (h < 20) break;
+      const prev = slices[slices.length - 1];
+      if (!prev || prev.top !== top || prev.height !== h) {
+        slices.push({ top, height: h });
+      }
+      if (top + h >= targetH) break;
+    }
+  }
+
+  const resizeCanvas = document.createElement('canvas');
+  resizeCanvas.width = netSize;
+  resizeCanvas.height = netSize;
+  const ctx = resizeCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return [];
+
+  const area = netSize * netSize;
+  const floatData = new Float32Array(3 * area);
+  const origTargetSizes = new ort.Tensor('int64', BigInt64Array.from([640n, 640n]), [1, 2]);
+  const rawDetections: ComicDetection[] = [];
+
+  for (const slice of slices) {
+    if (shouldCancel?.()) return [];
+
+    // Fast blank/solid Webtoon gutter check: keep threshold conservative so pastel/subtle bubbles are never skipped!
+    let minL = 255, maxL = 0, maxS = 0;
+    const stepY = Math.max(10, Math.floor(slice.height / 20));
+    const stepX = Math.max(14, Math.floor(targetW / 18));
+    for (let y = slice.top; y < slice.top + slice.height; y += stepY) {
+      const row = y * targetW;
+      for (let x = 0; x < targetW; x += stepX) {
+        const l = lum[row + x];
+        const s = sat[row + x];
+        if (l < minL) minL = l;
+        if (l > maxL) maxL = l;
+        if (s > maxS) maxS = s;
+      }
+    }
+    if (maxL - minL < 11 && maxS < 16) {
+      continue;
+    }
+
+    ctx.clearRect(0, 0, netSize, netSize);
+    ctx.drawImage(fullCanvas, 0, slice.top, targetW, slice.height, 0, 0, netSize, netSize);
+    const imgData = ctx.getImageData(0, 0, netSize, netSize).data;
+
+    // RT-DETR ImageProcessor: rescale 1/255 RGB (do_normalize = false)
+    for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
+      floatData[p] = imgData[i] / 255.0;
+      floatData[area + p] = imgData[i + 1] / 255.0;
+      floatData[2 * area + p] = imgData[i + 2] / 255.0;
+    }
+
+    const imageTensor = new ort.Tensor('float32', floatData, [1, 3, netSize, netSize]);
+    const outputs = await bubbleSession.run({
+      images: imageTensor,
+      orig_target_sizes: origTargetSizes,
+    });
+    if (shouldCancel?.()) return [];
+
+    const labelsData = outputs.labels?.data as BigInt64Array | Int32Array | undefined;
+    const boxesData = outputs.boxes?.data as Float32Array | undefined;
+    const scoresData = outputs.scores?.data as Float32Array | undefined;
+    if (!labelsData || !boxesData || !scoresData) continue;
+
+    const scaleX = targetW / netSize;
+    const scaleY = slice.height / netSize;
+    const numQueries = scoresData.length;
+
+    for (let q = 0; q < numQueries; q++) {
+      const score = scoresData[q];
+      const labelNum = Number(labelsData[q]);
+      if (labelNum !== 0 && labelNum !== 1 && labelNum !== 2) continue;
+
+      const minScore = labelNum === 0 ? 0.26 : labelNum === 1 ? 0.23 : 0.26;
+      if (score < minScore) continue;
+
+      const bx0 = Math.max(0, Math.min(targetW, boxesData[q * 4] * scaleX));
+      const by0 = Math.max(0, Math.min(targetH, boxesData[q * 4 + 1] * scaleY + slice.top));
+      const bx1 = Math.max(0, Math.min(targetW, boxesData[q * 4 + 2] * scaleX));
+      const by1 = Math.max(0, Math.min(targetH, boxesData[q * 4 + 3] * scaleY + slice.top));
+      const bw = bx1 - bx0;
+      const bh = by1 - by0;
+      if (bw < 6 || bh < 5) continue;
+
+      rawDetections.push({
+        label: labelNum as 0 | 1 | 2,
+        score,
+        x0: bx0,
+        y0: by0,
+        x1: bx1,
+        y1: by1,
+        cx: (bx0 + bx1) / 2,
+        cy: (by0 + by1) / 2,
+        w: bw,
+        h: bh,
+      });
+    }
+  }
+
+  // Class-wise IoU NMS across overlapping slices
+  rawDetections.sort((a, b) => b.score - a.score);
+  const kept: ComicDetection[] = [];
+  for (const cand of rawDetections) {
+    const candArea = cand.w * cand.h;
+    const dup = kept.some((k) => {
+      if (k.label !== cand.label) return false;
+      const ix = Math.max(0, Math.min(k.x1, cand.x1) - Math.max(k.x0, cand.x0));
+      const iy = Math.max(0, Math.min(k.y1, cand.y1) - Math.max(k.y0, cand.y0));
+      const inter = ix * iy;
+      const kArea = k.w * k.h;
+      const union = kArea + candArea - inter;
+      const iou = inter / Math.max(1, union);
+      const minContain = inter / Math.max(1, Math.min(kArea, candArea));
+      return iou > 0.46 || minContain > 0.80;
+    });
+    if (!dup) kept.push(cand);
+  }
+
+  return kept;
+}
+
+/**
+ * Splits a comic text detection into clean horizontal line crops with tight horizontal & vertical ink trimming
+ * plus valley splitting — giving DBNet-grade lines in < 0.3ms!
+ */
+function splitComicTextBoxIntoLines(
+  box: ComicDetection,
+  lum: Uint8Array,
+  sat: Uint8Array,
+  w: number,
+  h: number,
+  bubbleOwnerId: number | undefined,
+  freeOwnerId: number | undefined
+): TextLineBox[] {
+  const sx0 = Math.max(0, Math.floor(box.x0));
+  const sy0 = Math.max(0, Math.floor(box.y0));
+  const sx1 = Math.min(w - 1, Math.ceil(box.x1));
+  const sy1 = Math.min(h - 1, Math.ceil(box.y1));
+  const bw = sx1 - sx0 + 1;
+  const bh = sy1 - sy0 + 1;
+  if (bw < 6 || bh < 5) return [];
+
+  const bgInfo = analyzeLineBackground(lum, sat, w, h, sx0, sy0, sx1, sy1);
+  const isDarkBg = bgInfo.isDarkBg;
+  const paperLum = estimateLocalPaperLum(lum, w, h, { x0: sx0, y0: sy0, x1: sx1, y1: sy1 }, isDarkBg);
+
+  // Estimate perimeter median saturation so colored dialogue text on pastel/gray/neutral paper is detected accurately
+  let satSum = 0, satCnt = 0;
+  for (let x = sx0; x <= sx1; x += 4) {
+    satSum += sat[sy0 * w + x] + sat[sy1 * w + x];
+    satCnt += 2;
+  }
+  const paperSat = satCnt > 0 ? satSum / satCnt : 0;
+
+  const isInk = (idx: number) => {
+    const l = lum[idx];
+    const s = sat[idx];
+    const lumHit = !isDarkBg ? l < Math.max(128, paperLum - 32) : l > Math.min(128, paperLum + 32);
+    const satHit = Math.abs(s - paperSat) > 40 && Math.abs(l - paperLum) > 12;
+    return lumHit || satHit;
+  };
+
+  const rowInkCounts = new Int32Array(bh);
+  const rowHasInk = new Uint8Array(bh);
+  const minInkPerRow = bh < 18 ? 1 : 2;
+  for (let y = 0; y < bh; y++) {
+    const py = sy0 + y;
+    const rowOff = py * w;
+    let inkCount = 0;
+    for (let x = sx0; x <= sx1; x++) {
+      if (isInk(rowOff + x)) inkCount++;
+    }
+    rowInkCounts[y] = inkCount;
+    rowHasInk[y] = inkCount >= minInkPerRow ? 1 : 0;
+  }
+
+  const rawRuns: Array<{ r0: number; r1: number }> = [];
+  let inRun = false;
+  let rStart = 0;
+  for (let y = 0; y < bh; y++) {
+    if (rowHasInk[y] && !inRun) {
+      inRun = true;
+      rStart = y;
+    } else if (!rowHasInk[y] && inRun) {
+      if (y - rStart >= 3) {
+        rawRuns.push({ r0: rStart, r1: y - 1 });
+      }
+      inRun = false;
+    }
+  }
+  if (inRun && bh - rStart >= 3) {
+    rawRuns.push({ r0: rStart, r1: bh - 1 });
+  }
+
+  // Merge tiny diacritic gaps <= 2px
+  const mergedRuns: Array<{ r0: number; r1: number }> = [];
+  for (const r of rawRuns) {
+    const prev = mergedRuns[mergedRuns.length - 1];
+    if (prev && r.r0 - prev.r1 <= 2) {
+      prev.r1 = r.r1;
+    } else {
+      mergedRuns.push({ ...r });
+    }
+  }
+
+  // Split vertically merged tall blocks at clear ink-density valleys (e.g. tight stacked lines with 1px touching outline)
+  const splitRuns: Array<{ r0: number; r1: number }> = [];
+  for (const r of mergedRuns) {
+    const rh = r.r1 - r.r0 + 1;
+    if (rh <= 26) {
+      splitRuns.push(r);
+      continue;
+    }
+    let peakCnt = 0;
+    for (let y = r.r0; y <= r.r1; y++) {
+      if (rowInkCounts[y] > peakCnt) peakCnt = rowInkCounts[y];
+    }
+    const valleyThresh = Math.max(2, Math.floor(peakCnt * 0.20));
+    let curStart = r.r0;
+    let y = r.r0 + 7;
+    while (y <= r.r1 - 7) {
+      if (rowInkCounts[y] <= valleyThresh) {
+        let minY = y;
+        let minVal = rowInkCounts[y];
+        let vEnd = y;
+        while (vEnd + 1 <= r.r1 - 5 && rowInkCounts[vEnd + 1] <= valleyThresh) {
+          vEnd++;
+          if (rowInkCounts[vEnd] < minVal) {
+            minVal = rowInkCounts[vEnd];
+            minY = vEnd;
+          }
+        }
+        if (minY - curStart >= 6 && r.r1 - minY >= 6) {
+          splitRuns.push({ r0: curStart, r1: minY - 1 });
+          curStart = minY + 1;
+          y = curStart + 7;
+          continue;
+        }
+        y = vEnd + 1;
+      } else {
+        y++;
+      }
+    }
+    if (r.r1 - curStart + 1 >= 3) {
+      splitRuns.push({ r0: curStart, r1: r.r1 });
+    }
+  }
+
+  const finalRuns = splitRuns.length > 0 ? splitRuns : [{ r0: 0, r1: bh - 1 }];
+  return finalRuns.map((r) => {
+    const y0 = sy0 + r.r0;
+    const y1 = sy0 + r.r1;
+    const lh = Math.max(5, y1 - y0 + 1);
+
+    // Tighten horizontal ink bounds per line with slight breathing pad so outlines/italics never clip!
+    let lx0 = sx1;
+    let lx1 = sx0;
+    for (let py = y0; py <= y1; py++) {
+      const rowOff = py * w;
+      for (let px = sx0; px <= sx1; px++) {
+        if (isInk(rowOff + px)) {
+          if (px < lx0) lx0 = px;
+          if (px > lx1) lx1 = px;
+        }
+      }
+    }
+    if (lx1 <= lx0 + 2) {
+      lx0 = sx0;
+      lx1 = sx1;
+    } else {
+      lx0 = Math.max(sx0, lx0 - 3);
+      lx1 = Math.min(sx1, lx1 + 3);
+    }
+    const lw = Math.max(6, lx1 - lx0 + 1);
+
+    return {
+      x0: lx0,
+      y0,
+      x1: lx1,
+      y1,
+      cx: (lx0 + lx1) / 2,
+      cy: (y0 + y1) / 2,
+      w: lw,
+      h: lh,
+      score: box.score,
+      isDarkBg,
+      isInsideBubble: bubbleOwnerId !== undefined || box.label === 1,
+      isNarration: bubbleOwnerId === undefined && box.label === 2,
+      bgUniformity: Math.max(0.25, bgInfo.bgUniformity),
+      colorRatio: bgInfo.colorRatio,
+      recognizedText: '',
+      recConfidence: 0,
+      bubbleOwnerId,
+      freeOwnerId,
+    };
+  });
+}
+
+function findBestOwnerBoxIdx(cx: number, cy: number, owners: ComicDetection[]): number | undefined {
+  let bestIdx: number | undefined = undefined;
+  let bestNormDist = Infinity;
+
+  for (let i = 0; i < owners.length; i++) {
+    const b = owners[i];
+    if (cx >= b.x0 - 2 && cx <= b.x1 + 2 && cy >= b.y0 - 2 && cy <= b.y1 + 2) {
+      const normDist = Math.hypot((cx - b.cx) / Math.max(8, b.w), (cy - b.cy) / Math.max(8, b.h));
+      if (normDist < bestNormDist) {
+        bestNormDist = normDist;
+        bestIdx = i;
+      }
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Main Entry Point: Fast Comic-Specific Bubble + Text ONNX Pipeline
+ * (`comic_bubble_det.onnx` + Tight Row-Projection Line Splitter + Batched PP-OCRv4 Recognition;
+ * DBNet runs only as fallback if Comic ONNX returns 0 detections or fails to load)
  */
 export async function detectDialoguesOnPageWithTesseract(
   imageSrc: string,
   pageName: string,
   mode: ReadingMode,
-  onTileProgress?: (pct: number) => void
+  onTileProgress?: (pct: number) => void,
+  shouldCancel?: () => boolean
 ): Promise<DetectedDialogueBox[]> {
+  if (shouldCancel?.()) return [];
   return runWithOcrInferenceLock(async () => {
+    if (shouldCancel?.()) return [];
     const img = await loadImageElement(imageSrc);
+    if (shouldCancel?.()) return [];
     const natW = img.naturalWidth || img.width || 800;
     const natH = img.naturalHeight || img.height || 1200;
 
-    const targetW = 960;
+    const { rec: recSession, bubbleDet: bubbleDetSession, dict } =
+      await getOrCreatePpOcrPipeline();
+    if (shouldCancel?.()) return [];
+
+    const targetW = bubbleDetSession ? 832 : 800;
     const scaleToTarget = targetW / natW;
     const targetH = Math.max(32, Math.round(natH * scaleToTarget));
 
@@ -1090,94 +2062,191 @@ export async function detectDialoguesOnPageWithTesseract(
       sat[p] = maxC - minC;
     }
 
-    const maxTileH = 1280;
-    const overlapH = 256;
-    const stepH = maxTileH - overlapH;
-
-    const tileRanges: Array<{ top: number; height: number }> = [];
-    if (targetH <= maxTileH + 128) {
-      tileRanges.push({ top: 0, height: targetH });
-    } else {
-      for (let y = 0; y < targetH; y += stepH) {
-        const h = Math.min(maxTileH, targetH - y);
-        if (h < 64) break;
-        tileRanges.push({ top: y, height: h });
-        if (y + h >= targetH) break;
+    // Stage 0: Run Comic-Specific Bubble + Text ONNX Detector
+    let comicDetections: ComicDetection[] = [];
+    if (bubbleDetSession) {
+      try {
+        comicDetections = await runComicBubbleDetector(bubbleDetSession, fullCanvas, targetW, targetH, lum, sat, shouldCancel);
+        if (shouldCancel?.()) return [];
+      } catch (bubbleErr) {
+        console.warn('Comic bubble ONNX inference failed, falling back to DBNet:', bubbleErr);
+        comicDetections = [];
       }
     }
+    onTileProgress?.(40);
 
-    const { det: detSession, rec: recSession, dict } = await getOrCreatePpOcrPipeline();
-    const detInputName = detSession.inputNames[0];
-    const detOutputName = detSession.outputNames[0];
+    const comicBubbles = comicDetections.filter((d) => d.label === 0);
+    const comicTextBubbles = comicDetections.filter((d) => d.label === 1);
+    const comicTextFree = comicDetections.filter((d) => d.label === 2);
 
     const allDetectedLines: TextLineBox[] = [];
 
-    // Stage 1: DBNet Text Detection across tiles
-    for (let tIdx = 0; tIdx < tileRanges.length; tIdx++) {
-      const tile = tileRanges[tIdx];
+    const runDbNetOnRanges = async (ranges: Array<{ top: number; height: number }>, progressStart: number, progressSpan: number) => {
+      if (ranges.length === 0 || shouldCancel?.()) return;
+      const detSession = await getOrCreateDetFallbackSession();
+      if (shouldCancel?.()) return;
+      const detInputName = detSession.inputNames[0];
+      const detOutputName = detSession.outputNames[0];
       const tileCanvas = document.createElement('canvas');
       tileCanvas.width = targetW;
-      tileCanvas.height = tile.height;
-      const tileCtx = tileCanvas.getContext('2d', { willReadFrequently: true });
-      if (!tileCtx) continue;
 
-      tileCtx.drawImage(
-        fullCanvas,
-        0,
-        tile.top,
-        targetW,
-        tile.height,
-        0,
-        0,
-        targetW,
-        tile.height
-      );
+      for (let tIdx = 0; tIdx < ranges.length; tIdx++) {
+        if (shouldCancel?.()) return;
+        const tile = ranges[tIdx];
+        tileCanvas.height = tile.height;
+        const tileCtx = tileCanvas.getContext('2d', { willReadFrequently: true });
+        if (tileCtx) {
+          tileCtx.drawImage(fullCanvas, 0, tile.top, targetW, tile.height, 0, 0, targetW, tile.height);
+          const { tensor, netW, netH, scaleX, scaleY } = canvasToDbNetTensor(tileCanvas);
+          const results = await detSession.run({ [detInputName]: tensor });
+          if (shouldCancel?.()) return;
+          const outputTensor = results[detOutputName];
 
-      const { tensor, netW, netH, scaleX, scaleY } = canvasToDbNetTensor(tileCanvas);
-      const results = await detSession.run({ [detInputName]: tensor });
-      const outputTensor = results[detOutputName];
+          if (outputTensor && outputTensor.data) {
+            const probMap = outputTensor.data as Float32Array;
+            const tileLines = extractLineBoxesFromDbNetMap(
+              probMap,
+              netW,
+              netH,
+              scaleX,
+              scaleY,
+              tile.top,
+              lum,
+              sat,
+              targetW,
+              targetH
+            );
+            for (const ln of tileLines) {
+              const dup = allDetectedLines.some((ex) => {
+                const ix = Math.max(0, Math.min(ex.x1, ln.x1) - Math.max(ex.x0, ln.x0));
+                const iy = Math.max(0, Math.min(ex.y1, ln.y1) - Math.max(ex.y0, ln.y0));
+                const inter = ix * iy;
+                const minArea = Math.max(1, Math.min(ex.w * ex.h, ln.w * ln.h));
+                return inter / minArea > 0.55;
+              });
+              if (dup) continue;
+              const bOwner = findBestOwnerBoxIdx(ln.cx, ln.cy, comicBubbles);
+              if (bOwner !== undefined) {
+                ln.bubbleOwnerId = bOwner;
+                ln.isInsideBubble = true;
+              } else {
+                const fOwner = findBestOwnerBoxIdx(ln.cx, ln.cy, comicTextFree);
+                if (fOwner !== undefined) {
+                  ln.freeOwnerId = fOwner;
+                }
+              }
+              allDetectedLines.push(ln);
+            }
+          }
+        }
+        onTileProgress?.(progressStart + Math.round(((tIdx + 1) / ranges.length) * progressSpan));
+      }
+    };
 
-      if (outputTensor && outputTensor.data) {
-        const probMap = outputTensor.data as Float32Array;
-        const tileLines = extractLineBoxesFromDbNetMap(
-          probMap,
-          netW,
-          netH,
-          scaleX,
-          scaleY,
-          tile.top,
-          lum,
-          sat,
-          targetW,
-          targetH
-        );
-        allDetectedLines.push(...tileLines);
+    // Stage 1: DBNet runs if Comic ONNX isn't available or returned 0 detections
+    if (!bubbleDetSession || comicDetections.length === 0) {
+      const maxTileH = 1120;
+      const overlapH = 224;
+      const stepH = maxTileH - overlapH;
+
+      const tileRanges: Array<{ top: number; height: number }> = [];
+      if (targetH <= maxTileH + 128) {
+        tileRanges.push({ top: 0, height: targetH });
+      } else {
+        for (let y = 0; y < targetH; y += stepH) {
+          const h = Math.min(maxTileH, targetH - y);
+          if (h < 24) break;
+          tileRanges.push({ top: y, height: h });
+          if (y + h >= targetH) break;
+        }
+      }
+      await runDbNetOnRanges(tileRanges, 40, 25);
+      if (shouldCancel?.()) return [];
+    } else {
+      // Fast extraction directly from Comic Bubble + Text ONNX detections
+      for (const ct of [...comicTextBubbles, ...comicTextFree]) {
+        const bOwner = ct.label === 1 ? findBestOwnerBoxIdx(ct.cx, ct.cy, comicBubbles) : undefined;
+        const fOwner = ct.label === 2 ? findBestOwnerBoxIdx(ct.cx, ct.cy, comicTextFree) : undefined;
+        const lines = splitComicTextBoxIntoLines(ct, lum, sat, targetW, targetH, bOwner, fOwner);
+        allDetectedLines.push(...lines);
       }
 
-      if (onTileProgress) {
-        onTileProgress(Math.round(((tIdx + 1) / tileRanges.length) * 60));
+      // Check if any detected speech bubble had no text_bubble box inside it; extract its interior lines directly
+      for (let bIdx = 0; bIdx < comicBubbles.length; bIdx++) {
+        const cb = comicBubbles[bIdx];
+        const hasLines = allDetectedLines.some((ln) => ln.bubbleOwnerId === bIdx);
+        if (hasLines || cb.w < 18 || cb.h < 14) continue;
+
+        const insetBox: ComicDetection = {
+          label: 1,
+          score: cb.score,
+          x0: cb.x0 + cb.w * 0.06,
+          y0: cb.y0 + cb.h * 0.06,
+          x1: cb.x1 - cb.w * 0.06,
+          y1: cb.y1 - cb.h * 0.06,
+          cx: cb.cx,
+          cy: cb.cy,
+          w: cb.w * 0.88,
+          h: cb.h * 0.88,
+        };
+        const recovered = splitComicTextBoxIntoLines(insetBox, lum, sat, targetW, targetH, bIdx, undefined);
+        allDetectedLines.push(...recovered);
       }
+
+      // Seam-band recovery for half-cut bubbles crossing the top or bottom page edge that RT-DETR may miss
+      const seamBandH = Math.min(targetH, 240);
+      const hasContrastInBand = (yStart: number, yEnd: number) => {
+        let strongDiffs = 0;
+        for (let y = yStart; y < yEnd; y += 6) {
+          const row = y * targetW;
+          for (let x = 8; x < targetW - 8; x += 10) {
+            if (Math.abs(lum[row + x] - lum[row + x - 4]) > 75) strongDiffs++;
+          }
+        }
+        return strongDiffs >= 8;
+      };
+      const seamRanges: Array<{ top: number; height: number }> = [];
+      const hasTopDet = allDetectedLines.some((l) => l.y0 <= 40);
+      const hasBotDet = allDetectedLines.some((l) => l.y1 >= targetH - 40);
+      if (!hasTopDet && hasContrastInBand(0, Math.min(seamBandH, Math.round(targetH * 0.45)))) {
+        seamRanges.push({ top: 0, height: Math.max(96, Math.min(seamBandH, targetH)) });
+      }
+      if (!hasBotDet && targetH > seamBandH + 64 && hasContrastInBand(targetH - seamBandH, targetH)) {
+        seamRanges.push({ top: targetH - seamBandH, height: seamBandH });
+      }
+      if (seamRanges.length > 0 && !shouldCancel?.()) {
+        try {
+          await runDbNetOnRanges(seamRanges, 52, 13);
+        } catch (seamErr) {
+          console.warn('Seam DBNet recovery skipped:', seamErr);
+        }
+      }
+      if (shouldCancel?.()) return [];
+
+      onTileProgress?.(65);
     }
 
-    // Consolidate horizontal line segments
-    const horizontalLines = consolidateHorizontalLines(allDetectedLines);
+    // Consolidate horizontal line segments (strictly respecting comic bubble owners & walls/pinches)
+    const horizontalLines = consolidateHorizontalLines(allDetectedLines, lum, targetW, targetH);
 
-    // Stage 2: PP-OCRv4 Text Recognition on each detected line to read the actual words!
-    for (let i = 0; i < horizontalLines.length; i++) {
-      const ln = horizontalLines[i];
-      const recResult = await recognizeLineWithPpOcr(recSession, dict, fullCanvas, ln);
-      ln.recognizedText = recResult.text;
-      ln.recConfidence = recResult.confidence;
-
-      if (onTileProgress) {
-        onTileProgress(60 + Math.round(((i + 1) / Math.max(1, horizontalLines.length)) * 40));
-      }
-    }
+    // Stage 2: Fast Batched PP-OCRv4 Text Recognition!
+    await recognizeLinesBatchWithPpOcr(
+      recSession,
+      dict,
+      fullCanvas,
+      horizontalLines,
+      (done, total) => {
+        onTileProgress?.(65 + Math.round((done / Math.max(1, total)) * 35));
+      },
+      shouldCancel
+    );
+    if (shouldCancel?.()) return [];
 
     // Stage 3: Group into paragraphs and filter out SFX, Moans, Breaths, Signs, and Non-Dialogues!
     const paragraphs = groupRecognizedLinesIntoDialogues(horizontalLines, lum, targetW, targetH);
 
     // Convert to percentage coordinates (0-100) and sort in natural reading order
+    const edgePxThreshold = Math.max(10, Math.round(targetH * 0.015));
     const finalBoxes: DetectedDialogueBox[] = paragraphs.map((p) => {
       const fullText = p.lines
         .map((l) => l.recognizedText.trim())
@@ -1192,16 +2261,30 @@ export async function detectDialoguesOnPageWithTesseract(
         height: Math.max(1, Math.min(95, (l.h / targetH) * 100)),
       }));
 
-      // Expand bounding box so width and height represent the full usable bubble area (not just tight glyph boundaries)
-      // Speech bubbles typically provide ~20-30% cushion around the text block for lettering
+      // Estimate original dialogue font size (% of page width) from median line box height
+      const sortedLineHeights = p.lines.map((l) => l.h).sort((a, b) => a - b);
+      const medianLineH = sortedLineHeights[Math.floor(sortedLineHeights.length / 2)] || p.avgLineH;
+      const origFontSizePct = Number(
+        Math.max(1.25, Math.min(3.8, ((medianLineH / 1.32) / targetW) * 100)).toFixed(2)
+      );
+
+      // Expand bounding box slightly for bubble cushion, keeping full horizontal & vertical extent
       const expandPaddingW = Math.max(1.8, (p.w / targetW) * 100 * 0.22);
       const expandPaddingH = Math.max(1.4, (p.h / targetH) * 100 * 0.25);
       const bubbleWidth = Math.min(94, Math.max(6, (p.w / targetW) * 100 + expandPaddingW));
       const bubbleHeight = Math.min(94, Math.max(4, (p.h / targetH) * 100 + expandPaddingH));
 
+      const cyPct = Math.max(1, Math.min(99, (p.centerY / targetH) * 100));
+      let edgeCut: 'top' | 'bottom' | undefined = undefined;
+      if (p.y0 <= edgePxThreshold || cyPct - bubbleHeight / 2 <= 1.2) {
+        edgeCut = 'top';
+      } else if (p.y1 >= targetH - edgePxThreshold || cyPct + bubbleHeight / 2 >= 98.8) {
+        edgeCut = 'bottom';
+      }
+
       return {
         x: Math.max(2, Math.min(98, (p.centerX / targetW) * 100)),
-        y: Math.max(1, Math.min(99, (p.centerY / targetH) * 100)),
+        y: cyPct,
         width: bubbleWidth,
         height: bubbleHeight,
         text: fullText,
@@ -1211,6 +2294,9 @@ export async function detectDialoguesOnPageWithTesseract(
         dialogueType: p.isNarration ? 'narration' : (p.isInsideBubble ? 'speech' : 'caption'),
         pageName,
         lineBoxes,
+        origFontSizePct,
+        origLineCount: p.lines.length,
+        ...(edgeCut ? { edgeCut } : {}),
       };
     });
 
