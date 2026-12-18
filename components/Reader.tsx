@@ -1509,6 +1509,19 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   });
                   const data = await res.json();
                   translatedText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+                  if (!translatedText && (data?.error || !res.ok)) {
+                      console.warn("gemini-3.5-flash-lite response error, trying gemini-3.1-flash-lite fallback...", data);
+                      const fallbackRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=${apiKey}`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({
+                              contents: [{ parts: [{ text: prompt }] }]
+                          })
+                      });
+                      const fallbackData = await fallbackRes.json();
+                      translatedText = fallbackData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                  }
               } catch (geminiErr) {
                   console.error("Gemini API call failed", geminiErr);
               }

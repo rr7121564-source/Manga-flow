@@ -42,28 +42,45 @@ async function generateWithModelFallback(
   contents: any,
   config?: any
 ) {
-  const model = 'gemini-3.5-flash-lite';
-  try {
-    return await ai.models.generateContent({
-      model,
-      contents,
-      ...(config ? { config } : {}),
-    });
-  } catch (err: any) {
-    if (isInvalidApiKeyError(err)) {
-      throw err;
-    }
-    const msg = String(err?.message || err || '').toLowerCase();
-    if (config && (msg.includes('schema') || msg.includes('safety') || msg.includes('invalid_argument') || msg.includes('400'))) {
-      const { responseSchema: _ignoredSchema, safetySettings: _ignoredSafety, ...restConfig } = config;
+  const candidates = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-flash-lite-preview',
+  ];
+
+  let lastError: any = null;
+  for (const model of candidates) {
+    try {
       return await ai.models.generateContent({
         model,
         contents,
-        ...(Object.keys(restConfig).length > 0 ? { config: restConfig } : {}),
+        ...(config ? { config } : {}),
       });
+    } catch (err: any) {
+      lastError = err;
+      if (isInvalidApiKeyError(err)) {
+        throw err;
+      }
+      const msg = String(err?.message || err || '').toLowerCase();
+      if (config && (msg.includes('schema') || msg.includes('safety') || msg.includes('invalid_argument') || msg.includes('400'))) {
+        try {
+          const { responseSchema: _ignoredSchema, safetySettings: _ignoredSafety, ...restConfig } = config;
+          return await ai.models.generateContent({
+            model,
+            contents,
+            ...(Object.keys(restConfig).length > 0 ? { config: restConfig } : {}),
+          });
+        } catch (retryErr: any) {
+          lastError = retryErr;
+          if (isInvalidApiKeyError(retryErr)) {
+            throw retryErr;
+          }
+        }
+      }
+      console.warn(`Model "${model}" failed, trying next fallback:`, err?.message || err);
     }
-    throw err;
   }
+  throw lastError;
 }
 
 async function startServer() {

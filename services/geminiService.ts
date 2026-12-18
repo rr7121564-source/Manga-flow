@@ -1094,9 +1094,12 @@ async function callDirectGeminiMatchApi(
   pageOrderHint: number
 ): Promise<Array<{ ocrId: number; scriptPos: number }>> {
   const prompt = buildDirectOcrMatchPrompt(ocrDialogues, scriptLines, isSinglePage, pageOrderHint);
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const candidateModels = Array.from(
+    new Set([model || 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview'])
+  );
 
-  const runDirectFetch = async (withJsonConfig: boolean) => {
+  const runDirectFetch = async (targetModel: string, withJsonConfig: boolean) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const body: any = {
       contents: [{ parts: [{ text: prompt }] }],
       safetySettings: [
@@ -1130,15 +1133,27 @@ async function callDirectGeminiMatchApi(
     return parseMatchesArrayFromText(outText);
   };
 
-  try {
-    return await runDirectFetch(true);
-  } catch (err: any) {
-    const msg = String(err?.message || '').toLowerCase();
-    if (msg.includes('invalid') || msg.includes('400') || msg.includes('mime') || msg.includes('safety')) {
-      return await runDirectFetch(false);
+  let lastErr: any = null;
+  for (const candidateModel of candidateModels) {
+    try {
+      return await runDirectFetch(candidateModel, true);
+    } catch (err: any) {
+      lastErr = err;
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('api key not valid') || msg.includes('api_key_invalid')) {
+        throw err;
+      }
+      if (msg.includes('invalid') || msg.includes('400') || msg.includes('mime') || msg.includes('safety')) {
+        try {
+          return await runDirectFetch(candidateModel, false);
+        } catch (retryErr: any) {
+          lastErr = retryErr;
+        }
+      }
+      console.warn(`Direct Gemini match failed on ${candidateModel}, trying fallback:`, lastErr?.message || lastErr);
     }
-    throw err;
   }
+  throw lastErr;
 }
 
 /**
