@@ -1,14 +1,21 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
 import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit2, Undo2, Redo2, ArrowUp, ArrowDown, AlignLeft, AlignCenter, AlignRight, Wand2, Italic, Copy, ChevronLeft, ChevronRight, Type, Bold, Lock, Unlock, Circle, Square, CaseSensitive, Upload, Plus, Star, Move, Eraser, Trash2, ArrowRight, SkipForward, SkipBack, PenTool, Sparkles, Check, Palette, Ghost, WrapText, Minimize, ChevronDown, ChevronUp, Languages, AlertTriangle, List, Home, SlidersHorizontal, FoldVertical, UnfoldVertical, Scissors, MousePointerClick, Globe, Shapes, Cloud, Zap, Sun, MessageCircle, MoreHorizontal, Search, Replace } from 'lucide-react';
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine, BubbleSelection } from '../types';
-import { getImageBlob, getZipFileNames } from '../services/zipService';
-import { detectBubbleArea } from '../services/magicWand';
+import { getImageBlob, getZipFileNames, getCachedPatchImage, preloadPatchImage } from '../services/zipService';
+import { detectBubbleArea, cleanBubbleAtPoint } from '../services/magicWand';
 import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap, clearWordWidthCache } from '../utils';
-import { getAiSettings, saveAiSettings } from '../services/geminiService';
+import { getAiSettings, saveAiSettings, hasTranslationApiKeyConfigured, matchOcrDialoguesWithScriptAI } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
 import { saveFont, saveWebFont, parseFontLinkInput, PREDEFINED_FONTS, isPredefinedFont, isOnlineCatalogFont, dedupeFontNames, loadCustomFontsFromDB, loadCachedOfflineFontsFromDB, preloadCatalogFontPreview, getCachedOfflineFonts, subscribeCachedOfflineFonts, deleteFontFromDB, formatFontFamilyCSS, ensureFontLoaded } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
 import { detectDialoguesOnPageWithTesseract, AutoMarkProgress } from '../services/ocrAutoMarkService';
+import {
+  AutoMarkBatchState,
+  cancelAutoMarkBatch,
+  getAutoMarkBatchState,
+  startAutoMarkAllChapters,
+  subscribeAutoMarkBatchState,
+} from '../services/autoMarkBackgroundService';
 
 // --- Memoized Page Component ---
 const PageItem = React.memo(({ 
@@ -931,6 +938,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [bubbleSelections, setBubbleSelections] = useState<Record<string, BubbleSelection[]>>(chapter.bubbleSelections || {});
   const bubbleSelectionsRef = useRef<Record<string, BubbleSelection[]>>(chapter.bubbleSelections || {});
   const [isMarkerModeOn, setIsMarkerModeOn] = useState<boolean>(false);
+  const [isBubbleCleanModeOn, setIsBubbleCleanModeOn] = useState<boolean>(false);
   
   // Tools
   const [isDrawingMode, setIsDrawingMode] = useState(false); 
@@ -1458,6 +1466,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [isAutoMarking, setIsAutoMarking] = useState<boolean>(false);
   const [autoMarkProgress, setAutoMarkProgress] = useState<AutoMarkProgress | null>(null);
   const cancelAutoMarkRef = useRef<boolean>(false);
+  const [autoMarkBatchState, setAutoMarkBatchState] = useState<AutoMarkBatchState>(() => getAutoMarkBatchState());
+  const readerMountedAtRef = useRef<number>(Date.now());
+  const appliedBatchKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return subscribeAutoMarkBatchState((nextState) => {
+      setAutoMarkBatchState(nextState);
+    });
+  }, []);
 
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [selectedPageName, setSelectedPageName] = useState<string | null>(null);
@@ -2288,6 +2305,25 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       const numDrawings = pageDrawings.length;
       for (let d = 0; d < numDrawings; d++) {
           const stroke = pageDrawings[d];
+          if (stroke.isImagePatch && stroke.patchDataUrl && stroke.rect) {
+              const r = stroke.rect;
+              const cachedImg = getCachedPatchImage(stroke.patchDataUrl);
+              if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+                  ctx.globalCompositeOperation = 'source-over';
+                  ctx.drawImage(
+                      cachedImg,
+                      (r.x / 100) * canvas.width,
+                      (r.y / 100) * canvas.height,
+                      (r.w / 100) * canvas.width,
+                      (r.h / 100) * canvas.height
+                  );
+              } else {
+                  preloadPatchImage(stroke.patchDataUrl).then((loadedImg) => {
+                      if (loadedImg) redrawCanvas(pageName);
+                  });
+              }
+              continue;
+          }
           if (stroke.isLasso) {
               ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
               ctx.fillStyle = getActualStrokeColor(stroke.color);
@@ -3478,7 +3514,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               baseMap[targetPages[0]] = [];
           }
 
-          let addedCount = 0;
+          const scannedEntries: Array<{ pageName: string; marker: BubbleSelection; ocrText: string }> = [];
 
           for (let i = 0; i < targetPages.length; i++) {
               if (cancelAutoMarkRef.current) break;
@@ -3522,32 +3558,131 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   );
                   if (alreadyCovered) continue;
 
-                  pageSelections.push({
+                  const marker: BubbleSelection = {
                       id: `auto_marker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-                      number: 0, // Assigned in global pass below
+                      number: 0, // Assigned below (script position via AI match, or sequential fallback)
                       x: box.x,
                       y: box.y,
                       width: Math.max(6, box.width),
                       height: Math.max(6, box.height),
                       pageName
+                  };
+                  pageSelections.push(marker);
+                  scannedEntries.push({
+                      pageName,
+                      marker,
+                      ocrText: (box.text || '').trim()
                   });
-                  addedCount++;
               }
 
               baseMap[pageName] = pageSelections;
           }
 
-          // Global sequential numbering across all pages in page order
-          let serial = 1;
-          const finalMap: Record<string, BubbleSelection[]> = {};
-          for (const pName of allPages) {
-              const list = baseMap[pName] || [];
-              if (list.length > 0) {
-                  finalMap[pName] = list.map(m => ({
-                      ...m,
-                      number: serial++
-                  }));
+          if (cancelAutoMarkRef.current) {
+              setIsAutoMarking(false);
+              setAutoMarkProgress(null);
+              return;
+          }
+
+          let activeScriptLines = filterAndRenumberScriptLines(scriptLines || []);
+          const rawFallbackScript =
+            currentRawScriptText ||
+            chapter.rawText ||
+            chapter.availableScripts?.find((s) => s.name === currentScriptChapterId)?.rawText ||
+            '';
+          if (
+            rawFallbackScript &&
+            (activeScriptLines.length === 0 ||
+              activeScriptLines.some((l) =>
+                /(?:TL|TR|TRANS|TRANSLATE|TRANSLATION)\s*[_]?\d+\s*[:=]/i.test(l.lText || l.text || '')
+              ))
+          ) {
+            const reparsed = filterAndRenumberScriptLines(parseScriptContent(rawFallbackScript).scriptLines);
+            if (reparsed.length > 0) {
+              activeScriptLines = reparsed;
+            }
+          }
+          const canMatchWithAi =
+              hasTranslationApiKeyConfigured() &&
+              activeScriptLines.length > 0 &&
+              scannedEntries.length > 0;
+
+          let finalMap: Record<string, BubbleSelection[]> = {};
+          let addedCount = 0;
+          let usedAiScriptMatch = false;
+          let aiMatchFailedFallback = false;
+
+          if (canMatchWithAi) {
+              setAutoMarkProgress({
+                  currentPage: targetPages.length,
+                  totalPages: targetPages.length,
+                  pageName: targetPages[targetPages.length - 1] || '',
+                  pageProgress: 100,
+                  statusText: '🤖 AI matching OCR dialogues with English script...'
+              });
+
+              try {
+                  const ocrInputs = scannedEntries
+                      .map((entry, idx) => ({ id: idx, page: entry.pageName, text: entry.ocrText }))
+                      .filter(item => item.text.length > 0);
+
+                  const singlePageRatio =
+                      scope === 'current' && allPages.length > 0
+                          ? (Math.max(0, allPages.indexOf(targetPages[0])) + 0.5) / allPages.length
+                          : 0.5;
+
+                  const matchedMap = await matchOcrDialoguesWithScriptAI({
+                      ocrDialogues: ocrInputs,
+                      scriptLines: activeScriptLines,
+                      isSinglePage: scope === 'current',
+                      pageOrderHint: singlePageRatio
+                  });
+
+                  if (matchedMap) {
+                      usedAiScriptMatch = true;
+                      if (scope === 'current' && targetPages[0]) {
+                          // Preserve markers on other pages untouched; replace scanned page with matched script-numbered markers
+                          for (const pName of allPages) {
+                              if (pName === targetPages[0]) continue;
+                              const existingList = baseMap[pName] || [];
+                              if (existingList.length > 0) {
+                                  finalMap[pName] = existingList;
+                              }
+                          }
+                      }
+
+                      for (let idx = 0; idx < scannedEntries.length; idx++) {
+                          const scriptPos = matchedMap.get(idx);
+                          if (scriptPos === undefined) continue;
+                          const entry = scannedEntries[idx];
+                          if (!finalMap[entry.pageName]) finalMap[entry.pageName] = [];
+                          finalMap[entry.pageName].push({
+                              ...entry.marker,
+                              number: scriptPos
+                          });
+                          addedCount++;
+                      }
+                  }
+              } catch (aiErr) {
+                  console.warn('AI OCR-script matching failed, falling back to OCR sequential marks:', aiErr);
+                  aiMatchFailedFallback = true;
               }
+          }
+
+          if (!usedAiScriptMatch) {
+              // No API key added, no script imported, or AI error fallback: global 1, 2, 3... sequential numbering
+              let serial = 1;
+              finalMap = {};
+              for (const pName of allPages) {
+                  const list = baseMap[pName] || [];
+                  if (list.length > 0) {
+                      finalMap[pName] = list.map(m => ({
+                          ...m,
+                          number: serial++
+                      }));
+                  }
+              }
+              addedCount = scannedEntries.length;
           }
 
           bubbleSelectionsRef.current = finalMap;
@@ -3572,12 +3707,27 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               }
           }
 
-          setShowImportToast(
-              addedCount > 0
-                  ? `✨ Auto-marked ${addedCount} dialogue${addedCount > 1 ? 's' : ''}!`
-                  : `No dialogues detected on ${scope === 'current' ? 'this page' : 'pages'}`
-          );
-          setTimeout(() => setShowImportToast(null), 2800);
+          if (usedAiScriptMatch) {
+              const removedNoise = Math.max(0, scannedEntries.length - addedCount);
+              setShowImportToast(
+                  addedCount > 0
+                      ? `✨ AI matched ${addedCount} dialogue${addedCount > 1 ? 's' : ''} to script${removedNoise > 0 ? ` (${removedNoise} unmatched removed)` : ''}!`
+                      : `No OCR dialogues matched the chapter script`
+              );
+          } else if (aiMatchFailedFallback) {
+              setShowImportToast(
+                  addedCount > 0
+                      ? `⚠️ AI script match failed — kept ${addedCount} OCR mark${addedCount > 1 ? 's' : ''}`
+                      : `No dialogues detected`
+              );
+          } else {
+              setShowImportToast(
+                  addedCount > 0
+                      ? `✨ Auto-marked ${addedCount} dialogue${addedCount > 1 ? 's' : ''}!`
+                      : `No dialogues detected on ${scope === 'current' ? 'this page' : 'pages'}`
+              );
+          }
+          setTimeout(() => setShowImportToast(null), 3000);
       } catch (err) {
           console.error('Tesseract Auto-Mark Error:', err);
           setShowImportToast('Auto-mark scan failed. Please try again.');
@@ -3586,6 +3736,61 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           setIsAutoMarking(false);
           setAutoMarkProgress(null);
       }
+  };
+
+  useEffect(() => {
+      const batchId = autoMarkBatchState.batchId;
+      const chapterState = autoMarkBatchState.chapterStates[chapter.id];
+      if (!batchId || !chapterState || chapterState.status !== 'completed') return;
+      const key = `${batchId}:${chapter.id}`;
+      if (appliedBatchKeysRef.current.has(key)) return;
+      if (!chapterState.completedAt || chapterState.completedAt <= readerMountedAtRef.current) return;
+
+      appliedBatchKeysRef.current.add(key);
+      const finalMap = chapterState.bubbleSelections || {};
+      bubbleSelectionsRef.current = finalMap;
+      setBubbleSelections(finalMap);
+      addToHistory(placedTextsRef.current, drawingsRef.current, finalMap);
+      setIsMarkerModeOn(false);
+
+      if (!selectedTextId && !isEditingText) {
+          const allFinalMarkers: BubbleSelection[] = [];
+          Object.values(finalMap).forEach((arr) => {
+              if (Array.isArray(arr)) allFinalMarkers.push(...arr);
+          });
+          if (allFinalMarkers.length > 0) {
+              allFinalMarkers.sort((a, b) => a.number - b.number);
+              const firstMarker = allFinalMarkers[0];
+              if (firstMarker) {
+                  setTimeout(() => {
+                      jumpToMarker(firstMarker);
+                  }, 80);
+              }
+          }
+      }
+
+      const remaining = Math.max(0, autoMarkBatchState.totalChapters - autoMarkBatchState.completedChapters);
+      setShowImportToast(
+          chapterState.addedCount > 0
+              ? (remaining > 0
+                  ? `✨ Auto-marked ${chapterState.addedCount} dialogue${chapterState.addedCount > 1 ? 's' : ''}! (${remaining} chapter${remaining > 1 ? 's' : ''} continuing in background)`
+                  : `✨ Auto-marked ${chapterState.addedCount} dialogue${chapterState.addedCount > 1 ? 's' : ''} across all chapters!`)
+              : (remaining > 0
+                  ? `No dialogues detected here. (${remaining} chapter${remaining > 1 ? 's' : ''} continuing in background)`
+                  : `Auto-mark complete across all chapters!`)
+      );
+      setTimeout(() => setShowImportToast(null), 3200);
+  }, [autoMarkBatchState, chapter.id]);
+
+  const handleAutoCircleMarkAllChapters = () => {
+      if (isAutoMarking) return;
+      setShowClearMarkersConfirm(false);
+      const targetChapters = chapters && chapters.length > 0 ? chapters : [chapter];
+      startAutoMarkAllChapters({
+          chapters: targetChapters,
+          currentChapterId: chapter.id,
+          mode,
+      });
   };
 
   const processMarkerDeselectionAndJump = (deselectedDialogue: PlacedDialogue | null | undefined, deselectedPageName: string | null) => {
@@ -3745,6 +3950,68 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           bubbleSelectionsRef.current = updatedMap;
           setBubbleSelections(updatedMap);
           addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
+          return;
+      }
+
+      // 1-Tap Bubble Clean Mode: Pixel-exact text glyph removal inside tapped bubble
+      if (isBubbleCleanModeOn) {
+          if (clickTimeoutRef.current) {
+              clearTimeout(clickTimeoutRef.current);
+              clickTimeoutRef.current = null;
+          }
+          if (selectedTextId) {
+              setSelectedTextId(null);
+              setSelectedPageName(null);
+          }
+
+          const imgSrc = images[pageName];
+          if (!imgSrc) return;
+
+          const rect = e.currentTarget.getBoundingClientRect();
+          const xPercent = ((e.clientX - rect.left) / (rect.width || 1)) * 100;
+          const yPercent = ((e.clientY - rect.top) / (rect.height || 1)) * 100;
+
+          const cleaned = await cleanBubbleAtPoint(imgSrc, xPercent, yPercent);
+          if (!cleaned || !cleaned.patchDataUrl) {
+              setShowImportToast("No dialogue text detected at tap point");
+              setTimeout(() => setShowImportToast(null), 1800);
+              return;
+          }
+
+          const currentPageDrawings = drawingsRef.current[pageName] || [];
+          const alreadyCleaned = currentPageDrawings.some(
+              (s) =>
+                  s.isImagePatch &&
+                  s.rect &&
+                  Math.abs(s.rect.x - cleaned.rect.x) < 0.4 &&
+                  Math.abs(s.rect.y - cleaned.rect.y) < 0.4 &&
+                  Math.abs(s.rect.w - cleaned.rect.w) < 0.6 &&
+                  Math.abs(s.rect.h - cleaned.rect.h) < 0.6
+          );
+          if (alreadyCleaned) {
+              return;
+          }
+
+          await preloadPatchImage(cleaned.patchDataUrl);
+
+          const cleanStroke: PenStroke = {
+              points: [],
+              color: cleaned.sampledColor,
+              size: 1,
+              isEraser: false,
+              isImagePatch: true,
+              patchDataUrl: cleaned.patchDataUrl,
+              rect: cleaned.rect,
+          };
+
+          const updatedDrawings = {
+              ...drawingsRef.current,
+              [pageName]: [...currentPageDrawings, cleanStroke],
+          };
+          drawingsRef.current = updatedDrawings;
+          setDrawings(updatedDrawings);
+          addToHistory(placedTextsRef.current, updatedDrawings);
+          redrawCanvas(pageName);
           return;
       }
 
@@ -4038,7 +4305,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const handleImageDoubleClick = (e: React.MouseEvent, pageName: string) => { 
-      if (isDrawingMode || isMarkerModeOn) return; 
+      if (isDrawingMode || isMarkerModeOn || isBubbleCleanModeOn) return; 
       if (clickTimeoutRef.current) { clearTimeout(clickTimeoutRef.current); clickTimeoutRef.current = null; } 
       const rect = e.currentTarget.getBoundingClientRect(); 
       const x = ((e.clientX - rect.left) / rect.width) * 100; 
@@ -4972,7 +5239,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
     }
 
     // Long Press Detection (Anywhere on screen to activate Lasso Tool)
-    if (pointers.length === 1 && !isMarkerModeOn && !isEyedropperMode && (!isDrawingMode || activeTool !== 'lasso') && !target.closest('button, input, select, textarea, .control-handle, [data-pill="true"]')) {
+    if (pointers.length === 1 && !isMarkerModeOn && !isBubbleCleanModeOn && !isEyedropperMode && (!isDrawingMode || activeTool !== 'lasso') && !target.closest('button, input, select, textarea, .control-handle, [data-pill="true"]')) {
         const pageEl = target.closest('[data-page-name]') as HTMLElement;
         const pageName = pageEl?.getAttribute('data-page-name') || allPages[currentPageIndex] || allPages[0] || '';
         if (gestureState.current.longPressTimer) clearTimeout(gestureState.current.longPressTimer);
@@ -5639,15 +5906,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
   return (
     <div 
-        className={`fixed inset-0 bg-[#1e2430] overflow-hidden touch-none select-none z-50 font-sans ${isDrawingMode ? 'cursor-crosshair' : ''}`}
+        className={`fixed inset-0 bg-[#1e2430] overflow-hidden touch-none select-none z-50 font-sans ${isDrawingMode || isBubbleCleanModeOn ? 'cursor-crosshair' : ''}`}
         // FORCE TOUCH ACTION NONE FOR DRAWING OR TEXT DRAGGING
         style={{ touchAction: shouldLockScroll ? 'none' : 'auto' }}
     >
       {/* Top Toolbar */}
-      <div className={`fixed top-4 left-4 right-4 z-[2000] flex justify-between items-start pointer-events-auto transition-opacity duration-200 ${isGlobalDragging ? 'opacity-0 pointer-events-none' : (isUiReduced ? 'opacity-25 hover:opacity-100 transition-opacity' : 'opacity-100')}`}>
+      <div className={`fixed top-4 left-2 right-2 sm:left-4 sm:right-4 z-[2000] flex justify-between items-start pointer-events-auto transition-opacity duration-200 ${isGlobalDragging ? 'opacity-0 pointer-events-none' : (isUiReduced ? 'opacity-25 hover:opacity-100 transition-opacity' : 'opacity-100')}`}>
           {/* Left: Undo/Redo */}
-          <div className="flex items-center gap-2 max-w-[calc(100vw-32px)]">
-              <div className="flex items-center gap-1.5 px-2 py-1 bg-[#0F172A]/90 rounded-full border border-white/15 shadow-lg shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 max-w-[calc(100vw-16px)]">
+              <div className="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-1 bg-[#0F172A]/90 rounded-full border border-white/15 shadow-lg shrink-0">
                   <button onClick={handleUndo} disabled={historyIndex === 0} className={`p-2 rounded-full transition-colors ${historyIndex === 0 ? 'text-gray-500' : 'text-white hover:bg-white/20'}`}>
                       <Undo2 className="w-5 h-5" />
                   </button>
@@ -5658,7 +5925,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           </div>
 
           {/* Right: Horizontal Tools & Home (All exposed directly in one line) */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
               {overlappingTextData && currentTextData && (
                   <button 
                       onClick={() => handleMergeTexts(currentTextData, overlappingTextData)}
@@ -5670,7 +5937,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               )}
 
               {!selectedTextId && (
-                  <div className="flex items-center gap-1.5 px-2 py-1 bg-[#0F172A]/90 rounded-full border border-white/15 shadow-lg">
+                  <div className="flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-1 bg-[#0F172A]/90 rounded-full border border-white/15 shadow-lg">
                       <button 
                           onPointerDown={() => {
                               drawLongPressHandled.current = false;
@@ -5678,6 +5945,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   drawLongPressHandled.current = true;
                                   setIsShapeMode(false);
                                   setShowAdjustments(false);
+                                  setIsBubbleCleanModeOn(false);
                                   setIsDrawingMode(true);
                                   setActiveTool('lasso');
                                   setShowDrawSettings(prev => !prev);
@@ -5705,6 +5973,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   setShowDrawSettings(false);
                               } else {
                                   setIsMarkerModeOn(false);
+                                  setIsBubbleCleanModeOn(false);
                                   setIsDrawingMode(true);
                                   setActiveTool('lasso');
                                   setShowDrawSettings(false);
@@ -5714,6 +5983,28 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           title="Drawing Brush (Hold for settings)"
                       >
                           <PenTool className="w-5 h-5" />
+                      </button>
+                      <button 
+                          onClick={(e) => {
+                              e.preventDefault();
+                              const next = !isBubbleCleanModeOn;
+                              setIsBubbleCleanModeOn(next);
+                              if (next) {
+                                  setIsDrawingMode(false);
+                                  setShowDrawSettings(false);
+                                  setIsMarkerModeOn(false);
+                                  setIsShapeMode(false);
+                                  setShowAdjustments(false);
+                                  setSelectedTextId(null);
+                                  setSelectedPageName(null);
+                                  setShowImportToast("🧼 Clean Mode ON — Tap inside any bubble or art dialogue to clean");
+                                  setTimeout(() => setShowImportToast(null), 2400);
+                              }
+                          }} 
+                          className={`p-2 rounded-full transition-all active:scale-95 flex items-center justify-center ${isBubbleCleanModeOn ? 'bg-[#6366F1] text-white ring-1 ring-indigo-400' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                          title={isBubbleCleanModeOn ? "Clean Mode ON (Click to turn OFF)" : "Clean Mode OFF (Tap bubble or art dialogue to clean)"}
+                      >
+                          <span className="text-base leading-none select-none">🧼</span>
                       </button>
                       <button 
                           onPointerDown={(e) => {
@@ -5750,6 +6041,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               setIsMarkerModeOn(next);
                               if (next) {
                                   setIsDrawingMode(false);
+                                  setIsBubbleCleanModeOn(false);
                                   setShowDrawSettings(false);
                                   setIsShapeMode(false);
                                   setShowAdjustments(false);
@@ -5811,6 +6103,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           setIsCleanupMode(false);
                                       } else {
                                           setIsDrawingMode(false);
+                                          setIsBubbleCleanModeOn(false);
                                           setIsShapeMode(false);
                                           setShowAdjustments(true);
                                       }
@@ -7290,6 +7583,30 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <span>🚀</span>
                           <span>Auto-Mark All Pages ({allPages.length})</span>
                       </button>
+                      {!autoMarkBatchState.isRunning ? (
+                          <button 
+                              type="button"
+                              onClick={handleAutoCircleMarkAllChapters} 
+                              className="w-full min-h-[48px] bg-[#1E293B] hover:bg-slate-700 text-white rounded-2xl py-3 px-4 font-bold transition-all border border-indigo-500/40 text-sm flex items-center justify-center gap-2 active:scale-95"
+                          >
+                              <span>📚</span>
+                              <span>Auto-Mark All Chapters ({chapters?.length || 1})</span>
+                          </button>
+                      ) : (
+                          <button 
+                              type="button"
+                              onClick={() => {
+                                  cancelAutoMarkBatch();
+                                  setShowClearMarkersConfirm(false);
+                                  setShowImportToast("Background all-chapters auto-mark stopped");
+                                  setTimeout(() => setShowImportToast(null), 2500);
+                              }} 
+                              className="w-full min-h-[48px] bg-[#1E293B] hover:bg-slate-700 text-amber-300 rounded-2xl py-3 px-4 font-bold transition-all border border-amber-500/40 text-sm flex items-center justify-center gap-2 active:scale-95"
+                          >
+                              <span>⏳</span>
+                              <span>Stop All Chapters ({autoMarkBatchState.completedChapters}/{autoMarkBatchState.totalChapters})</span>
+                          </button>
+                      )}
                       {((Object.values(bubbleSelections) as BubbleSelection[][]).reduce((sum: number, arr: BubbleSelection[]) => sum + (arr?.length || 0), 0)) > 0 && (
                           <button 
                               type="button"
@@ -7313,34 +7630,82 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       )}
 
       {/* Tesseract Auto-Mark Progress Overlay */}
-      {isAutoMarking && autoMarkProgress && (
-          <div className="fixed inset-0 z-[3300] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
-              <div className="bg-[#111827] w-full max-w-sm rounded-3xl shadow-2xl border border-slate-700 p-6 flex flex-col items-center text-center">
-                  <div className="text-4xl mb-3 select-none">🔍</div>
-                  <h3 className="text-white text-base font-bold mb-1">Auto-Marking Dialogues...</h3>
-                  <p className="text-[#94A3B8] text-xs font-mono mb-4">
-                      {autoMarkProgress.statusText}
-                  </p>
-                  <div className="w-full h-2.5 bg-[#1E293B] rounded-full overflow-hidden mb-5 border border-white/5">
-                      <div 
-                          className="h-full bg-[#6366F1] transition-all duration-200"
-                          style={{
-                              width: `${Math.min(100, Math.round((((autoMarkProgress.currentPage - 1) + (autoMarkProgress.pageProgress / 100)) / Math.max(1, autoMarkProgress.totalPages)) * 100))}%`
+      {(() => {
+          const currentBatchChapState = autoMarkBatchState.chapterStates[chapter.id];
+          const isBatchPendingOrProcessingForCurrent =
+              autoMarkBatchState.isRunning &&
+              !!currentBatchChapState &&
+              (currentBatchChapState.status === 'pending' || currentBatchChapState.status === 'processing');
+
+          const localProgress = isAutoMarking && autoMarkProgress ? autoMarkProgress : null;
+          const showOverlay = Boolean(localProgress) || isBatchPendingOrProcessingForCurrent;
+          if (!showOverlay) return null;
+
+          const activeBgState = autoMarkBatchState.activeChapterId
+              ? autoMarkBatchState.chapterStates[autoMarkBatchState.activeChapterId]
+              : undefined;
+
+          const isPendingInQueue =
+              !localProgress &&
+              isBatchPendingOrProcessingForCurrent &&
+              currentBatchChapState?.status === 'pending';
+
+          const titleText = isPendingInQueue
+              ? 'Queued for Auto-Mark...'
+              : 'Auto-Marking Dialogues...';
+
+          const statusText = localProgress
+              ? localProgress.statusText
+              : isPendingInQueue
+                  ? `Waiting in queue • Scanning "${autoMarkBatchState.activeChapterName}"${activeBgState?.totalPages ? ` (Page ${activeBgState.currentPage}/${activeBgState.totalPages})` : ''}`
+                  : currentBatchChapState.statusText;
+
+          let progressPercent = 0;
+          if (localProgress) {
+              progressPercent = Math.min(100, Math.round((((localProgress.currentPage - 1) + (localProgress.pageProgress / 100)) / Math.max(1, localProgress.totalPages)) * 100));
+          } else if (isPendingInQueue) {
+              progressPercent = Math.min(100, Math.round((autoMarkBatchState.completedChapters / Math.max(1, autoMarkBatchState.totalChapters)) * 100));
+          } else if (currentBatchChapState && currentBatchChapState.totalPages > 0) {
+              progressPercent = Math.min(100, Math.round((((currentBatchChapState.currentPage - 1) + (currentBatchChapState.pageProgress / 100)) / Math.max(1, currentBatchChapState.totalPages)) * 100));
+          }
+
+          return (
+              <div className="fixed inset-0 z-[3300] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in">
+                  <div className="bg-[#111827] w-full max-w-sm rounded-3xl shadow-2xl border border-slate-700 p-6 flex flex-col items-center text-center">
+                      <div className="text-4xl mb-3 select-none">{isPendingInQueue ? '⏳' : '🔍'}</div>
+                      <h3 className="text-white text-base font-bold mb-1">{titleText}</h3>
+                      {!localProgress && autoMarkBatchState.totalChapters > 1 && (
+                          <p className="text-indigo-300 text-[11px] font-semibold mb-1.5">
+                              📚 Chapter {Math.min(autoMarkBatchState.totalChapters, autoMarkBatchState.completedChapters + 1)} of {autoMarkBatchState.totalChapters}
+                          </p>
+                      )}
+                      <p className="text-[#94A3B8] text-xs font-mono mb-4 leading-relaxed">
+                          {statusText}
+                      </p>
+                      <div className="w-full h-2.5 bg-[#1E293B] rounded-full overflow-hidden mb-5 border border-white/5">
+                          <div 
+                              className="h-full bg-[#6366F1] transition-all duration-200"
+                              style={{ width: `${progressPercent}%` }}
+                          />
+                      </div>
+                      <button
+                          type="button"
+                          onClick={() => {
+                              if (localProgress) {
+                                  cancelAutoMarkRef.current = true;
+                              }
+                              if (isBatchPendingOrProcessingForCurrent) {
+                                  cancelAutoMarkBatch();
+                              }
                           }}
-                      />
+                          className="w-full min-h-[48px] bg-[#1E293B] hover:bg-slate-700 text-white rounded-2xl py-3 font-bold transition-all border border-white/10 text-sm active:scale-95"
+                      >
+                          ⏹️ Stop Scan
+                      </button>
                   </div>
-                  <button
-                      type="button"
-                      onClick={() => {
-                          cancelAutoMarkRef.current = true;
-                      }}
-                      className="w-full min-h-[48px] bg-[#1E293B] hover:bg-slate-700 text-white rounded-2xl py-3 font-bold transition-all border border-white/10 text-sm active:scale-95"
-                  >
-                      ⏹️ Stop Scan
-                  </button>
               </div>
-          </div>
-      )}
+          );
+      })()}
 
       {/* Custom Font Deletion Confirmation Dialog */}
       {fontToDelete && (

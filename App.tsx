@@ -7,6 +7,7 @@ import { getChapters, saveChapters, getNavState, saveNavState, getChaptersFromID
 import { Loader2, Type } from 'lucide-react';
 import { normalizeText } from './utils';
 import { subscribeScriptScanState, registerScriptScanChapterUpdater } from './services/scriptScanService';
+import { registerAutoMarkChapterUpdater, registerAutoMarkChapterGetter } from './services/autoMarkBackgroundService';
 
 const App: React.FC = () => {
   const [viewState, setViewState] = useState<ViewState>(ViewState.LIBRARY);
@@ -18,6 +19,8 @@ const App: React.FC = () => {
   const [backgroundImportState, setBackgroundImportState] = useState<BackgroundImportState | null>(null);
   const [scriptScanState, setScriptScanState] = useState<ScriptScanState | null>(null);
   const [isLoaded, setIsLoaded] = useState(false);
+  const chaptersRef = React.useRef<MangaChapter[]>(chapters);
+  chaptersRef.current = chapters;
   
   // --- Initial Setup ---
   useEffect(() => {
@@ -57,9 +60,11 @@ const App: React.FC = () => {
     setSelectedChapter(prev => (prev && prev.id === id) ? { ...prev, ...data } : prev);
   }, []);
 
-  // Register updater and subscribe to background script scan state
+  // Register updaters and subscribe to background scan states
   useEffect(() => {
     registerScriptScanChapterUpdater(updateChapter);
+    registerAutoMarkChapterUpdater(updateChapter);
+    registerAutoMarkChapterGetter((id: string) => chaptersRef.current.find(c => c.id === id));
     const unsubscribe = subscribeScriptScanState(setScriptScanState);
     return () => unsubscribe();
   }, [updateChapter]);
@@ -67,14 +72,15 @@ const App: React.FC = () => {
   // --- Navigation Handlers ---
 
   const handleChapterSelect = (chapter: MangaChapter, mode: ReadingMode = 'webtoon') => {
-    const savedPageIndex = (typeof chapter.lastOpenedPageIndex === 'number' && chapter.lastOpenedPageIndex >= 0)
-      ? chapter.lastOpenedPageIndex
+    const latestChapter = chaptersRef.current.find(c => c.id === chapter.id) || chapter;
+    const savedPageIndex = (typeof latestChapter.lastOpenedPageIndex === 'number' && latestChapter.lastOpenedPageIndex >= 0)
+      ? latestChapter.lastOpenedPageIndex
       : 0;
-    setSelectedChapter(chapter);
+    setSelectedChapter(latestChapter);
     setReadingMode('webtoon');
     setSelectedPageIndex(savedPageIndex);
     setViewState(ViewState.READER);
-    saveNavState({ viewState: ViewState.READER, selectedChapterId: chapter.id, readingMode: 'webtoon' });
+    saveNavState({ viewState: ViewState.READER, selectedChapterId: latestChapter.id, readingMode: 'webtoon' });
   };
 
   const handleSelectPage = (pageIndex: number) => {
@@ -129,6 +135,7 @@ const App: React.FC = () => {
 
       {viewState === ViewState.READER && selectedChapter && (
         <Reader 
+          key={selectedChapter.id}
           chapter={selectedChapter}
           chapters={chapters} // Pass all chapters for script navigation
           mode={readingMode}

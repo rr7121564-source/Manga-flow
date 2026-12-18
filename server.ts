@@ -314,6 +314,112 @@ Do NOT include markdown backticks or extra text outside JSON.`;
     }
   });
 
+  // 5. Match PP-OCR Detected Dialogues against Chapter Script (for Auto-Mark filtering & script-position numbering)
+  app.post('/api/gemini/match-ocr-script', async (req, res) => {
+    try {
+      const {
+        ocrDialogues = [],
+        scriptLines = [],
+        model = 'gemini-3.8-flash',
+        apiKey,
+        isSinglePage = false,
+        pageOrderHint = 0.5,
+      } = req.body || {};
+
+      if (!apiKey || !String(apiKey).trim()) {
+        res.status(401).json({ error: 'NO_API_KEY' });
+        return;
+      }
+
+      if (!Array.isArray(ocrDialogues) || ocrDialogues.length === 0 || !Array.isArray(scriptLines) || scriptLines.length === 0) {
+        res.json({ matches: [] });
+        return;
+      }
+
+      const ai = createAiClient(String(apiKey).trim());
+
+      const orderGuidance = isSinglePage
+        ? `Note: The OCR dialogues come from ONE page located around ${Math.round((Number(pageOrderHint) || 0.5) * 100)}% through the chapter, so their matched "scriptPos" values should mostly lie near that region and follow reading order.`
+        : `Note: The OCR dialogues cover the full chapter in reading order, so matched "scriptPos" values should progress mostly chronologically (e.g. 1, 2, 3...) across the chapter.`;
+
+      const promptText = `You are an expert Manga/Manhwa Script & OCR Alignment AI.
+
+GOAL:
+Match each OCR-detected comic bubble text ("ocrDialogues") to its EXACT corresponding dialogue line ("scriptPos" = "pos") in the chapter's script ("scriptLines").
+
+IMPORTANT MATCHING RULES:
+1. Match STRICTLY against the English "L" dialogue ("en") in "scriptLines" (never match against translated TL/Hinglish text).
+2. TOLERATE OCR ERRORS: Raw OCR often has typos, uppercase/lowercase differences, missing/broken spaces ("WHATARE YOU" vs "What are you"), character confusions (0/O, 1/I/l, rn/m, cl/d, 5/S, 8/B), garbled or missing punctuation, line-break hyphens, or slightly clipped words. If an OCR line clearly represents a script dialogue despite OCR mistakes, MATCH IT!
+3. REMOVE ONLY UNMATCHED NOISE: Keep EVERY OCR item that matches a dialogue in "scriptLines" (including short lines or vocalizations like "AH", "AHH", "MMM", "HAA", "OH", "HMM", "NNGH" if they appear in "scriptLines"). Only omit OCR items (such as unscripted SFX, watermarks, scanlator credits, page numbers, signboards, or gibberish) that do NOT match any line in "scriptLines".
+4. ONE-TO-ONE BEST MATCH: Each "ocrId" can match at most ONE "scriptPos", and each "scriptPos" should normally be matched to at most ONE "ocrId" (do not force false matches if an OCR bubble is unmatched or if a script line was missed by OCR).
+5. TIE-BREAKER: If short common lines like "What?", "Wait!", "Yeah.", "Huh?", "AH", "HAA" appear multiple times in "scriptLines", use surrounding matched lines and reading order to pick the right "scriptPos".
+${orderGuidance}
+
+OCR DIALOGUES (ordered by reading position):
+${JSON.stringify(ocrDialogues)}
+
+CHAPTER SCRIPT LINES (1-based "pos"):
+${JSON.stringify(scriptLines)}
+
+OUTPUT FORMAT:
+Return ONLY a JSON array of matched objects: [{"ocrId": number, "scriptPos": number}]
+Omit all unmatched OCR items. No markdown, no explanation.`;
+
+      const response = await generateWithModelFallback(
+        ai,
+        model,
+        [
+          {
+            role: 'user',
+            parts: [{ text: promptText }],
+          },
+        ],
+        {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                ocrId: { type: Type.INTEGER, description: '0-based index from ocrDialogues' },
+                scriptPos: { type: Type.INTEGER, description: '1-based pos from scriptLines' },
+              },
+              required: ['ocrId', 'scriptPos'],
+            },
+          },
+        }
+      );
+
+      const rawJson = (response.text || '[]').trim();
+      let parsed: any[] = [];
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch (err) {
+        console.warn('Failed to parse AI match-ocr-script JSON:', err);
+      }
+
+      const validMatches = Array.isArray(parsed)
+        ? parsed
+            .filter(
+              (m) =>
+                m &&
+                typeof m.ocrId === 'number' &&
+                typeof m.scriptPos === 'number' &&
+                Number.isInteger(m.ocrId) &&
+                Number.isInteger(m.scriptPos) &&
+                m.scriptPos >= 1
+            )
+            .map((m) => ({ ocrId: m.ocrId, scriptPos: m.scriptPos }))
+        : [];
+
+      res.json({ matches: validMatches });
+    } catch (error: any) {
+      console.error('Error in /api/gemini/match-ocr-script:', error);
+      const status = error?.message === 'NO_API_KEY' ? 401 : 500;
+      res.status(status).json({ error: error?.message || 'Failed to match OCR dialogues with script' });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },

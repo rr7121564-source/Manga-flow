@@ -726,7 +726,19 @@ export const parseSrtSubtitles = (text: string): ScriptLine[] => {
 
 export const parseScript = (text: string): ScriptLine[] => {
   const cleanText = convertHomoglyphs(text);
-  const lines = cleanText.split(/\r?\n/);
+  const rawLines = cleanText.split(/\r?\n/);
+
+  // Expand lines where L and TL appear on the same line (including concatenated "...ABOUTTL1 : ...")
+  const lines: string[] = [];
+  const combinedLTlSplitRegex = /(?=(?:TL|TR|TRANS|TRANSLATE|TRANSLATION)\s*[_]?\d+\s*[:=])|\s+(?=(?:TL|TR|TRANS|TRANSLATE|TRANSLATION|TARGET|HINDI|HINGLISH)\s*(?:_?\d+\s*[:._=-]?|[:._=-]))/gi;
+  for (const rawLine of rawLines) {
+    if (!rawLine) continue;
+    const splitParts = rawLine.split(combinedLTlSplitRegex).map(p => p.trim()).filter(Boolean);
+    if (splitParts.length > 0) {
+      lines.push(...splitParts);
+    }
+  }
+
   const dialogues: ScriptLine[] = [];
 
   // 1. Metadata Filter: Remove lines that look like "CH-01", "[Page: 1]", "Page 1", etc.
@@ -736,10 +748,12 @@ export const parseScript = (text: string): ScriptLine[] => {
   const prefixRegex = /^(?:Dialogue\s*(\d+)\s*[:.]\s*|(\d+)\s*[:.]\s*)/i;
 
   // 3. Regexes for L line (Original / Literal / Raw) and TL line (Translated / Target)
-  const lPrefixRegex = /^(?:(?:L|RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL|O)\s*[_]?\d*\s*[:._=-]?)\s*(.+)$/i;
-  const tlPrefixRegex = /^(?:(?:TL|TR|TRANS|TRANSLATE|TRANSLATION|TARGET|HINDI|HINGLISH|T)\s*[_]?\d*\s*[:._=-]?)\s*(.+)$/i;
+  // Single-letter prefixes (L, O, T) require a number (e.g. L1) or delimiter (e.g. L:) so normal words like "OKAY" or "TO" don't false-match
+  const lPrefixRegex = /^(?:(?:(?:L|O)\s*(?:_?\d+\s*[:._=-]?|[:._=-])|(?:RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL)\s*(?:_?\d*)?\s*[:._=-]))\s*(.+)$/i;
+  const tlPrefixRegex = /^(?:(?:T\s*(?:_?\d+\s*[:._=-]?|[:._=-])|(?:TL|TR|TRANS|TRANSLATE|TRANSLATION|TARGET|HINDI|HINGLISH)\s*(?:_?\d+\s*[:._=-]?|[:._=-])))\s*(.+)$/i;
 
   const pendingLMap = new Map<string, string>();
+  const pendingLOrdered: Array<{ key: string; text: string }> = [];
 
   lines.forEach(line => {
     let trimmed = line.trim();
@@ -761,6 +775,7 @@ export const parseScript = (text: string): ScriptLine[] => {
         if (lContent) {
           pendingLMap.set(numKey, lContent);
           pendingLMap.set('latest', lContent);
+          pendingLOrdered.push({ key: numKey, text: lContent });
         }
       }
       return;
@@ -849,6 +864,19 @@ export const parseScript = (text: string): ScriptLine[] => {
       }
     }
   });
+
+  // If script only contained L lines without any TL lines, keep them as L-backed dialogues
+  if (dialogues.length === 0 && pendingLOrdered.length > 0) {
+    pendingLOrdered.forEach((entry, idx) => {
+      if (entry.text && !isSfxText(entry.text)) {
+        dialogues.push({
+          index: (idx + 1).toString(),
+          text: entry.text,
+          lText: entry.text
+        });
+      }
+    });
+  }
 
   return filterAndRenumberScriptLines(dialogues);
 };

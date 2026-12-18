@@ -950,3 +950,196 @@ export const cleanScriptWithGemini = async (
 
   throw lastError || new Error('Failed to clean script with Gemini');
 };
+
+export interface OcrMatchInputItem {
+  id: number;
+  page: string;
+  text: string;
+}
+
+export const hasTranslationApiKeyConfigured = (): boolean => {
+  const settings = getAiSettings();
+  return Boolean(settings.apiKeys && settings.apiKeys.some((k) => k.trim().length > 0));
+};
+
+function computeTokenSimilarity(a: string, b: string): number {
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+  const wa = norm(a);
+  const wb = norm(b);
+  if (wa.length === 0 || wb.length === 0) return 0;
+  const setB = new Set(wb);
+  let hits = 0;
+  for (const w of wa) {
+    if (setB.has(w)) hits++;
+  }
+  return hits / Math.max(wa.length, wb.length);
+}
+
+function cleanEnglishLOnly(raw: string): string {
+  if (!raw) return '';
+  let s = raw.trim();
+  // Strip any leading L / Original prefix if still present
+  s = s.replace(
+    /^(?:(?:L|O)\s*(?:_?\d+\s*[:._=-]?|[:._=-])|(?:RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL)\s*(?:_?\d*)?\s*[:._=-])\s*/i,
+    ''
+  );
+  // Strip any concatenated or inline TL/Translation part (e.g. "...ABOUTTL1 : ..." or "... TL1 : ...")
+  const concatTlIdx = s.search(/(?:TL|TR|TRANS|TRANSLATE|TRANSLATION)\s*[_]?\d+\s*[:=]/i);
+  if (concatTlIdx > 0) {
+    s = s.slice(0, concatTlIdx);
+  } else {
+    const wsTlIdx = s.search(
+      /\s+(?:TL|TR|TRANS|TRANSLATE|TRANSLATION|TARGET|HINDI|HINGLISH)\s*(?:_?\d+\s*[:._=-]?|[:._=-])/i
+    );
+    if (wsTlIdx > 0) {
+      s = s.slice(0, wsTlIdx);
+    }
+  }
+  return s.trim();
+}
+
+/**
+ * Matches PP-OCR detected bubble dialogues against the chapter script's English L dialogues
+ * using the configured translation API key & model (`translateModel`).
+ * Strictly skips (returns null) if NO translation API key is configured or if inputs are empty.
+ * Returns a Map<ocrId, scriptPos> (1-based script position) on success.
+ */
+export const matchOcrDialoguesWithScriptAI = async ({
+  ocrDialogues,
+  scriptLines,
+  isSinglePage = false,
+  pageOrderHint = 0.5,
+}: {
+  ocrDialogues: OcrMatchInputItem[];
+  scriptLines: ScriptLine[];
+  isSinglePage?: boolean;
+  pageOrderHint?: number;
+}): Promise<Map<number, number> | null> => {
+  const settings = getAiSettings();
+  const validKeys = settings.apiKeys.map((k) => k.trim()).filter(Boolean);
+
+  // Strict requirement: If user hasn't added a translation API key, do NOT perform AI matching
+  if (validKeys.length === 0) {
+    return null;
+  }
+
+  if (!ocrDialogues || ocrDialogues.length === 0 || !scriptLines || scriptLines.length === 0) {
+    return null;
+  }
+
+  const selectedModel =
+    (settings.translateModel && settings.translateModel.trim()) || 'gemini-3.8-flash';
+
+  const hasAnyLText = scriptLines.some((line) => Boolean(line.lText && line.lText.trim()));
+  const lStartRegex = /^(?:(?:L|O)\s*(?:_?\d+\s*[:._=-]?|[:._=-])|(?:RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL)\s*(?:_?\d*)?\s*[:._=-])/i;
+
+  const scriptByPos = new Map<number, { pos: number; en: string }>();
+  const formattedScript: Array<{ pos: number; en: string }> = [];
+
+  scriptLines.forEach((line, idx) => {
+    const pos = idx + 1;
+    const rawL = line.lText ? line.lText.trim() : '';
+    const rawMain = line.text ? line.text.trim() : '';
+
+    let en = '';
+    if (rawL) {
+      // Strictly match using the L (English) line, never TL
+      en = cleanEnglishLOnly(rawL);
+    } else if (rawMain && lStartRegex.test(rawMain)) {
+      en = cleanEnglishLOnly(rawMain);
+    } else if (!hasAnyLText && rawMain) {
+      // Monolingual English script without L/TL split
+      en = cleanEnglishLOnly(rawMain);
+    }
+
+    if (en) {
+      const item = { pos, en };
+      scriptByPos.set(pos, item);
+      formattedScript.push(item);
+    }
+  });
+
+  if (formattedScript.length === 0) {
+    return null;
+  }
+
+  const formattedOcr = ocrDialogues.map((item) => ({
+    id: item.id,
+    page: item.page,
+    text: (item.text || '').trim(),
+  }));
+
+  let lastError: any = null;
+  const maxAttempts = Math.max(validKeys.length, 2);
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const keyToUse = validKeys[attempt % validKeys.length];
+    try {
+      await waitForKeyDelay(keyToUse, 800);
+
+      const res = await fetch('/api/gemini/match-ocr-script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ocrDialogues: formattedOcr,
+          scriptLines: formattedScript,
+          model: selectedModel,
+          apiKey: keyToUse,
+          isSinglePage,
+          pageOrderHint,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to match OCR dialogues with script');
+      }
+
+      const rawMatches: Array<{ ocrId: number; scriptPos: number }> = Array.isArray(data.matches)
+        ? data.matches
+        : [];
+
+      const validOcrIds = new Set(formattedOcr.map((o) => o.id));
+      const ocrById = new Map(formattedOcr.map((o) => [o.id, o]));
+      const bestForScriptPos = new Map<number, { ocrId: number; score: number }>();
+
+      // Enforce clean 1-to-1 scriptPos allocation (if two OCR boxes collide on 1 scriptPos, keep best similarity)
+      for (const m of rawMatches) {
+        if (!validOcrIds.has(m.ocrId)) continue;
+        const scriptItem = scriptByPos.get(m.scriptPos);
+        if (!scriptItem) continue;
+
+        const ocrItem = ocrById.get(m.ocrId);
+        const simScore = computeTokenSimilarity(ocrItem?.text || '', scriptItem.en);
+
+        const existing = bestForScriptPos.get(m.scriptPos);
+        if (!existing || simScore > existing.score) {
+          bestForScriptPos.set(m.scriptPos, { ocrId: m.ocrId, score: simScore });
+        }
+      }
+
+      const resultMap = new Map<number, number>();
+      bestForScriptPos.forEach((val, scriptPos) => {
+        if (!resultMap.has(val.ocrId)) {
+          resultMap.set(val.ocrId, scriptPos);
+        }
+      });
+
+      return resultMap;
+    } catch (err) {
+      console.warn(`matchOcrDialoguesWithScriptAI attempt ${attempt + 1} failed:`, err);
+      lastError = err;
+      if (attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, 900));
+      }
+    }
+  }
+
+  throw lastError || new Error('Failed to match OCR dialogues with script');
+};
+

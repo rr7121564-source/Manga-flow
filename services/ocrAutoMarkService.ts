@@ -1037,6 +1037,19 @@ function groupRecognizedLinesIntoDialogues(
   return validDialogues;
 }
 
+let ocrInferenceMutex: Promise<void> = Promise.resolve();
+
+function runWithOcrInferenceLock<T>(task: () => Promise<T>): Promise<T> {
+  const prev = ocrInferenceMutex;
+  let release!: () => void;
+  ocrInferenceMutex = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return prev.then(task).finally(() => {
+    release();
+  });
+}
+
 /**
  * Main Entry Point: Full PP-OCRv4 Pipeline (DBNet Detection + SVTR/CRNN Recognition + Dialogue/SFX/Moan Classifier)
  */
@@ -1046,167 +1059,169 @@ export async function detectDialoguesOnPageWithTesseract(
   mode: ReadingMode,
   onTileProgress?: (pct: number) => void
 ): Promise<DetectedDialogueBox[]> {
-  const img = await loadImageElement(imageSrc);
-  const natW = img.naturalWidth || img.width || 800;
-  const natH = img.naturalHeight || img.height || 1200;
+  return runWithOcrInferenceLock(async () => {
+    const img = await loadImageElement(imageSrc);
+    const natW = img.naturalWidth || img.width || 800;
+    const natH = img.naturalHeight || img.height || 1200;
 
-  const targetW = 960;
-  const scaleToTarget = targetW / natW;
-  const targetH = Math.max(32, Math.round(natH * scaleToTarget));
+    const targetW = 960;
+    const scaleToTarget = targetW / natW;
+    const targetH = Math.max(32, Math.round(natH * scaleToTarget));
 
-  const fullCanvas = document.createElement('canvas');
-  fullCanvas.width = targetW;
-  fullCanvas.height = targetH;
-  const fullCtx = fullCanvas.getContext('2d', { willReadFrequently: true });
-  if (!fullCtx) return [];
-  fullCtx.drawImage(img, 0, 0, targetW, targetH);
+    const fullCanvas = document.createElement('canvas');
+    fullCanvas.width = targetW;
+    fullCanvas.height = targetH;
+    const fullCtx = fullCanvas.getContext('2d', { willReadFrequently: true });
+    if (!fullCtx) return [];
+    fullCtx.drawImage(img, 0, 0, targetW, targetH);
 
-  const imgData = fullCtx.getImageData(0, 0, targetW, targetH).data;
-  const numPixels = targetW * targetH;
-  const lum = new Uint8Array(numPixels);
-  const sat = new Uint8Array(numPixels);
+    const imgData = fullCtx.getImageData(0, 0, targetW, targetH).data;
+    const numPixels = targetW * targetH;
+    const lum = new Uint8Array(numPixels);
+    const sat = new Uint8Array(numPixels);
 
-  for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
-    const r = imgData[i];
-    const g = imgData[i + 1];
-    const b = imgData[i + 2];
-    lum[p] = (r * 77 + g * 150 + b * 29) >> 8;
-    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
-    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
-    sat[p] = maxC - minC;
-  }
-
-  const maxTileH = 1280;
-  const overlapH = 256;
-  const stepH = maxTileH - overlapH;
-
-  const tileRanges: Array<{ top: number; height: number }> = [];
-  if (targetH <= maxTileH + 128) {
-    tileRanges.push({ top: 0, height: targetH });
-  } else {
-    for (let y = 0; y < targetH; y += stepH) {
-      const h = Math.min(maxTileH, targetH - y);
-      if (h < 64) break;
-      tileRanges.push({ top: y, height: h });
-      if (y + h >= targetH) break;
+    for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
+      const r = imgData[i];
+      const g = imgData[i + 1];
+      const b = imgData[i + 2];
+      lum[p] = (r * 77 + g * 150 + b * 29) >> 8;
+      const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      sat[p] = maxC - minC;
     }
-  }
 
-  const { det: detSession, rec: recSession, dict } = await getOrCreatePpOcrPipeline();
-  const detInputName = detSession.inputNames[0];
-  const detOutputName = detSession.outputNames[0];
+    const maxTileH = 1280;
+    const overlapH = 256;
+    const stepH = maxTileH - overlapH;
 
-  const allDetectedLines: TextLineBox[] = [];
+    const tileRanges: Array<{ top: number; height: number }> = [];
+    if (targetH <= maxTileH + 128) {
+      tileRanges.push({ top: 0, height: targetH });
+    } else {
+      for (let y = 0; y < targetH; y += stepH) {
+        const h = Math.min(maxTileH, targetH - y);
+        if (h < 64) break;
+        tileRanges.push({ top: y, height: h });
+        if (y + h >= targetH) break;
+      }
+    }
 
-  // Stage 1: DBNet Text Detection across tiles
-  for (let tIdx = 0; tIdx < tileRanges.length; tIdx++) {
-    const tile = tileRanges[tIdx];
-    const tileCanvas = document.createElement('canvas');
-    tileCanvas.width = targetW;
-    tileCanvas.height = tile.height;
-    const tileCtx = tileCanvas.getContext('2d', { willReadFrequently: true });
-    if (!tileCtx) continue;
+    const { det: detSession, rec: recSession, dict } = await getOrCreatePpOcrPipeline();
+    const detInputName = detSession.inputNames[0];
+    const detOutputName = detSession.outputNames[0];
 
-    tileCtx.drawImage(
-      fullCanvas,
-      0,
-      tile.top,
-      targetW,
-      tile.height,
-      0,
-      0,
-      targetW,
-      tile.height
-    );
+    const allDetectedLines: TextLineBox[] = [];
 
-    const { tensor, netW, netH, scaleX, scaleY } = canvasToDbNetTensor(tileCanvas);
-    const results = await detSession.run({ [detInputName]: tensor });
-    const outputTensor = results[detOutputName];
+    // Stage 1: DBNet Text Detection across tiles
+    for (let tIdx = 0; tIdx < tileRanges.length; tIdx++) {
+      const tile = tileRanges[tIdx];
+      const tileCanvas = document.createElement('canvas');
+      tileCanvas.width = targetW;
+      tileCanvas.height = tile.height;
+      const tileCtx = tileCanvas.getContext('2d', { willReadFrequently: true });
+      if (!tileCtx) continue;
 
-    if (outputTensor && outputTensor.data) {
-      const probMap = outputTensor.data as Float32Array;
-      const tileLines = extractLineBoxesFromDbNetMap(
-        probMap,
-        netW,
-        netH,
-        scaleX,
-        scaleY,
+      tileCtx.drawImage(
+        fullCanvas,
+        0,
         tile.top,
-        lum,
-        sat,
         targetW,
-        targetH
+        tile.height,
+        0,
+        0,
+        targetW,
+        tile.height
       );
-      allDetectedLines.push(...tileLines);
+
+      const { tensor, netW, netH, scaleX, scaleY } = canvasToDbNetTensor(tileCanvas);
+      const results = await detSession.run({ [detInputName]: tensor });
+      const outputTensor = results[detOutputName];
+
+      if (outputTensor && outputTensor.data) {
+        const probMap = outputTensor.data as Float32Array;
+        const tileLines = extractLineBoxesFromDbNetMap(
+          probMap,
+          netW,
+          netH,
+          scaleX,
+          scaleY,
+          tile.top,
+          lum,
+          sat,
+          targetW,
+          targetH
+        );
+        allDetectedLines.push(...tileLines);
+      }
+
+      if (onTileProgress) {
+        onTileProgress(Math.round(((tIdx + 1) / tileRanges.length) * 60));
+      }
     }
 
-    if (onTileProgress) {
-      onTileProgress(Math.round(((tIdx + 1) / tileRanges.length) * 60));
+    // Consolidate horizontal line segments
+    const horizontalLines = consolidateHorizontalLines(allDetectedLines);
+
+    // Stage 2: PP-OCRv4 Text Recognition on each detected line to read the actual words!
+    for (let i = 0; i < horizontalLines.length; i++) {
+      const ln = horizontalLines[i];
+      const recResult = await recognizeLineWithPpOcr(recSession, dict, fullCanvas, ln);
+      ln.recognizedText = recResult.text;
+      ln.recConfidence = recResult.confidence;
+
+      if (onTileProgress) {
+        onTileProgress(60 + Math.round(((i + 1) / Math.max(1, horizontalLines.length)) * 40));
+      }
     }
-  }
 
-  // Consolidate horizontal line segments
-  const horizontalLines = consolidateHorizontalLines(allDetectedLines);
+    // Stage 3: Group into paragraphs and filter out SFX, Moans, Breaths, Signs, and Non-Dialogues!
+    const paragraphs = groupRecognizedLinesIntoDialogues(horizontalLines, lum, targetW, targetH);
 
-  // Stage 2: PP-OCRv4 Text Recognition on each detected line to read the actual words!
-  for (let i = 0; i < horizontalLines.length; i++) {
-    const ln = horizontalLines[i];
-    const recResult = await recognizeLineWithPpOcr(recSession, dict, fullCanvas, ln);
-    ln.recognizedText = recResult.text;
-    ln.recConfidence = recResult.confidence;
+    // Convert to percentage coordinates (0-100) and sort in natural reading order
+    const finalBoxes: DetectedDialogueBox[] = paragraphs.map((p) => {
+      const fullText = p.lines
+        .map((l) => l.recognizedText.trim())
+        .filter(Boolean)
+        .join(' ')
+        .trim();
 
-    if (onTileProgress) {
-      onTileProgress(60 + Math.round(((i + 1) / Math.max(1, horizontalLines.length)) * 40));
-    }
-  }
+      const lineBoxes = p.lines.map((l) => ({
+        x: Math.max(1, Math.min(99, (l.cx / targetW) * 100)),
+        y: Math.max(1, Math.min(99, (l.cy / targetH) * 100)),
+        width: Math.max(2, Math.min(95, (l.w / targetW) * 100)),
+        height: Math.max(1, Math.min(95, (l.h / targetH) * 100)),
+      }));
 
-  // Stage 3: Group into paragraphs and filter out SFX, Moans, Breaths, Signs, and Non-Dialogues!
-  const paragraphs = groupRecognizedLinesIntoDialogues(horizontalLines, lum, targetW, targetH);
+      // Expand bounding box so width and height represent the full usable bubble area (not just tight glyph boundaries)
+      // Speech bubbles typically provide ~20-30% cushion around the text block for lettering
+      const expandPaddingW = Math.max(1.8, (p.w / targetW) * 100 * 0.22);
+      const expandPaddingH = Math.max(1.4, (p.h / targetH) * 100 * 0.25);
+      const bubbleWidth = Math.min(94, Math.max(6, (p.w / targetW) * 100 + expandPaddingW));
+      const bubbleHeight = Math.min(94, Math.max(4, (p.h / targetH) * 100 + expandPaddingH));
 
-  // Convert to percentage coordinates (0-100) and sort in natural reading order
-  const finalBoxes: DetectedDialogueBox[] = paragraphs.map((p) => {
-    const fullText = p.lines
-      .map((l) => l.recognizedText.trim())
-      .filter(Boolean)
-      .join(' ')
-      .trim();
+      return {
+        x: Math.max(2, Math.min(98, (p.centerX / targetW) * 100)),
+        y: Math.max(1, Math.min(99, (p.centerY / targetH) * 100)),
+        width: bubbleWidth,
+        height: bubbleHeight,
+        text: fullText,
+        isDarkBg: p.isDarkBg,
+        isInsideBubble: p.isInsideBubble,
+        isNarration: p.isNarration,
+        dialogueType: p.isNarration ? 'narration' : (p.isInsideBubble ? 'speech' : 'caption'),
+        pageName,
+        lineBoxes,
+      };
+    });
 
-    const lineBoxes = p.lines.map((l) => ({
-      x: Math.max(1, Math.min(99, (l.cx / targetW) * 100)),
-      y: Math.max(1, Math.min(99, (l.cy / targetH) * 100)),
-      width: Math.max(2, Math.min(95, (l.w / targetW) * 100)),
-      height: Math.max(1, Math.min(95, (l.h / targetH) * 100)),
-    }));
+    finalBoxes.sort((a, b) => {
+      const rowThreshold = Math.max(1.2, (a.height + b.height) * 0.45);
+      if (Math.abs(a.y - b.y) > rowThreshold) {
+        return a.y - b.y;
+      }
+      return mode === 'manga' ? b.x - a.x : a.x - b.x;
+    });
 
-    // Expand bounding box so width and height represent the full usable bubble area (not just tight glyph boundaries)
-    // Speech bubbles typically provide ~20-30% cushion around the text block for lettering
-    const expandPaddingW = Math.max(1.8, (p.w / targetW) * 100 * 0.22);
-    const expandPaddingH = Math.max(1.4, (p.h / targetH) * 100 * 0.25);
-    const bubbleWidth = Math.min(94, Math.max(6, (p.w / targetW) * 100 + expandPaddingW));
-    const bubbleHeight = Math.min(94, Math.max(4, (p.h / targetH) * 100 + expandPaddingH));
-
-    return {
-      x: Math.max(2, Math.min(98, (p.centerX / targetW) * 100)),
-      y: Math.max(1, Math.min(99, (p.centerY / targetH) * 100)),
-      width: bubbleWidth,
-      height: bubbleHeight,
-      text: fullText,
-      isDarkBg: p.isDarkBg,
-      isInsideBubble: p.isInsideBubble,
-      isNarration: p.isNarration,
-      dialogueType: p.isNarration ? 'narration' : (p.isInsideBubble ? 'speech' : 'caption'),
-      pageName,
-      lineBoxes,
-    };
+    return finalBoxes;
   });
-
-  finalBoxes.sort((a, b) => {
-    const rowThreshold = Math.max(1.2, (a.height + b.height) * 0.45);
-    if (Math.abs(a.y - b.y) > rowThreshold) {
-      return a.y - b.y;
-    }
-    return mode === 'manga' ? b.x - a.x : a.x - b.x;
-  });
-
-  return finalBoxes;
 }

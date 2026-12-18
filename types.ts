@@ -83,6 +83,8 @@ export interface PenStroke {
   isRect?: boolean;
   rect?: { x: number; y: number; w: number; h: number };
   isLasso?: boolean;
+  isImagePatch?: boolean;
+  patchDataUrl?: string;
 }
 
 export interface MangaPage {

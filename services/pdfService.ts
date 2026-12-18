@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import { PlacedDialogue, PenStroke } from '../types';
-import { renderDrawings, renderTextOnCanvas } from './zipService';
+import { renderDrawings, renderTextOnCanvas, preloadDrawingPatches } from './zipService';
 import { applyWatermark, getCustomWatermarkText } from './watermarkService';
 
 export interface ProcessedPdfPage {
@@ -88,6 +88,7 @@ export const generateChapterPdf = async (
       throw new Error('No valid image files found in chapter.');
     }
 
+    await preloadDrawingPatches(drawings);
     const processedPages: ProcessedPdfPage[] = [];
 
     for (let i = 0; i < totalFiles; i++) {

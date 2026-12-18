@@ -6,6 +6,52 @@ import { formatFontFamilyCSS, ensureFontLoaded } from './fontService';
 
 const zipCache = new WeakMap<File, Promise<JSZip>>();
 
+const patchImageCache = new Map<string, HTMLImageElement>();
+const patchLoadPromises = new Map<string, Promise<HTMLImageElement | null>>();
+
+export const getCachedPatchImage = (dataUrl: string): HTMLImageElement | undefined => {
+  return patchImageCache.get(dataUrl);
+};
+
+export const preloadPatchImage = (dataUrl: string): Promise<HTMLImageElement | null> => {
+  const existing = patchImageCache.get(dataUrl);
+  if (existing && existing.complete && existing.naturalWidth > 0) {
+    return Promise.resolve(existing);
+  }
+  const inFlight = patchLoadPromises.get(dataUrl);
+  if (inFlight) return inFlight;
+
+  const promise = new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      patchImageCache.set(dataUrl, img);
+      patchLoadPromises.delete(dataUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      patchLoadPromises.delete(dataUrl);
+      resolve(null);
+    };
+    img.src = dataUrl;
+  });
+  patchLoadPromises.set(dataUrl, promise);
+  return promise;
+};
+
+export const preloadDrawingPatches = async (drawings: Record<string, PenStroke[]>): Promise<void> => {
+  const urls = new Set<string>();
+  for (const strokes of Object.values(drawings)) {
+    if (!Array.isArray(strokes)) continue;
+    for (const stroke of strokes) {
+      if (stroke?.isImagePatch && stroke.patchDataUrl) {
+        urls.add(stroke.patchDataUrl);
+      }
+    }
+  }
+  if (urls.size === 0) return;
+  await Promise.all(Array.from(urls).map((url) => preloadPatchImage(url)));
+};
+
 export const getZipInstance = (file: File): Promise<JSZip> => {
   let promise = zipCache.get(file);
   if (!promise) {
@@ -238,6 +284,21 @@ export const renderDrawings = (
     if (!drawings || drawings.length === 0) return;
 
     drawings.forEach(stroke => {
+        if (stroke.isImagePatch && stroke.patchDataUrl && stroke.rect) {
+            const cachedImg = patchImageCache.get(stroke.patchDataUrl);
+            if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+                const r = stroke.rect;
+                ctx.globalCompositeOperation = 'source-over';
+                ctx.drawImage(
+                    cachedImg,
+                    (r.x / 100) * canvasWidth,
+                    (r.y / 100) * canvasHeight,
+                    (r.w / 100) * canvasWidth,
+                    (r.h / 100) * canvasHeight
+                );
+            }
+            return;
+        }
         if (stroke.isRect && stroke.rect) {
             const r = stroke.rect;
             ctx.globalCompositeOperation = stroke.isEraser ? 'destination-out' : 'source-over';
@@ -571,6 +632,7 @@ export const generateEditedZip = async (
         Array.from(usedExportFonts).map((font) => ensureFontLoaded(font, { cacheOffline: true }))
       );
     }
+    await preloadDrawingPatches(drawings);
     
     let processedCount = 0;
     const totalFiles = sortedFiles.length;
