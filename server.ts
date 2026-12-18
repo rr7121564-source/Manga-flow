@@ -54,8 +54,8 @@ async function generateWithModelFallback(
       throw err;
     }
     const msg = String(err?.message || err || '').toLowerCase();
-    if (config?.responseSchema && (msg.includes('schema') || msg.includes('invalid_argument') || msg.includes('400'))) {
-      const { responseSchema: _ignored, ...restConfig } = config;
+    if (config && (msg.includes('schema') || msg.includes('safety') || msg.includes('invalid_argument') || msg.includes('400'))) {
+      const { responseSchema: _ignoredSchema, safetySettings: _ignoredSafety, ...restConfig } = config;
       return await ai.models.generateContent({
         model,
         contents,

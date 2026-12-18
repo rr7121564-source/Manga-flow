@@ -63,6 +63,7 @@ export default defineConfig(() => {
             globIgnores: ['**/models/**'],
             maximumFileSizeToCacheInBytes: 4000000, // 4MB - Strictly blocks heavy ONNX AI models from cache
             navigateFallback: '/index.html',
+            navigateFallbackDenylist: [/^\/api\//],
             runtimeCaching: [
               {
                 urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

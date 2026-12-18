@@ -3716,7 +3716,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       : `No dialogues detected on ${scope === 'current' ? 'this page' : 'pages'}`
               );
           }
-          setTimeout(() => setShowImportToast(null), 3000);
+          setTimeout(() => setShowImportToast(null), aiMatchFailedFallback ? 6000 : 3000);
       } catch (err) {
           console.error('Tesseract Auto-Mark Error:', err);
           setShowImportToast('Auto-mark scan failed. Please try again.');

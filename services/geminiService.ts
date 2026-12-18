@@ -1001,9 +1001,149 @@ function cleanEnglishLOnly(raw: string): string {
   return s.trim();
 }
 
+function extractReadableAiError(rawErr: any): string {
+  const msg = String(rawErr?.message || rawErr || 'Unknown AI error').trim();
+  if (msg.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(msg);
+      if (parsed?.error?.message) return String(parsed.error.message);
+      if (parsed?.message) return String(parsed.message);
+    } catch {
+      // ignore JSON parse failure
+    }
+  }
+  return msg;
+}
+
+function buildDirectOcrMatchPrompt(
+  ocrDialogues: Array<{ id: number; page: string; text: string }>,
+  scriptLines: Array<{ pos: number; en: string }>,
+  isSinglePage: boolean,
+  pageOrderHint: number
+): string {
+  const orderGuidance = isSinglePage
+    ? `Note: The OCR dialogues come from ONE page located around ${Math.round((Number(pageOrderHint) || 0.5) * 100)}% through the chapter, so their matched "scriptPos" values should mostly lie near that region and follow reading order.`
+    : `Note: The OCR dialogues cover the full chapter in reading order, so matched "scriptPos" values should progress mostly chronologically (e.g. 1, 2, 3...) across the chapter.`;
+
+  return `You are an expert Manga/Manhwa Script & OCR Alignment AI.
+
+GOAL:
+Match each OCR-detected comic bubble text ("ocrDialogues") to its EXACT corresponding dialogue line ("scriptPos" = "pos") in the chapter's script ("scriptLines").
+
+IMPORTANT MATCHING RULES:
+1. Match STRICTLY against the English "L" dialogue ("en") in "scriptLines" (never match against translated TL/Hinglish text).
+2. TOLERATE OCR ERRORS: Raw OCR often has typos, uppercase/lowercase differences, missing/broken spaces, character confusions (0/O, 1/I/l, rn/m, cl/d, 5/S, 8/B), garbled or missing punctuation, line-break hyphens, or slightly clipped words. If an OCR line clearly represents a script dialogue despite OCR mistakes, MATCH IT!
+3. REMOVE ONLY UNMATCHED NOISE: Keep EVERY OCR item that matches a dialogue in "scriptLines" (including short lines or vocalizations like "AH", "AHH", "MMM", "HAA", "OH", "HMM", "NNGH" if they appear in "scriptLines"). Only omit OCR items that do NOT match any line in "scriptLines".
+4. ONE-TO-ONE BEST MATCH: Each "ocrId" can match at most ONE "scriptPos", and each "scriptPos" should normally be matched to at most ONE "ocrId".
+5. TIE-BREAKER: If short common lines appear multiple times in "scriptLines", use surrounding matched lines and reading order to pick the right "scriptPos".
+${orderGuidance}
+
+OCR DIALOGUES:
+${JSON.stringify(ocrDialogues)}
+
+CHAPTER SCRIPT LINES (1-based "pos"):
+${JSON.stringify(scriptLines)}
+
+OUTPUT FORMAT:
+Return ONLY a JSON array of matched objects: [{"ocrId": number, "scriptPos": number}]
+Omit all unmatched OCR items. No markdown, no explanation.`;
+}
+
+function parseMatchesArrayFromText(rawText: string): Array<{ ocrId: number; scriptPos: number }> {
+  const cleaned = (rawText || '[]')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  let parsed: any[] = [];
+  try {
+    parsed = JSON.parse(cleaned || '[]');
+  } catch {
+    const arrMatch = cleaned.match(/\[[\s\S]*\]/);
+    if (arrMatch) {
+      try {
+        parsed = JSON.parse(arrMatch[0]);
+      } catch {
+        parsed = [];
+      }
+    }
+  }
+
+  return Array.isArray(parsed)
+    ? parsed
+        .filter(
+          (m) =>
+            m &&
+            typeof m.ocrId === 'number' &&
+            typeof m.scriptPos === 'number' &&
+            Number.isInteger(m.ocrId) &&
+            Number.isInteger(m.scriptPos) &&
+            m.scriptPos >= 1
+        )
+        .map((m) => ({ ocrId: m.ocrId, scriptPos: m.scriptPos }))
+    : [];
+}
+
+async function callDirectGeminiMatchApi(
+  apiKey: string,
+  model: string,
+  ocrDialogues: Array<{ id: number; page: string; text: string }>,
+  scriptLines: Array<{ pos: number; en: string }>,
+  isSinglePage: boolean,
+  pageOrderHint: number
+): Promise<Array<{ ocrId: number; scriptPos: number }>> {
+  const prompt = buildDirectOcrMatchPrompt(ocrDialogues, scriptLines, isSinglePage, pageOrderHint);
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const runDirectFetch = async (withJsonConfig: boolean) => {
+    const body: any = {
+      contents: [{ parts: [{ text: prompt }] }],
+      safetySettings: [
+        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+      ],
+      ...(withJsonConfig ? { generationConfig: { responseMimeType: 'application/json' } } : {}),
+    };
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    const rawText = await res.text();
+    let json: any = {};
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      throw new Error(rawText || `HTTP ${res.status}`);
+    }
+
+    if (!res.ok || json?.error) {
+      throw new Error(json?.error?.message || `HTTP ${res.status}`);
+    }
+
+    const outText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+    return parseMatchesArrayFromText(outText);
+  };
+
+  try {
+    return await runDirectFetch(true);
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('invalid') || msg.includes('400') || msg.includes('mime') || msg.includes('safety')) {
+      return await runDirectFetch(false);
+    }
+    throw err;
+  }
+}
+
 /**
  * Matches PP-OCR detected bubble dialogues against the chapter script's English L dialogues
- * using the configured translation API key & model (`translateModel`).
+ * using the configured translation API key & gemini-3.5-flash-lite.
  * Strictly skips (returns null) if NO translation API key is configured or if inputs are empty.
  * Returns a Map<ocrId, scriptPos> (1-based script position) on success.
  */
@@ -1079,35 +1219,45 @@ export const matchOcrDialoguesWithScriptAI = async ({
     try {
       await waitForKeyDelay(keyToUse, 800);
 
-      const res = await fetch('/api/gemini/match-ocr-script', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ocrDialogues: formattedOcr,
-          scriptLines: formattedScript,
-          model: selectedModel,
-          apiKey: keyToUse,
-          isSinglePage,
-          pageOrderHint,
-        }),
-      });
+      let rawMatches: Array<{ ocrId: number; scriptPos: number }> = [];
 
-      const rawResText = await res.text();
-      let data: any = {};
       try {
-        data = rawResText ? JSON.parse(rawResText) : {};
-      } catch {
-        if (!res.ok) {
+        const res = await fetch('/api/gemini/match-ocr-script', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ocrDialogues: formattedOcr,
+            scriptLines: formattedScript,
+            model: selectedModel,
+            apiKey: keyToUse,
+            isSinglePage,
+            pageOrderHint,
+          }),
+        });
+
+        const rawResText = await res.text();
+        let data: any = {};
+        try {
+          data = rawResText ? JSON.parse(rawResText) : {};
+        } catch {
           throw new Error(rawResText || `HTTP ${res.status}`);
         }
-      }
-      if (!res.ok) {
-        throw new Error(data?.error || `HTTP ${res.status}: Failed to match OCR dialogues with script`);
-      }
+        if (!res.ok) {
+          throw new Error(data?.error || `HTTP ${res.status}: Failed to match OCR dialogues with script`);
+        }
 
-      const rawMatches: Array<{ ocrId: number; scriptPos: number }> = Array.isArray(data.matches)
-        ? data.matches
-        : [];
+        rawMatches = Array.isArray(data.matches) ? data.matches : [];
+      } catch (serverErr: any) {
+        console.warn('Backend /api/gemini/match-ocr-script failed, trying direct Gemini API fallback:', serverErr);
+        rawMatches = await callDirectGeminiMatchApi(
+          keyToUse,
+          selectedModel,
+          formattedOcr,
+          formattedScript,
+          isSinglePage,
+          pageOrderHint
+        );
+      }
 
       const validOcrIds = new Set(formattedOcr.map((o) => o.id));
       const ocrById = new Map(formattedOcr.map((o) => [o.id, o]));
@@ -1137,8 +1287,9 @@ export const matchOcrDialoguesWithScriptAI = async ({
 
       return resultMap;
     } catch (err) {
-      console.warn(`matchOcrDialoguesWithScriptAI attempt ${attempt + 1} failed:`, err);
-      lastError = err;
+      const readable = extractReadableAiError(err);
+      console.warn(`matchOcrDialoguesWithScriptAI attempt ${attempt + 1} failed:`, readable);
+      lastError = new Error(readable);
       if (attempt < maxAttempts - 1) {
         await new Promise((r) => setTimeout(r, 900));
       }
