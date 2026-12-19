@@ -768,10 +768,14 @@ export const parseScript = (text: string): ScriptLine[] => {
     // Check for L line prefix (e.g., L1 : ALRIGHT..., RAW: ALRIGHT..., ORIGINAL 1: ALRIGHT...)
     const lMatch = trimmed.match(lPrefixRegex);
     if (lMatch) {
+      const rawLBody = lMatch[1].trim();
+      if (/^\(?\s*No\s+dialogue\s*\)?$/i.test(rawLBody)) {
+        return;
+      }
       const numMatch = trimmed.match(/^(?:L|RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL|O)\s*[_]?(\d+)/i);
       const numKey = numMatch ? numMatch[1] : 'latest';
-      if (!isSfxText(lMatch[1])) {
-        const lContent = normalizeText(lMatch[1].trim());
+      if (!isSfxText(rawLBody)) {
+        const lContent = normalizeText(rawLBody);
         if (lContent) {
           pendingLMap.set(numKey, lContent);
           pendingLMap.set('latest', lContent);

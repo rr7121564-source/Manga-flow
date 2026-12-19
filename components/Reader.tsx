@@ -974,6 +974,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   // Page Adjustments states
   const [showAdjustments, setShowAdjustments] = useState(false);
   const [hideCleanOverlays, setHideCleanOverlays] = useState(false);
+  const isManualCleaningRef = useRef(false);
   const [grayscale, setGrayscale] = useState<number>(1000); 
   const [contrast, setContrast] = useState<number>(45); 
   const [brightness, setBrightness] = useState<number>(300); 
@@ -4430,47 +4431,53 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const xPercent = ((e.clientX - rect.left) / (rect.width || 1)) * 100;
           const yPercent = ((e.clientY - rect.top) / (rect.height || 1)) * 100;
 
-          const cleaned = await cleanBubbleAtPoint(imgSrc, xPercent, yPercent);
-          if (!cleaned || !cleaned.patchDataUrl) {
-              setShowImportToast("No dialogue text detected at tap point");
-              setTimeout(() => setShowImportToast(null), 1800);
-              return;
+          if (isManualCleaningRef.current) return;
+          isManualCleaningRef.current = true;
+          try {
+              const cleaned = await cleanBubbleAtPoint(imgSrc, xPercent, yPercent);
+              if (!cleaned || !cleaned.patchDataUrl) {
+                  setShowImportToast("No dialogue text detected at tap point");
+                  setTimeout(() => setShowImportToast(null), 1800);
+                  return;
+              }
+
+              const currentPageDrawings = drawingsRef.current[pageName] || [];
+              const alreadyCleaned = currentPageDrawings.some(
+                  (s) =>
+                      s.isImagePatch &&
+                      s.rect &&
+                      Math.abs(s.rect.x - cleaned.rect.x) < 0.4 &&
+                      Math.abs(s.rect.y - cleaned.rect.y) < 0.4 &&
+                      Math.abs(s.rect.w - cleaned.rect.w) < 0.6 &&
+                      Math.abs(s.rect.h - cleaned.rect.h) < 0.6
+              );
+              if (alreadyCleaned) {
+                  return;
+              }
+
+              await preloadPatchImage(cleaned.patchDataUrl);
+
+              const cleanStroke: PenStroke = {
+                  points: [],
+                  color: cleaned.sampledColor,
+                  size: 1,
+                  isEraser: false,
+                  isImagePatch: true,
+                  patchDataUrl: cleaned.patchDataUrl,
+                  rect: cleaned.rect,
+              };
+
+              const updatedDrawings = {
+                  ...drawingsRef.current,
+                  [pageName]: [...currentPageDrawings, cleanStroke],
+              };
+              drawingsRef.current = updatedDrawings;
+              setDrawings(updatedDrawings);
+              addToHistory(placedTextsRef.current, updatedDrawings);
+              redrawCanvas(pageName);
+          } finally {
+              isManualCleaningRef.current = false;
           }
-
-          const currentPageDrawings = drawingsRef.current[pageName] || [];
-          const alreadyCleaned = currentPageDrawings.some(
-              (s) =>
-                  s.isImagePatch &&
-                  s.rect &&
-                  Math.abs(s.rect.x - cleaned.rect.x) < 0.4 &&
-                  Math.abs(s.rect.y - cleaned.rect.y) < 0.4 &&
-                  Math.abs(s.rect.w - cleaned.rect.w) < 0.6 &&
-                  Math.abs(s.rect.h - cleaned.rect.h) < 0.6
-          );
-          if (alreadyCleaned) {
-              return;
-          }
-
-          await preloadPatchImage(cleaned.patchDataUrl);
-
-          const cleanStroke: PenStroke = {
-              points: [],
-              color: cleaned.sampledColor,
-              size: 1,
-              isEraser: false,
-              isImagePatch: true,
-              patchDataUrl: cleaned.patchDataUrl,
-              rect: cleaned.rect,
-          };
-
-          const updatedDrawings = {
-              ...drawingsRef.current,
-              [pageName]: [...currentPageDrawings, cleanStroke],
-          };
-          drawingsRef.current = updatedDrawings;
-          setDrawings(updatedDrawings);
-          addToHistory(placedTextsRef.current, updatedDrawings);
-          redrawCanvas(pageName);
           return;
       }
 

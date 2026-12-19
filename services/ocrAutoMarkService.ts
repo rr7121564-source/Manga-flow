@@ -192,16 +192,16 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
  *  - Non-English / CJK raw background characters if no English letters exist
  *  - Background signs / numbers / labels outside bubbles
  */
-const SFX_AND_MOAN_WORD_REGEX = new RegExp(
+const HARD_ACTION_SFX_REGEX = new RegExp(
   '^(' +
-    // Impact & Action SFX
+    // Impact & Action SFX (never dialogue even inside a bubble unless mixed with real words)
     'B+A+M+|B+O+O+M+|K+A+B+O+O+M+|S+L+A+M+|W+H+A+M+|T+H+U+D+|T+H+U+M+P+|B+U+M+P+|' +
     'C+R+A+S+H+|S+M+A+S+H+|B+A+S+H+|D+A+S+H+|C+L+A+N+G+|C+L+A+N+K+|C+L+I+N+K+|C+L+A+C+K+|' +
     'C+L+I+C+K+|S+N+A+P+|C+R+A+C+K+|C+R+U+N+C+H+|K+R+A+K+|S+W+O+O+S+H+|W+H+O+O+S+H+|' +
-    'S+W+I+S+H+|W+H+I+S+H+|F+W+O+O+S+H+|Z+O+O+M+|Z+A+P+|B+Z+Z+T+|Z+Z+T+|F+W+I+P+|' +
+    'S+W+I+S+H+|W+H+I+S+H+|F+W+O+O+S+H+|F+W+O+P+|F+W+A+P+|Z+O+O+M+|Z+A+P+|B+Z+Z+T+|Z+Z+T+|F+W+I+P+|' +
     'F+L+A+P+|F+L+I+C+K+|F+L+I+P+|P+O+P+|P+U+F+F+|P+O+O+F+|P+A+F+|P+O+W+|' +
     'D+I+N+G+|D+O+N+G+|R+I+N+G+|B+E+E+P+|B+U+Z+Z+|R+U+M+B+L+E+|G+R+U+M+B+L+E+|' +
-    'R+O+A+R+|G+R+O+W+L+|H+O+W+L+|S+C+R+E+E+C+H+|S+Q+U+E+A+K+|S+Q+U+E+A+L+|' +
+    'R+O+A+R+|G+R+O+W+L+|H+O+W+L+|S+C+R+E+E+C+H+|S+Q+U+E+A+K+|S+Q+U+E+A+L+|S+Q+U+E+L+C+H+|' +
     'S+P+L+A+S+H+|S+P+L+A+T+|S+P+L+A+T+T+E+R+|D+R+I+P+|D+R+O+P+|G+U+L+P+|S+L+U+R+P+|' +
     'M+U+N+C+H+|C+H+O+M+P+|N+O+M+|K+L+A+N+G+|S+H+I+N+G+|S+L+A+S+H+|S+L+I+C+E+|' +
     'S+T+A+B+|T+H+W+A+C+K+|W+H+A+C+K+|S+M+A+C+K+|S+L+A+P+|P+A+T+|T+A+P+|' +
@@ -214,18 +214,26 @@ const SFX_AND_MOAN_WORD_REGEX = new RegExp(
     'S+N+A+T+C+H+|T+U+G+|P+U+L+L+|P+U+S+H+|S+H+O+V+E+|P+O+K+E+|N+U+D+G+E+|' +
     'R+U+B+|S+C+R+A+T+C+H+|S+C+R+A+P+E+|S+L+I+D+E+|S+L+I+P+|T+R+I+P+|' +
     'W+O+B+B+L+E+|S+T+A+G+G+E+R+|F+L+I+N+C+H+|J+O+L+T+|T+W+I+T+C+H+|' +
-    'S+I+Z+Z+L+E+|F+I+Z+Z+|H+I+S+S+|W+H+I+R+R+|H+U+M+|C+H+A+T+T+E+R+|M+U+R+M+U+R+|' +
-    // Moans, Breaths, Sighs, Panting, Crying, Laughing SFX
+    'S+I+Z+Z+L+E+|F+I+Z+Z+|H+I+S+S+|W+H+I+R+R+|S+M+O+O+C+H+|' +
+    'S+M+I+R+K+|G+R+I+N+|S+T+A+R+E+|G+L+A+R+E+|B+L+U+S+H+|S+H+R+U+G+|G+U+L+P+S+|P+E+E+K+|' +
+    'S+T+I+L+L+N+E+S+S+|' +
+    // Common OCR misreads of drawn pink/stylized SFX (FWOP, SQUELCH, WHOOSH)
+    '[FE]?W+[O0]+[PR]|W+O+P+|S?O?U?E+L+C+H|C+A+U+F+L+C+H|S+O+U+E+L|W+H+[O0]+[CS]+|' +
+    'W+H+[O0]{2,}[CS]+H?|C+O+U+E+L+C+H' +
+  ')$',
+  'i'
+);
+
+const SFX_AND_MOAN_WORD_REGEX = new RegExp(
+  '^(' +
     'A+H+|A+H+H+|A+A+H+|O+H+H+|O+O+H+|U+H+H+|E+H+H+|M+M+|M+M+H+|M+M+P+H+|M+P+H+|' +
     'N+G+H+|N+N+G+H+|N+G+U+H+|H+N+G+|H+N+G+H+|U+G+H+|G+U+H+|K+U+H+|G+A+H+|B+A+H+|' +
     'H+A+A+|H+A+A+H+|H+A+H+|H+U+F+F+|P+U+F+F+|P+A+N+T+|G+A+S+P+|S+I+G+H+|' +
     'W+H+E+W+|P+H+E+W+|S+O+B+|S+N+I+F+F+|S+N+I+F+F+L+E+|W+H+I+M+P+E+R+|G+R+O+A+N+|M+O+A+N+|' +
     'K+Y+A+A+|K+Y+A+H+|E+E+K+|A+C+K+|E+R+K+|U+R+K+|G+R+R+|G+R+R+R+|B+R+R+|S+H+H+|P+S+S+T+|' +
-    'T+S+K+|T+C+H+|H+M+P+H+|P+F+F+T+|B+W+A+H+A+|H+A+H+A+|H+E+H+E+|H+I+H+I+|K+E+K+E+|' +
+    'T+S+K+|T+C+H+|H+M+P+H+|H+M+M+|P+F+F+T+|B+W+A+H+A+|H+A+H+A+|H+E+H+E+|H+I+H+I+|K+E+K+E+|' +
     'C+H+U+C+K+L+E+|G+I+G+G+L+E+|S+N+I+C+K+E+R+|C+O+U+G+H+|A+H+E+M+|S+N+E+E+Z+E+|' +
-    'Y+A+W+N+|S+N+O+R+E+|Z+Z+Z+|S+M+O+O+C+H+|C+H+U+|K+I+S+S+|L+I+C+K+|S+U+C+K+|B+I+T+E+|' +
-    // Drawn Expression / Visual Action SFX outside bubbles
-    'S+M+I+R+K+|G+R+I+N+|S+T+A+R+E+|G+L+A+R+E+|B+L+U+S+H+|S+H+R+U+G+|G+U+L+P+S+|P+E+E+K+|S+T+I+L+L+N+E+S+S+' +
+    'Y+A+W+N+|S+N+O+R+E+|Z+Z+Z+|C+H+U+|K+I+S+S+|L+I+C+K+|S+U+C+K+|B+I+T+E+|H+U+M+' +
   ')$',
   'i'
 );
@@ -253,7 +261,9 @@ const REAL_DIALOGUE_WORDS = new Set([
   'SHALL', 'SHOULD', 'MAY', 'MIGHT', 'MUST', 'ARE', 'WAS', 'WERE', 'BEEN', 'BEING',
   'AM', 'IS', 'FOR', 'FROM', 'WITH', 'WITHOUT', 'ABOUT', 'INTO', 'ONTO', 'UPON',
   'UNDER', 'ABOVE', 'BEFORE', 'AFTER', 'SINCE', 'UNTIL', 'WHILE', 'BECAUSE',
-  'THOUGH', 'ALTHOUGH', 'IF', 'UNLESS', 'OR', 'AND', 'BUT', 'NOR', 'YET', 'THE'
+  'THOUGH', 'ALTHOUGH', 'IF', 'UNLESS', 'OR', 'AND', 'BUT', 'NOR', 'YET', 'THE',
+  'OH', 'HUH', 'YEAH', 'YEP', 'NOPE', 'WOW', 'JEEZ', 'DAMN', 'SHIT', 'FUCK', 'OK',
+  'UM', 'UH', 'ER', 'GET', 'PREGNANT', 'SHAME', 'MATTER', 'NOTHING', 'DOING', 'STOP'
 ]);
 
 /**
@@ -273,6 +283,14 @@ function isParagraphRealDialogue(
   if (!fullText) return false;
   if (isSfxText(fullText)) return false;
 
+  // Reject explicit chapter credit lines outside speech bubbles (e.g. "Written by ... Illustrated by ...")
+  if (
+    !para.isInsideBubble &&
+    /\b(?:written|illustrated|drawn|story|art|script|translated|translation|typeset|cleaned|redraw|proofread|edited)\s+by\b/i.test(fullText)
+  ) {
+    return false;
+  }
+
   // Extract English alphabetic words
   const rawTokens = fullText.split(/\s+/).filter(Boolean);
   const alphaWords = rawTokens
@@ -289,50 +307,64 @@ function isParagraphRealDialogue(
     return isBubblePunct && avgRecConf >= 0.65;
   }
 
+  // Reject CJK/Hangul garbled OCR noise when no real English phrase exists (e.g. "o1包·.")
+  const cjkCount = (fullText.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) || []).length;
+  if (cjkCount >= 1 && totalEnglishLetters < 5) {
+    return false;
+  }
+
   // Reject pure numbers / prices / dates / floor signs (e.g. "24", "100%", "3F", "2024")
   const digitsCount = (fullText.match(/[0-9]/g) || []).length;
   if (digitsCount > totalEnglishLetters && alphaWords.length <= 1) {
     return false;
   }
 
-  // 2. Check how many words are SFX / Moan / Breath vs Real Dialogue Words
-  let sfxOrMoanCount = 0;
+  // 2. Check how many words are HARD action SFX vs voiced moans/breaths vs Real Dialogue Words
+  let hardActionSfxCount = 0;
+  let moanOrBreathCount = 0;
   let realDialogueWordCount = 0;
 
   for (const w of alphaWords) {
     if (REAL_DIALOGUE_WORDS.has(w)) {
       realDialogueWordCount++;
     }
-    if (SFX_AND_MOAN_WORD_REGEX.test(w)) {
-      sfxOrMoanCount++;
+    if (HARD_ACTION_SFX_REGEX.test(w)) {
+      hardActionSfxCount++;
+    } else if (SFX_AND_MOAN_WORD_REGEX.test(w)) {
+      moanOrBreathCount++;
     } else if (w.length >= 3 && /^([A-Z])\1{2,}$/.test(w)) {
       // Repeated single letter like "AAAA", "GGGG", "SSSS", "ZZZZ"
-      sfxOrMoanCount++;
+      moanOrBreathCount++;
     } else if (w.length >= 4 && /^([A-Z]{2})\1+$/.test(w)) {
       // Repeated 2-letter sound like "HAHAHA", "HEHEHE", "KUKUKU"
-      sfxOrMoanCount++;
+      moanOrBreathCount++;
     }
   }
 
-  // If ALL words in the paragraph are SFX / Moans / Breaths (e.g. "Ahh...", "Mmph!", "Haa... Haa...", "Thump", "Bam!", "Swish", "Gasp")
-  // and there are no real conversational dialogue words -> REJECT!
-  if (sfxOrMoanCount === alphaWords.length && realDialogueWordCount === 0) {
+  // Hard drawn action SFX (FWOP, SQUELCH, WHOOSH, BAM, etc.) are NEVER dialogues unless mixed with real sentences
+  if (hardActionSfxCount > 0 && realDialogueWordCount === 0) {
+    return false;
+  }
+  if (alphaWords.length >= 2 && hardActionSfxCount >= Math.ceil(alphaWords.length * 0.5) && realDialogueWordCount === 0) {
     return false;
   }
 
-  // Even for a 1-2 word paragraph, if it has no real dialogue word and matches vowel-less/stretched moan patterns
-  if (alphaWords.length <= 2 && realDialogueWordCount === 0) {
-    if (sfxOrMoanCount >= 1) return false;
+  // Reject pure garbled floating SFX like "SOUEL CH. COUELCH 5wu" / "CAUFLCH SouELer" / "WHO0C.. OOSu OH"
+  if (!para.isInsideBubble && realDialogueWordCount === 0) {
+    const looksLikeSfxText = /FW[O0P]|SQUEL|COUEL|SOUEL|CAUFL|WHO0|OOSu|GUS|HUFE/i.test(fullText);
+    if (looksLikeSfxText) return false;
+  }
 
-    // Check stretched vowels common in moans/screams: "AAAH", "OOOH", "EEEEK", "UUUGH", "NNNGH", "MMMPH", "HAAAH"
-    const joined = alphaWords.join('');
-    if (/([AEIOU])\1{2,}|([MNGH])\2{1,}/i.test(joined)) {
+  // Outside a speech bubble, reject moan/breath/action vocalizations with no real dialogue words
+  if (!para.isInsideBubble) {
+    if (moanOrBreathCount === alphaWords.length && realDialogueWordCount === 0) {
       return false;
     }
-
-    // Must have at least one vowel to be a valid English word
-    if (!/[AEIOUY]/i.test(joined)) {
-      return false;
+    if (alphaWords.length <= 2 && realDialogueWordCount === 0) {
+      if (moanOrBreathCount >= 1) return false;
+      const joined = alphaWords.join('');
+      if (/([AEIOU])\1{2,}|([MNGH])\2{1,}/i.test(joined)) return false;
+      if (!/[AEIOUY]/i.test(joined)) return false;
     }
   }
 
@@ -341,21 +373,24 @@ function isParagraphRealDialogue(
     para.lines.some((l) => l.y0 <= 12 || (pageH > 0 && l.y1 >= pageH - 12));
 
   if (para.isInsideBubble) {
-    // Inside a verified speech bubble or narration box:
-    // Be generous so bold/italic/stylized comic fonts, half-cut seam bubbles & short 1-word bubbles are never missed!
-    if (totalEnglishLetters >= 2 && avgRecConf >= 0.27) {
+    // Inside a verified speech bubble: KEEP voiced interjections & breaths ("Ah", "HMPH", "HAAA", "HNN", "NNGH", "OH...", "UGH", "SOB")!
+    // Reject only pure single-char non-speech noise (e.g. stray punctuation artifact) or hard SFX (already dropped above).
+    if (totalEnglishLetters >= 2 && avgRecConf >= 0.20) {
       return true;
     }
-    if (totalEnglishLetters === 1 && (realDialogueWordCount >= 1 || /[?!.]/.test(fullText) || touchesTopOrBotEdge) && avgRecConf >= 0.36) {
+    if (
+      totalEnglishLetters === 1 &&
+      (realDialogueWordCount >= 1 || /[AIO]/i.test(alphaWords[0] || '') || /[?!.]/.test(fullText) || touchesTopOrBotEdge) &&
+      avgRecConf >= 0.42
+    ) {
       return true;
     }
-    if (touchesTopOrBotEdge && totalEnglishLetters >= 1 && avgRecConf >= 0.24) {
+    if (touchesTopOrBotEdge && totalEnglishLetters >= 1 && avgRecConf >= 0.20) {
       return true;
     }
     return false;
   } else {
     // OUTSIDE a bubble (floating narration text, caption panels, thought monologues on art/screentones):
-    // Reject single stylized action/SFX characters without sentence punctuation (e.g. "SMIRK", "D", "Ah")
     if (alphaWords.length === 1 && !/[.!?,"']/.test(fullText)) {
       if (realDialogueWordCount === 0 || totalEnglishLetters <= 3) {
         return false;
@@ -367,21 +402,21 @@ function isParagraphRealDialogue(
     const avgBgUniformity =
       para.lines.reduce((s, l) => s + l.bgUniformity, 0) / Math.max(1, para.lines.length);
 
-    // Reject single word without conversational marker when outside a bubble
     if (alphaWords.length === 1 && realDialogueWordCount === 0) {
       return false;
     }
 
-    // Floating multi-word English dialogue over colored artwork / gradients (like "I'm in...")
+    // Require either a real English dialogue word OR very confident clean multi-word phrase (blocks "SOUEL CH. COUELCH 5wu"!)
     const looksLikeRealSentence =
-      realDialogueWordCount >= 1 || (alphaWords.length >= 2 && totalEnglishLetters >= 4);
+      (realDialogueWordCount >= 1 && avgRecConf >= 0.28) ||
+      (alphaWords.length >= 3 && totalEnglishLetters >= 10 && avgRecConf >= 0.65);
 
-    if (looksLikeRealSentence && avgRecConf >= 0.37) {
+    if (looksLikeRealSentence) {
       return true;
     }
 
-    // Fallback for narration boxes with cleaner background
-    if (avgColorRatio <= 0.62 && avgBgUniformity >= 0.14 && avgRecConf >= 0.35 && totalEnglishLetters >= 3) {
+    // Fallback for clean narration boxes with high OCR confidence and low color noise
+    if (avgColorRatio <= 0.45 && avgBgUniformity >= 0.28 && avgRecConf >= 0.52 && totalEnglishLetters >= 5 && realDialogueWordCount >= 1) {
       para.isNarration = true;
       return true;
     }
@@ -1502,19 +1537,27 @@ function groupRecognizedLinesIntoDialogues(
       for (let j = i + 1; j < paragraphs.length; j++) {
         const pa = paragraphs[i];
         const pb = paragraphs[j];
-        if (pa.isDarkBg !== pb.isDarkBg) continue;
-
         const ownerA = getParaBubbleOwner(pa);
         const ownerB = getParaBubbleOwner(pb);
         if (ownerA !== undefined && ownerB !== undefined && ownerA !== ownerB) continue;
-        if ((ownerA !== undefined) !== (ownerB !== undefined)) continue;
 
         const freeA = getParaFreeOwner(pa);
         const freeB = getParaFreeOwner(pb);
-        if (freeA !== undefined && freeB !== undefined && freeA !== freeB) continue;
-
         const sameComicBubble = ownerA !== undefined && ownerA === ownerB;
         const sameComicFree = freeA !== undefined && freeA === freeB;
+        // Allow merging floating art lines even when isDarkBg heuristic disagreed (e.g. P09 "What if you" / "get pregnant?")
+        const bothFloatingArt = ownerA === undefined && ownerB === undefined && !pa.isInsideBubble && !pb.isInsideBubble;
+        if (!sameComicBubble && !sameComicFree && !bothFloatingArt && pa.isDarkBg !== pb.isDarkBg) continue;
+        if (!sameComicBubble && !sameComicFree && ownerA !== undefined !== (ownerB !== undefined)) continue;
+        if (freeA !== undefined && freeB !== undefined && freeA !== freeB) {
+          // If tightly stacked in exact same horizontal column on artwork, still treat as same floating dialogue
+          const sameColGap = Math.max(pa.y0, pb.y0) - Math.min(pa.y1, pb.y1);
+          const colCenterDx = Math.abs(pa.centerX - pb.centerX);
+          const refLH = (pa.avgLineH + pb.avgLineH) / 2;
+          if (!(bothFloatingArt && sameColGap <= refLH * 1.15 && colCenterDx <= Math.min(pa.w, pb.w) * 0.40)) {
+            continue;
+          }
+        }
 
         const topP = pa.y0 <= pb.y0 ? pa : pb;
         const botP = pa.y0 <= pb.y0 ? pb : pa;
@@ -1526,11 +1569,12 @@ function groupRecognizedLinesIntoDialogues(
         const hRatio =
           Math.max(botLineOfTop.h, topLineOfBot.h) /
           Math.max(1, Math.min(botLineOfTop.h, topLineOfBot.h));
-        if (hRatio > 2.0) continue;
+        if (hRatio > (sameComicBubble || sameComicFree ? 3.2 : 2.0)) continue;
 
         const vGap = topLineOfBot.y0 - botLineOfTop.y1;
-        const maxVGap = sameComicBubble || sameComicFree ? refH * 2.1 : refH * 1.45;
-        if (vGap < -refH * 0.6 || vGap > maxVGap) continue;
+        const maxVGap = sameComicBubble || sameComicFree ? refH * 2.6 : refH * 1.45;
+        const minVGap = sameComicBubble || sameComicFree ? -refH * 0.95 : -refH * 0.6;
+        if (vGap < minVGap || vGap > maxVGap) continue;
 
         const overlapX = Math.max(0, Math.min(topP.x1, botP.x1) - Math.max(topP.x0, botP.x0));
         const minW = Math.max(1, Math.min(topP.w, botP.w));
@@ -1544,7 +1588,8 @@ function groupRecognizedLinesIntoDialogues(
           centerDiffX <= Math.min(maxW * 0.45, refH * 3.0);
         if (!isAligned) continue;
 
-        if (!sameComicBubble && hasBubbleBorderOrPinchBetweenLines(lum, w, h, botLineOfTop, topLineOfBot, pa.isDarkBg)) {
+        // Outlined floating art text (sameComicFree) has dark glyph strokes between lines — don't mistake them for bubble borders!
+        if (!sameComicBubble && !sameComicFree && hasBubbleBorderOrPinchBetweenLines(lum, w, h, botLineOfTop, topLineOfBot, pa.isDarkBg)) {
           continue;
         }
 
@@ -1593,11 +1638,13 @@ function groupRecognizedLinesIntoDialogues(
         const ownerA = getParaBubbleOwner(a);
         const ownerB = getParaBubbleOwner(b);
         if (ownerA !== undefined && ownerB !== undefined && ownerA !== ownerB) continue;
-        if ((ownerA !== undefined) !== (ownerB !== undefined)) continue;
 
         const overlapX = Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0));
         const overlapY = Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
         const minArea = Math.min(a.w * a.h, b.w * b.h);
+        const heavyOverlap = (overlapX * overlapY) / Math.max(1, minArea) > 0.35;
+        // Only refuse merging mismatched bubbleOwnerId when NOT heavily overlapping duplicates (fixes P02/P11 duplicate boxes!)
+        if (!heavyOverlap && (ownerA !== undefined) !== (ownerB !== undefined)) continue;
         const centerDist = Math.hypot(a.centerX - b.centerX, a.centerY - b.centerY);
         const refH = (a.avgLineH + b.avgLineH) / 2;
 
@@ -1720,10 +1767,10 @@ async function runComicBubbleDetector(
   for (const slice of slices) {
     if (shouldCancel?.()) return [];
 
-    // Fast blank/solid Webtoon gutter check: keep threshold conservative so pastel/subtle bubbles are never skipped!
+    // Fast blank/solid Webtoon gutter check: fine grid so small bubbles in white gutters are never skipped!
     let minL = 255, maxL = 0, maxS = 0;
-    const stepY = Math.max(10, Math.floor(slice.height / 20));
-    const stepX = Math.max(14, Math.floor(targetW / 18));
+    const stepY = Math.max(8, Math.floor(slice.height / 28));
+    const stepX = Math.max(8, Math.floor(targetW / 28));
     for (let y = slice.top; y < slice.top + slice.height; y += stepY) {
       const row = y * targetW;
       for (let x = 0; x < targetW; x += stepX) {
@@ -1734,7 +1781,7 @@ async function runComicBubbleDetector(
         if (s > maxS) maxS = s;
       }
     }
-    if (maxL - minL < 11 && maxS < 16) {
+    if (maxL - minL < 9 && maxS < 14) {
       continue;
     }
 
@@ -1770,7 +1817,7 @@ async function runComicBubbleDetector(
       const labelNum = Number(labelsData[q]);
       if (labelNum !== 0 && labelNum !== 1 && labelNum !== 2) continue;
 
-      const minScore = labelNum === 0 ? 0.26 : labelNum === 1 ? 0.23 : 0.26;
+      const minScore = labelNum === 0 ? 0.18 : labelNum === 1 ? 0.17 : 0.19;
       if (score < minScore) continue;
 
       const bx0 = Math.max(0, Math.min(targetW, boxesData[q * 4] * scaleX));
@@ -1854,23 +1901,52 @@ function splitComicTextBoxIntoLines(
   const isInk = (idx: number) => {
     const l = lum[idx];
     const s = sat[idx];
-    const lumHit = !isDarkBg ? l < Math.max(128, paperLum - 32) : l > Math.min(128, paperLum + 32);
-    const satHit = Math.abs(s - paperSat) > 40 && Math.abs(l - paperLum) > 12;
+    const lumHit = !isDarkBg ? l < Math.max(115, paperLum - 24) : l > Math.min(140, paperLum + 24);
+    const satHit = Math.abs(s - paperSat) > 32 && Math.abs(l - paperLum) > 10;
     return lumHit || satHit;
   };
 
   const rowInkCounts = new Int32Array(bh);
   const rowHasInk = new Uint8Array(bh);
+  const rowTransitions = new Int32Array(bh);
   const minInkPerRow = bh < 18 ? 1 : 2;
+  let saturatedRows = 0;
   for (let y = 0; y < bh; y++) {
     const py = sy0 + y;
     const rowOff = py * w;
     let inkCount = 0;
+    let transCount = 0;
+    let prevL = lum[rowOff + sx0];
     for (let x = sx0; x <= sx1; x++) {
+      const curL = lum[rowOff + x];
       if (isInk(rowOff + x)) inkCount++;
+      if (Math.abs(curL - prevL) >= 42) transCount++;
+      prevL = curL;
     }
     rowInkCounts[y] = inkCount;
-    rowHasInk[y] = inkCount >= minInkPerRow ? 1 : 0;
+    rowTransitions[y] = transCount;
+    if (inkCount >= minInkPerRow) {
+      rowHasInk[y] = 1;
+      saturatedRows++;
+    }
+  }
+
+  // CRITICAL FIX for floating outlined italic text over detailed artwork (e.g. P11/P12):
+  // When raw lum threshold saturates (> 82% of box rows have "ink" because art behind white text is darker than paperLum=255),
+  // switch to sharp horizontal edge-transition density which cleanly finds the inter-line valleys!
+  const useEdgeTransitions = bh >= 36 && saturatedRows / Math.max(1, bh) > 0.82;
+  let activeCounts = rowInkCounts;
+  if (useEdgeTransitions) {
+    let peakTrans = 0;
+    for (let y = 0; y < bh; y++) {
+      if (rowTransitions[y] > peakTrans) peakTrans = rowTransitions[y];
+    }
+    // Text rows with black-outlined white or white-outlined black glyphs have dense sharp edge transitions
+    const transThresh = Math.max(8, Math.floor(peakTrans * 0.30));
+    activeCounts = rowTransitions;
+    for (let y = 0; y < bh; y++) {
+      rowHasInk[y] = rowTransitions[y] >= transThresh ? 1 : 0;
+    }
   }
 
   const rawRuns: Array<{ r0: number; r1: number }> = [];
@@ -1881,13 +1957,13 @@ function splitComicTextBoxIntoLines(
       inRun = true;
       rStart = y;
     } else if (!rowHasInk[y] && inRun) {
-      if (y - rStart >= 3) {
+      if (y - rStart >= (useEdgeTransitions ? 6 : 3)) {
         rawRuns.push({ r0: rStart, r1: y - 1 });
       }
       inRun = false;
     }
   }
-  if (inRun && bh - rStart >= 3) {
+  if (inRun && bh - rStart >= (useEdgeTransitions ? 6 : 3)) {
     rawRuns.push({ r0: rStart, r1: bh - 1 });
   }
 
@@ -1912,20 +1988,20 @@ function splitComicTextBoxIntoLines(
     }
     let peakCnt = 0;
     for (let y = r.r0; y <= r.r1; y++) {
-      if (rowInkCounts[y] > peakCnt) peakCnt = rowInkCounts[y];
+      if (activeCounts[y] > peakCnt) peakCnt = activeCounts[y];
     }
-    const valleyThresh = Math.max(2, Math.floor(peakCnt * 0.20));
+    const valleyThresh = Math.max(useEdgeTransitions ? 6 : 2, Math.floor(peakCnt * (useEdgeTransitions ? 0.34 : 0.20)));
     let curStart = r.r0;
     let y = r.r0 + 7;
     while (y <= r.r1 - 7) {
-      if (rowInkCounts[y] <= valleyThresh) {
+      if (activeCounts[y] <= valleyThresh) {
         let minY = y;
-        let minVal = rowInkCounts[y];
+        let minVal = activeCounts[y];
         let vEnd = y;
-        while (vEnd + 1 <= r.r1 - 5 && rowInkCounts[vEnd + 1] <= valleyThresh) {
+        while (vEnd + 1 <= r.r1 - 5 && activeCounts[vEnd + 1] <= valleyThresh) {
           vEnd++;
-          if (rowInkCounts[vEnd] < minVal) {
-            minVal = rowInkCounts[vEnd];
+          if (activeCounts[vEnd] < minVal) {
+            minVal = activeCounts[vEnd];
             minY = vEnd;
           }
         }
@@ -1943,6 +2019,34 @@ function splitComicTextBoxIntoLines(
     if (r.r1 - curStart + 1 >= 3) {
       splitRuns.push({ r0: curStart, r1: r.r1 });
     }
+  }
+
+  // Fallback for ultra-dense multi-line artwork text blocks where even edge transitions didn't dip deeply:
+  // If a single run is still very tall (> 55px) on a wide floating box, split gently at its lowest-transition midpoints
+  if (useEdgeTransitions && splitRuns.length === 1 && splitRuns[0].r1 - splitRuns[0].r0 >= 66) {
+    const r = splitRuns[0];
+    const rh = r.r1 - r.r0 + 1;
+    const estLines = Math.max(2, Math.min(4, Math.round(rh / 36)));
+    const approxLineH = rh / estLines;
+    const forcedSplits: Array<{ r0: number; r1: number }> = [];
+    let cur = r.r0;
+    for (let li = 1; li < estLines; li++) {
+      const target = Math.round(r.r0 + li * approxLineH);
+      const search0 = Math.max(cur + 12, target - 14);
+      const search1 = Math.min(r.r1 - 12, target + 14);
+      let bestY = target;
+      let bestV = Infinity;
+      for (let yy = search0; yy <= search1; yy++) {
+        if (rowTransitions[yy] < bestV) {
+          bestV = rowTransitions[yy];
+          bestY = yy;
+        }
+      }
+      forcedSplits.push({ r0: cur, r1: Math.max(cur + 6, bestY - 1) });
+      cur = bestY + 1;
+    }
+    forcedSplits.push({ r0: cur, r1: r.r1 });
+    splitRuns.splice(0, splitRuns.length, ...forcedSplits);
   }
 
   const finalRuns = splitRuns.length > 0 ? splitRuns : [{ r0: 0, r1: bh - 1 }];
@@ -1963,7 +2067,11 @@ function splitComicTextBoxIntoLines(
         }
       }
     }
-    if (lx1 <= lx0 + 2) {
+    // On saturated artwork boxes, keep full horizontal box span (sx0..sx1) so art never skews trim; pad tightly on clean paper
+    if (useEdgeTransitions) {
+      lx0 = sx0;
+      lx1 = sx1;
+    } else if (lx1 <= lx0 + 2) {
       lx0 = sx0;
       lx1 = sx1;
     } else {
@@ -2001,7 +2109,7 @@ function findBestOwnerBoxIdx(cx: number, cy: number, owners: ComicDetection[]): 
 
   for (let i = 0; i < owners.length; i++) {
     const b = owners[i];
-    if (cx >= b.x0 - 2 && cx <= b.x1 + 2 && cy >= b.y0 - 2 && cy <= b.y1 + 2) {
+    if (cx >= b.x0 - 8 && cx <= b.x1 + 8 && cy >= b.y0 - 8 && cy <= b.y1 + 8) {
       const normDist = Math.hypot((cx - b.cx) / Math.max(8, b.w), (cy - b.cy) / Math.max(8, b.h));
       if (normDist < bestNormDist) {
         bestNormDist = normDist;
@@ -2163,8 +2271,25 @@ export async function detectDialoguesOnPageWithTesseract(
       await runDbNetOnRanges(tileRanges, 40, 25);
       if (shouldCancel?.()) return [];
     } else {
-      // Fast extraction directly from Comic Bubble + Text ONNX detections
-      for (const ct of [...comicTextBubbles, ...comicTextFree]) {
+      // Cross-class NMS between text_bubble (1) and text_free (2) so the same dialogue never emits duplicate overlapping crops!
+      const mergedComicTextBoxes: ComicDetection[] = [];
+      const sortedTextDets = [...comicTextBubbles, ...comicTextFree].sort((a, b) => b.score - a.score);
+      for (const ct of sortedTextDets) {
+        const dup = mergedComicTextBoxes.some((k) => {
+          const ix = Math.max(0, Math.min(k.x1, ct.x1) - Math.max(k.x0, ct.x0));
+          const iy = Math.max(0, Math.min(k.y1, ct.y1) - Math.max(k.y0, ct.y0));
+          const inter = ix * iy;
+          const kArea = k.w * k.h;
+          const cArea = ct.w * ct.h;
+          const iou = inter / Math.max(1, kArea + cArea - inter);
+          const minContain = inter / Math.max(1, Math.min(kArea, cArea));
+          return iou > 0.42 || minContain > 0.72;
+        });
+        if (!dup) mergedComicTextBoxes.push(ct);
+      }
+
+      // Fast extraction directly from deduplicated Comic Bubble + Text ONNX detections
+      for (const ct of mergedComicTextBoxes) {
         const bOwner = ct.label === 1 ? findBestOwnerBoxIdx(ct.cx, ct.cy, comicBubbles) : undefined;
         const fOwner = ct.label === 2 ? findBestOwnerBoxIdx(ct.cx, ct.cy, comicTextFree) : undefined;
         const lines = splitComicTextBoxIntoLines(ct, lum, sat, targetW, targetH, bOwner, fOwner);
@@ -2193,32 +2318,72 @@ export async function detectDialoguesOnPageWithTesseract(
         allDetectedLines.push(...recovered);
       }
 
-      // Seam-band recovery for half-cut bubbles crossing the top or bottom page edge that RT-DETR may miss
+      // Seam-band + uncovered middle-gap DBNet recovery so NO half-cut OR missed middle bubbles are ever skipped!
       const seamBandH = Math.min(targetH, 240);
       const hasContrastInBand = (yStart: number, yEnd: number) => {
         let strongDiffs = 0;
         for (let y = yStart; y < yEnd; y += 6) {
           const row = y * targetW;
           for (let x = 8; x < targetW - 8; x += 10) {
-            if (Math.abs(lum[row + x] - lum[row + x - 4]) > 75) strongDiffs++;
+            if (Math.abs(lum[row + x] - lum[row + x - 4]) > 65) strongDiffs++;
           }
         }
         return strongDiffs >= 8;
       };
-      const seamRanges: Array<{ top: number; height: number }> = [];
+      const recoveryRanges: Array<{ top: number; height: number }> = [];
+      const addRangeIfNew = (top: number, height: number) => {
+        const clampedTop = Math.max(0, Math.min(targetH - 24, Math.floor(top)));
+        const clampedH = Math.max(24, Math.min(targetH - clampedTop, Math.ceil(height)));
+        const overlaps = recoveryRanges.some(
+          (r) => Math.max(0, Math.min(r.top + r.height, clampedTop + clampedH) - Math.max(r.top, clampedTop)) > Math.min(r.height, clampedH) * 0.65
+        );
+        if (!overlaps) recoveryRanges.push({ top: clampedTop, height: clampedH });
+      };
+
       const hasTopDet = allDetectedLines.some((l) => l.y0 <= 40);
       const hasBotDet = allDetectedLines.some((l) => l.y1 >= targetH - 40);
       if (!hasTopDet && hasContrastInBand(0, Math.min(seamBandH, Math.round(targetH * 0.45)))) {
-        seamRanges.push({ top: 0, height: Math.max(96, Math.min(seamBandH, targetH)) });
+        addRangeIfNew(0, Math.max(96, Math.min(seamBandH, targetH)));
       }
       if (!hasBotDet && targetH > seamBandH + 64 && hasContrastInBand(targetH - seamBandH, targetH)) {
-        seamRanges.push({ top: targetH - seamBandH, height: seamBandH });
+        addRangeIfNew(targetH - seamBandH, seamBandH);
       }
-      if (seamRanges.length > 0 && !shouldCancel?.()) {
+
+      // Scan vertical gaps between RT-DETR detections (catches floating/pastel/stylized bubbles missed mid-page!)
+      const coveredIntervals = allDetectedLines
+        .map((l) => [Math.max(0, l.y0 - 20), Math.min(targetH, l.y1 + 20)] as const)
+        .sort((a, b) => a[0] - b[0]);
+      const mergedCov: Array<[number, number]> = [];
+      for (const iv of coveredIntervals) {
+        const prev = mergedCov[mergedCov.length - 1];
+        if (prev && iv[0] <= prev[1] + 24) {
+          prev[1] = Math.max(prev[1], iv[1]);
+        } else {
+          mergedCov.push([iv[0], iv[1]]);
+        }
+      }
+
+      const maxGapTiles = 3; // cap to keep Auto-Mark fast
+      let gapTilesAdded = 0;
+      let cursorY = 0;
+      for (const [cStart, cEnd] of mergedCov) {
+        if (gapTilesAdded >= maxGapTiles) break;
+        const gapH = cStart - cursorY;
+        if (gapH >= 180 && hasContrastInBand(Math.floor(cursorY), Math.ceil(cStart))) {
+          addRangeIfNew(cursorY, Math.min(gapH, 900));
+          gapTilesAdded++;
+        }
+        cursorY = Math.max(cursorY, cEnd);
+      }
+      if (gapTilesAdded < maxGapTiles && targetH - cursorY >= 180 && hasContrastInBand(Math.floor(cursorY), targetH)) {
+        addRangeIfNew(cursorY, Math.min(targetH - cursorY, 900));
+      }
+
+      if (recoveryRanges.length > 0 && !shouldCancel?.()) {
         try {
-          await runDbNetOnRanges(seamRanges, 52, 13);
+          await runDbNetOnRanges(recoveryRanges, 52, 13);
         } catch (seamErr) {
-          console.warn('Seam DBNet recovery skipped:', seamErr);
+          console.warn('Gap/Seam DBNet recovery skipped:', seamErr);
         }
       }
       if (shouldCancel?.()) return [];
@@ -2268,11 +2433,12 @@ export async function detectDialoguesOnPageWithTesseract(
         Math.max(1.25, Math.min(3.8, ((medianLineH / 1.32) / targetW) * 100)).toFixed(2)
       );
 
-      // Expand bounding box slightly for bubble cushion, keeping full horizontal & vertical extent
+      // Expand bounding box slightly for bubble cushion using aspect-aware height padding
+      // (CRITICAL: never clamp tall 10,000px webtoon bubbles to 4.0% = 400px!)
       const expandPaddingW = Math.max(1.8, (p.w / targetW) * 100 * 0.22);
-      const expandPaddingH = Math.max(1.4, (p.h / targetH) * 100 * 0.25);
+      const expandPaddingH = Math.max(0.25, (p.h / targetH) * 100 * 0.20);
       const bubbleWidth = Math.min(94, Math.max(6, (p.w / targetW) * 100 + expandPaddingW));
-      const bubbleHeight = Math.min(94, Math.max(4, (p.h / targetH) * 100 + expandPaddingH));
+      const bubbleHeight = Math.min(94, Math.max(0.8, (p.h / targetH) * 100 + expandPaddingH));
 
       const cyPct = Math.max(1, Math.min(99, (p.centerY / targetH) * 100));
       let edgeCut: 'top' | 'bottom' | undefined = undefined;

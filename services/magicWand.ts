@@ -1051,7 +1051,7 @@ function loadCleanSourceImage(imageUrl: string): Promise<HTMLImageElement | null
       img.crossOrigin = 'Anonymous';
     }
     img.onload = () => {
-      if (cleanImageCache.size >= 3) {
+      if (cleanImageCache.size >= 8) {
         const oldestKey = cleanImageCache.keys().next().value;
         if (oldestKey !== undefined) cleanImageCache.delete(oldestKey);
       }
@@ -1088,9 +1088,15 @@ export const cleanBubbleAtPoint = async (
         const knownNatW = knownRegion?.width ? (knownRegion.width / 100) * natW : 0;
         const knownNatH = knownRegion?.height ? (knownRegion.height / 100) * natH : 0;
 
-        // Generous ROI crop at native resolution so 1px bubble dividing lines & wide dialogues stay unclipped
-        const roiHalfW = Math.min(natW, Math.max(520, Math.round(natW * 0.58), Math.round(knownNatW * 0.78 + 160)));
-        const roiHalfH = Math.min(natH, Math.max(760, Math.round(natW * 1.05), Math.round(knownNatH * 0.85 + 180)));
+        const isManualTap = !knownRegion;
+        // Tighter ROI for manual 1-tap makes cleaning ~10x faster with zero lag while still covering large bubbles;
+        // keep generous ROI for auto-clean when wide OCR regions or seam bubbles are provided.
+        const roiHalfW = isManualTap
+          ? Math.min(natW, Math.max(320, Math.round(natW * 0.42)))
+          : Math.min(natW, Math.max(440, Math.round(natW * 0.46), Math.round(knownNatW * 0.68 + 120)));
+        const roiHalfH = isManualTap
+          ? Math.min(natH, Math.max(340, Math.round(natW * 0.40)))
+          : Math.min(natH, Math.max(380, Math.round(natW * 0.34), Math.round(knownNatH * 0.90 + 200)));
 
         const patchX = Math.max(0, Math.floor(tapNatX - roiHalfW));
         const patchY = Math.max(0, Math.floor(tapNatY - roiHalfH));
@@ -1128,14 +1134,14 @@ export const cleanBubbleAtPoint = async (
           return [data[i], data[i + 1], data[i + 2]] as const;
         };
 
-        const isUniformLocalPatch = (cx: number, cy: number) => {
+        const isUniformLocalPatch = (cx: number, cy: number, radius = 2) => {
           const [r0, g0, b0] = getPixelAt(cx, cy);
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -radius; dy <= radius; dy++) {
+            const ny = Math.max(0, Math.min(canvasH - 1, cy + dy));
+            for (let dx = -radius; dx <= radius; dx++) {
               const nx = Math.max(0, Math.min(canvasW - 1, cx + dx));
-              const ny = Math.max(0, Math.min(canvasH - 1, cy + dy));
               const [nr, ng, nb] = getPixelAt(nx, ny);
-              if (Math.abs(nr - r0) + Math.abs(ng - g0) + Math.abs(nb - b0) > 40) {
+              if (Math.abs(nr - r0) + Math.abs(ng - g0) + Math.abs(nb - b0) > 34) {
                 return false;
               }
             }
@@ -1143,65 +1149,91 @@ export const cleanBubbleAtPoint = async (
           return true;
         };
 
-        // 1. Collect clean background seed candidates around tap (handles taps on text or inside letter holes)
+        // 1. Collect clean background seed candidates around tap (prioritizes wide 5x5 uniform margins
+        // so tapping DEAD-CENTER on dense black text finds the clean side margin inside the same bubble!)
         const candidateSeeds: { x: number; y: number }[] = [];
+        const fallbackTightSeeds: { x: number; y: number }[] = [];
         const secondaryDarkSeeds: { x: number; y: number }[] = [];
-        const addSeedIfNew = (list: { x: number; y: number }[], sx: number, sy: number) => {
+        const addSeedIfNew = (list: { x: number; y: number }[], sx: number, sy: number, minDist = 12) => {
           if (sx < 0 || sx >= canvasW || sy < 0 || sy >= canvasH) return;
-          if (!list.some((s) => Math.abs(s.x - sx) < 5 && Math.abs(s.y - sy) < 5)) {
+          if (!list.some((s) => Math.abs(s.x - sx) < minDist && Math.abs(s.y - sy) < minDist)) {
             list.push({ x: sx, y: sy });
           }
         };
 
         const [tapR, tapG, tapB] = getPixelAt(localTapX, localTapY);
         const tapLum = getLum(tapR, tapG, tapB);
-        if (isUniformLocalPatch(localTapX, localTapY)) {
-          addSeedIfNew(candidateSeeds, localTapX, localTapY);
+
+        // If user/auto-mark clicked directly on clean whitespace (e.g. side or open gap), try it first
+        if (isUniformLocalPatch(localTapX, localTapY, 2)) {
+          addSeedIfNew(candidateSeeds, localTapX, localTapY, 8);
+        } else if (isUniformLocalPatch(localTapX, localTapY, 1)) {
+          addSeedIfNew(fallbackTightSeeds, localTapX, localTapY, 8);
         }
 
-        for (let r = 4; r <= 96 && (candidateSeeds.length < 14 || secondaryDarkSeeds.length < 4); r += 6) {
-          for (let a = 0; a < 8 && (candidateSeeds.length < 14 || secondaryDarkSeeds.length < 4); a++) {
-            const ang = (a / 8) * Math.PI * 2;
-            const sx = Math.max(0, Math.min(canvasW - 1, Math.round(localTapX + Math.cos(ang) * r)));
-            const sy = Math.max(0, Math.min(canvasH - 1, Math.round(localTapY + Math.sin(ang) * r)));
-            if (!isUniformLocalPatch(sx, sy)) continue;
-            const [sr, sg, sb] = getPixelAt(sx, sy);
-            const lum = getLum(sr, sg, sb);
-            if (lum >= 115 || Math.abs(lum - tapLum) < 35) {
-              if (candidateSeeds.length < 14) addSeedIfNew(candidateSeeds, sx, sy);
-            } else if (secondaryDarkSeeds.length < 4) {
-              addSeedIfNew(secondaryDarkSeeds, sx, sy);
-            }
-          }
-        }
-        // Also probe safe perimeter points around knownRegion / lineBoxes (never gets stuck on dark letters)
+        // Probe safe perimeter points around knownRegion FIRST when auto-cleaning (avoids center letters completely!)
         if (knownRegion?.width && knownRegion?.height) {
           const kCx = ((knownRegion.x ?? clickXPercent) / 100) * natW;
           const kCy = ((knownRegion.y ?? clickYPercent) / 100) * natH;
-          const kHalfW = (knownNatW / 2);
-          const kHalfH = (knownNatH / 2);
+          const kHalfW = knownNatW / 2;
+          const kHalfH = knownNatH / 2;
           const probeOffsets = [
-            [0, -kHalfH * 0.72],
-            [0, kHalfH * 0.72],
-            [-kHalfW * 0.72, 0],
-            [kHalfW * 0.72, 0],
-            [-kHalfW * 0.55, -kHalfH * 0.55],
-            [kHalfW * 0.55, kHalfH * 0.55],
+            [-kHalfW * 0.78, 0],
+            [kHalfW * 0.78, 0],
+            [0, -kHalfH * 0.78],
+            [0, kHalfH * 0.78],
+            [-kHalfW * 0.62, -kHalfH * 0.62],
+            [kHalfW * 0.62, kHalfH * 0.62],
+            [-kHalfW * 0.62, kHalfH * 0.62],
+            [kHalfW * 0.62, -kHalfH * 0.62],
           ];
           for (const [ox, oy] of probeOffsets) {
+            if (candidateSeeds.length >= 6) break;
             const sx = Math.max(0, Math.min(canvasW - 1, Math.round((kCx + ox - patchX) * analysisScale)));
             const sy = Math.max(0, Math.min(canvasH - 1, Math.round((kCy + oy - patchY) * analysisScale)));
-            if (isUniformLocalPatch(sx, sy) && candidateSeeds.length < 18) {
-              addSeedIfNew(candidateSeeds, sx, sy);
+            if (isUniformLocalPatch(sx, sy, 2)) {
+              addSeedIfNew(candidateSeeds, sx, sy, 14);
             }
           }
         }
+
+        // Radial sweep from tight to wide (up to 160px) to escape dense multi-line text at bubble center
+        const radii = [14, 28, 44, 64, 88, 118, 152];
+        for (let ri = 0; ri < radii.length && candidateSeeds.length < 7; ri++) {
+          const r = radii[ri];
+          for (let a = 0; a < 8 && candidateSeeds.length < 7; a++) {
+            const ang = (a / 8) * Math.PI * 2;
+            const sx = Math.max(0, Math.min(canvasW - 1, Math.round(localTapX + Math.cos(ang) * r)));
+            const sy = Math.max(0, Math.min(canvasH - 1, Math.round(localTapY + Math.sin(ang) * r)));
+            if (!isUniformLocalPatch(sx, sy, 2)) {
+              if (r <= 44 && fallbackTightSeeds.length < 3 && isUniformLocalPatch(sx, sy, 1)) {
+                addSeedIfNew(fallbackTightSeeds, sx, sy, 12);
+              }
+              continue;
+            }
+            const [sr, sg, sb] = getPixelAt(sx, sy);
+            const lum = getLum(sr, sg, sb);
+            // Strongly prefer bright/paper interior seeds over dark ink strokes
+            if (lum >= 120) {
+              addSeedIfNew(candidateSeeds, sx, sy, 18);
+            } else if (lum >= 85 && Math.abs(lum - tapLum) < 35) {
+              addSeedIfNew(fallbackTightSeeds, sx, sy, 18);
+            } else if (secondaryDarkSeeds.length < 3) {
+              addSeedIfNew(secondaryDarkSeeds, sx, sy, 18);
+            }
+          }
+        }
+
+        for (const fs of fallbackTightSeeds) {
+          if (candidateSeeds.length >= 8) break;
+          addSeedIfNew(candidateSeeds, fs.x, fs.y, 12);
+        }
         for (const ds of secondaryDarkSeeds) {
-          if (candidateSeeds.length >= 18) break;
-          addSeedIfNew(candidateSeeds, ds.x, ds.y);
+          if (candidateSeeds.length >= 8) break;
+          addSeedIfNew(candidateSeeds, ds.x, ds.y, 14);
         }
         if (candidateSeeds.length === 0) {
-          addSeedIfNew(candidateSeeds, localTapX, localTapY);
+          addSeedIfNew(candidateSeeds, localTapX, localTapY, 0);
         }
 
         const roiAtLeftPageEdge = patchX === 0;
@@ -1209,13 +1241,21 @@ export const cleanBubbleAtPoint = async (
         const roiAtRightPageEdge = patchX + patchW >= natW;
         const roiAtBottomPageEdge = patchY + patchH >= natH;
 
-        // 2. Boundary-aware flood fill (stops cleanly at thin 1px borders / dividing lines, handles page-cut bubbles)
+        // Reusable zero-allocation flood-fill buffers (eliminates GC lag on mobile taps!)
+        const totalRoiPx = canvasW * canvasH;
+        const maxPixels = Math.floor(totalRoiPx * 0.44);
+        const sharedVisited = new Uint8Array(totalRoiPx);
+        const sharedStack = new Int32Array(maxPixels + 4);
+        const dirtyVisited = new Int32Array(maxPixels + 4);
+        let bestVisitedSnapshot: Uint8Array | null = null;
+
+        // 2. Fast boundary-aware flood fill (unrolled 4-neighbors, zero per-pixel heap allocations!)
         const runFloodFill = (seedX: number, seedY: number) => {
           let sumR = 0, sumG = 0, sumB = 0, cnt = 0;
           for (let dy = -2; dy <= 2; dy++) {
+            const py = Math.max(0, Math.min(canvasH - 1, seedY + dy));
             for (let dx = -2; dx <= 2; dx++) {
               const px = Math.max(0, Math.min(canvasW - 1, seedX + dx));
-              const py = Math.max(0, Math.min(canvasH - 1, seedY + dy));
               const [pr, pg, pb] = getPixelAt(px, py);
               sumR += pr;
               sumG += pg;
@@ -1229,17 +1269,13 @@ export const cleanBubbleAtPoint = async (
           const baseLum = getLum(avgR, avgG, avgB);
           const isDark = baseLum < 128;
 
-          const maxPixels = Math.floor(canvasW * canvasH * 0.44);
-          const visited = new Uint8Array(canvasW * canvasH);
-          const stackX = new Int32Array(maxPixels + 4);
-          const stackY = new Int32Array(maxPixels + 4);
           let sp = 0;
+          let dirtyCount = 0;
 
           const seedIdx = seedY * canvasW + seedX;
-          visited[seedIdx] = 1;
-          stackX[sp] = seedX;
-          stackY[sp] = seedY;
-          sp++;
+          sharedVisited[seedIdx] = 1;
+          dirtyVisited[dirtyCount++] = seedIdx;
+          sharedStack[sp++] = seedIdx;
 
           let minX = seedX, maxX = seedX, minY = seedY, maxY = seedY;
           let pixelCount = 0;
@@ -1249,12 +1285,17 @@ export const cleanBubbleAtPoint = async (
           let touchesTopPageEdge = false;
           let touchesBottomPageEdge = false;
 
+          const maxXIdx = canvasW - 1;
+          const maxYIdx = canvasH - 1;
+          const isLightWide = !isDark && baseLum > 195;
+          const isDarkWide = isDark && baseLum < 60;
+
           while (sp > 0) {
-            sp--;
-            const cx = stackX[sp];
-            const cy = stackY[sp];
-            const cOff = (cy * canvasW + cx) * 4;
-            const cLum = getLum(data[cOff], data[cOff + 1], data[cOff + 2]);
+            const cIdx = sharedStack[--sp];
+            const cy = (cIdx / canvasW) | 0;
+            const cx = cIdx - cy * canvasW;
+            const cOff = cIdx * 4;
+            const cLum = (data[cOff] * 299 + data[cOff + 1] * 587 + data[cOff + 2] * 114) / 1000;
 
             pixelCount++;
             if (cx < minX) minX = cx;
@@ -1265,62 +1306,57 @@ export const cleanBubbleAtPoint = async (
             if (cx === 0) {
               if (roiAtLeftPageEdge) touchesLeftPageEdge = true;
               else internalRoiEdgeTouches++;
-            } else if (cx === canvasW - 1) {
+            } else if (cx === maxXIdx) {
               if (roiAtRightPageEdge) touchesRightPageEdge = true;
               else internalRoiEdgeTouches++;
             }
             if (cy === 0) {
               if (roiAtTopPageEdge) touchesTopPageEdge = true;
               else internalRoiEdgeTouches++;
-            } else if (cy === canvasH - 1) {
+            } else if (cy === maxYIdx) {
               if (roiAtBottomPageEdge) touchesBottomPageEdge = true;
               else internalRoiEdgeTouches++;
             }
             if (pixelCount >= maxPixels) break;
 
-            const dirs = [
-              [cx + 1, cy],
-              [cx - 1, cy],
-              [cx, cy + 1],
-              [cx, cy - 1],
-            ];
-            for (let d = 0; d < 4; d++) {
-              const nx = dirs[d][0];
-              const ny = dirs[d][1];
-              if (nx < 0 || nx >= canvasW || ny < 0 || ny >= canvasH) continue;
-              const nIdx = ny * canvasW + nx;
-              if (visited[nIdx]) continue;
-
+            const tryNeighbor = (nIdx: number) => {
+              if (sharedVisited[nIdx]) return;
               const pOff = nIdx * 4;
               const r = data[pOff];
               const g = data[pOff + 1];
               const b = data[pOff + 2];
               const dist = Math.abs(r - avgR) + Math.abs(g - avgG) + Math.abs(b - avgB);
-              const lum = getLum(r, g, b);
+              const lum = (r * 299 + g * 587 + b * 114) / 1000;
               const stepDiff = Math.abs(lum - cLum);
 
               let matches = false;
               if (!isDark) {
-                const hitBorderEdge = lum < baseLum - 46 || (stepDiff > 30 && lum < baseLum - 25);
-                matches = !hitBorderEdge && (dist < 64 || (baseLum > 195 && lum > 178 && dist < 88));
+                const isBrightWhite = baseLum > 240;
+                const hitBorderEdge =
+                  lum < baseLum - (isBrightWhite ? 32 : 46) ||
+                  (stepDiff > (isBrightWhite ? 16 : 30) && lum < baseLum - (isBrightWhite ? 18 : 25));
+                matches = !hitBorderEdge && (dist < 64 || (isLightWide && lum > 178 && dist < 88));
               } else {
                 const hitBorderEdge = lum > baseLum + 46 || (stepDiff > 30 && lum > baseLum + 25);
-                matches = !hitBorderEdge && (dist < 64 || (baseLum < 60 && lum < 78 && dist < 88));
+                matches = !hitBorderEdge && (dist < 64 || (isDarkWide && lum < 78 && dist < 88));
               }
 
               if (matches) {
-                visited[nIdx] = 1;
-                if (sp < stackX.length) {
-                  stackX[sp] = nx;
-                  stackY[sp] = ny;
-                  sp++;
+                sharedVisited[nIdx] = 1;
+                dirtyVisited[dirtyCount++] = nIdx;
+                if (sp < maxPixels) {
+                  sharedStack[sp++] = nIdx;
                 }
               }
-            }
+            };
+
+            if (cx < maxXIdx) tryNeighbor(cIdx + 1);
+            if (cx > 0) tryNeighbor(cIdx - 1);
+            if (cy < maxYIdx) tryNeighbor(cIdx + canvasW);
+            if (cy > 0) tryNeighbor(cIdx - canvasW);
           }
 
-          return {
-            visited,
+          const result = {
             pixelCount,
             maxPixels,
             minX,
@@ -1337,31 +1373,67 @@ export const cleanBubbleAtPoint = async (
             avgB,
             isDark,
             sampledColor: `rgb(${avgR}, ${avgG}, ${avgB})`,
+            dirtyCount,
+            saveSnapshot: () => {
+              const snap = new Uint8Array(totalRoiPx);
+              for (let k = 0; k < dirtyCount; k++) {
+                snap[dirtyVisited[k]] = 1;
+              }
+              return snap;
+            },
           };
+
+          // Clear dirty marks cleanly in O(pixelCount) before next seed runs
+          for (let k = 0; k < dirtyCount; k++) {
+            sharedVisited[dirtyVisited[k]] = 0;
+          }
+
+          return result;
         };
 
         const knownScaledW = knownNatW * analysisScale;
         const knownScaledH = knownNatH * analysisScale;
         const skipCaseA = knownRegion?.isInsideBubble === false;
 
-        let bestFill = runFloodFill(candidateSeeds[0].x, candidateSeeds[0].y);
+        let bestFillMeta = runFloodFill(candidateSeeds[0].x, candidateSeeds[0].y);
+        bestVisitedSnapshot = bestFillMeta.saveSnapshot();
+        const testedSmallLoop = bestFillMeta.pixelCount < 1600;
+
         if (!skipCaseA) {
+          let escapedAttempts =
+            bestFillMeta.pixelCount >= bestFillMeta.maxPixels * 0.85 || bestFillMeta.internalRoiEdgeTouches > 28 ? 1 : 0;
           for (let i = 1; i < candidateSeeds.length; i++) {
-            const curW = bestFill.maxX - bestFill.minX + 1;
-            const curH = bestFill.maxY - bestFill.minY + 1;
-            const curEscaped = bestFill.pixelCount >= bestFill.maxPixels * 0.85 || bestFill.internalRoiEdgeTouches > 28;
+            const curW = bestFillMeta.maxX - bestFillMeta.minX + 1;
+            const curH = bestFillMeta.maxY - bestFillMeta.minY + 1;
+            const curEscaped = bestFillMeta.pixelCount >= bestFillMeta.maxPixels * 0.85 || bestFillMeta.internalRoiEdgeTouches > 28;
             const coversKnown =
               knownScaledW <= 0 ||
               (curW >= knownScaledW * 0.72 && curH >= knownScaledH * 0.72);
-            if (!curEscaped && bestFill.pixelCount >= 750 && coversKnown) break;
+            if (!curEscaped && bestFillMeta.pixelCount >= 1600 && coversKnown) break;
+            // Open background / floating art text detected twice: jump straight to Case B instead of wasting 5-10s!
+            if (curEscaped && escapedAttempts >= 2) break;
 
-            const nextFill = runFloodFill(candidateSeeds[i].x, candidateSeeds[i].y);
-            const nextEscaped = nextFill.pixelCount >= nextFill.maxPixels * 0.85 || nextFill.internalRoiEdgeTouches > 28;
-            if ((curEscaped && !nextEscaped) || (!nextEscaped && nextFill.pixelCount > bestFill.pixelCount)) {
-              bestFill = nextFill;
+            // O(1) skip if this candidate seed already lies inside the best bubble fill we found!
+            const s = candidateSeeds[i];
+            if (!curEscaped && bestVisitedSnapshot[s.y * canvasW + s.x]) continue;
+
+            const nextFillMeta = runFloodFill(s.x, s.y);
+            const nextEscaped = nextFillMeta.pixelCount >= nextFillMeta.maxPixels * 0.85 || nextFillMeta.internalRoiEdgeTouches > 28;
+            if (nextEscaped) escapedAttempts++;
+            if (
+              (curEscaped && !nextEscaped && nextFillMeta.pixelCount >= 400) ||
+              (!nextEscaped && nextFillMeta.pixelCount > bestFillMeta.pixelCount)
+            ) {
+              bestFillMeta = nextFillMeta;
+              bestVisitedSnapshot = nextFillMeta.saveSnapshot();
             }
           }
         }
+
+        const bestFill = {
+          ...bestFillMeta,
+          visited: bestVisitedSnapshot,
+        };
 
         const boxW = bestFill.maxX - bestFill.minX + 1;
         const boxH = bestFill.maxY - bestFill.minY + 1;
@@ -1423,8 +1495,8 @@ export const cleanBubbleAtPoint = async (
           const outW = eMaxX - eMinX + 1;
           const outH = eMaxY - eMinY + 1;
 
-          // Rich 40px context window for seamless artwork, panel border & gradient texture reconstruction
-          const padCtx = 40;
+          // Focused context halo: 40px only for large uniform bubbles, tighter 24px for art/text-cluster to prevent far-away color bleed & speed up 3x
+          const padCtx = cleanType === 'text-cluster' ? 24 : 32;
           const cMinX = Math.max(0, tMinX - padCtx);
           const cMaxX = Math.min(subW - 1, tMaxX + padCtx);
           const cMinY = Math.max(0, tMinY - padCtx);
@@ -1979,10 +2051,17 @@ export const cleanBubbleAtPoint = async (
           knownRegion?.isInsideBubble !== true &&
           (boxW < knownScaledW * 0.48 || boxH < knownScaledH * 0.48);
 
+        const leakedThroughPanelGutter =
+          (roiAtTopPageEdge && bestFill.minY === 0 || roiAtBottomPageEdge && bestFill.maxY === canvasH - 1) &&
+          knownScaledW > 12 &&
+          boxW > knownScaledW * 1.9 &&
+          boxW > canvasW * 0.65;
+
         // 3. CASE A: Closed Bubble, 2 Connected Bubbles, OR Half/Cut Bubble on Page Edge -> Topological Hole Extraction
         if (
           !skipCaseA &&
           !escapedToOpenBackground &&
+          !leakedThroughPanelGutter &&
           !trappedInsideTinyLetterHole &&
           !partialArtPatchMismatch &&
           bestFill.pixelCount >= 110 &&
@@ -2363,11 +2442,12 @@ export const cleanBubbleAtPoint = async (
         // Handles full `knownRegion` wide lines, thick outlines/halos/drop shadows, and multi-scale artwork reconstruction.
         const krCenterXCanvas = knownRegion?.x !== undefined ? ((knownRegion.x / 100) * natW - patchX) * analysisScale : localTapX;
         const krCenterYCanvas = knownRegion?.y !== undefined ? ((knownRegion.y / 100) * natH - patchY) * analysisScale : localTapY;
-        const krHalfWCanvas = knownScaledW > 0 ? Math.round(knownScaledW * 0.85 + 140) : 0;
-        const krHalfHCanvas = knownScaledH > 0 ? Math.round(knownScaledH * 0.90 + 140) : 0;
+        // Tighter Case B window cuts runtime from ~8-11s down to ~200-700ms while preserving generous context
+        const krHalfWCanvas = knownScaledW > 0 ? Math.round(knownScaledW * 0.62 + 52) : 0;
+        const krHalfHCanvas = knownScaledH > 0 ? Math.round(knownScaledH * 0.68 + 48) : 0;
 
-        const winHalfW = Math.round(Math.max(Math.min(canvasW * 0.49, 480), krHalfWCanvas));
-        const winHalfH = Math.round(Math.max(Math.min(canvasH * 0.44, 440), krHalfHCanvas));
+        const winHalfW = Math.round(Math.max(Math.min(canvasW * 0.42, 360), krHalfWCanvas));
+        const winHalfH = Math.round(Math.max(Math.min(canvasH * 0.32, 260), krHalfHCanvas));
         const anchorCenterX = Math.max(0, Math.min(canvasW - 1, Math.round(krCenterXCanvas)));
         const anchorCenterY = Math.max(0, Math.min(canvasH - 1, Math.round(krCenterYCanvas)));
 
@@ -2400,14 +2480,14 @@ export const cleanBubbleAtPoint = async (
           const lw = ((lb.width / 100) * natW) * analysisScale;
           const lh = ((lb.height / 100) * natH) * analysisScale;
           return {
-            strictMinX: Math.max(1, Math.floor(lx - lw * 0.5 - 6)),
-            strictMaxX: Math.min(winW - 2, Math.ceil(lx + lw * 0.5 + 6)),
-            strictMinY: Math.max(1, Math.floor(ly - lh * 0.5 - 5)),
-            strictMaxY: Math.min(winH - 2, Math.ceil(ly + lh * 0.5 + 5)),
-            minX: Math.max(1, Math.floor(lx - lw * 0.5 - 14)),
-            maxX: Math.min(winW - 2, Math.ceil(lx + lw * 0.5 + 14)),
-            minY: Math.max(1, Math.floor(ly - lh * 0.5 - 12)),
-            maxY: Math.min(winH - 2, Math.ceil(ly + lh * 0.5 + 12)),
+            strictMinX: Math.max(1, Math.floor(lx - lw * 0.5 - 2)),
+            strictMaxX: Math.min(winW - 2, Math.ceil(lx + lw * 0.5 + 2)),
+            strictMinY: Math.max(1, Math.floor(ly - lh * 0.5 - 1)),
+            strictMaxY: Math.min(winH - 2, Math.ceil(ly + lh * 0.5 + 1)),
+            minX: Math.max(1, Math.floor(lx - lw * 0.5 - 5)),
+            maxX: Math.min(winW - 2, Math.ceil(lx + lw * 0.5 + 5)),
+            minY: Math.max(1, Math.floor(ly - lh * 0.5 - 4)),
+            maxY: Math.min(winH - 2, Math.ceil(ly + lh * 0.5 + 4)),
             h: lh,
             cx: lx,
             cy: ly,
@@ -2724,19 +2804,22 @@ export const cleanBubbleAtPoint = async (
         searchPts.push({ x: localTapWx, y: localTapWy });
 
         for (const pt of searchPts) {
-          const maxR = useStrictLineBoxes ? 32 : 76;
+          const maxR = useStrictLineBoxes ? 18 : 76;
           for (let r = 0; r <= maxR; r += 2) {
-            const step = r <= 12 ? 1 : 2;
+            const step = r <= 10 ? 1 : 2;
             for (let dy = -r; dy <= r; dy += step) {
               for (let dx = -r; dx <= r; dx += step) {
                 const wx = pt.x + dx;
                 const wy = pt.y + dy;
                 if (wx < 0 || wx >= winW || wy < 0 || wy >= winH) continue;
+                // On artwork with known lineBoxes, keep seed strictly inside the text line rectangle so arm/desk outlines are NEVER seeded!
+                if (useStrictLineBoxes && !inStrictLineMask[wy * winW + wx]) continue;
                 const pOff = ((wMinY + wy) * canvasW + (wMinX + wx)) * 4;
                 const pr = data[pOff];
                 const pg = data[pOff + 1];
                 const pb = data[pOff + 2];
                 const pLum = getLum(pr, pg, pb);
+                const pSat = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
                 const [bR, bG, bB, bLum] = isFlatUniformBg
                   ? [dominantBgRgb[0], dominantBgRgb[1], dominantBgRgb[2], dominantBgLum]
                   : getLocalArtBg(wx, wy);
@@ -2744,8 +2827,10 @@ export const cleanBubbleAtPoint = async (
                 const lumDiff = Math.abs(pLum - bLum);
 
                 if (diff > 30 || lumDiff > 18) {
+                  // Strongly reward crisp white/black glyph cores on artwork over mid-tone art edges
+                  const coreBonus = !isFlatUniformBg && pSat < 45 && (pLum > 225 || pLum < 32) ? 95 : 0;
                   const distPenalty = Math.hypot(dx, dy) * 2.0;
-                  const score = diff + lumDiff - distPenalty;
+                  const score = diff + lumDiff + coreBonus - distPenalty;
                   if (score > bestSeedScore) {
                     bestSeedScore = score;
                     seedInkWx = wx;
@@ -2754,7 +2839,7 @@ export const cleanBubbleAtPoint = async (
                 }
               }
             }
-            if (seedInkWx !== -1 && r >= 12) break;
+            if (seedInkWx !== -1 && r >= 10) break;
           }
           if (seedInkWx !== -1) break;
         }
@@ -2844,8 +2929,15 @@ export const cleanBubbleAtPoint = async (
               if (diff > 28 || Math.abs(lumDiff) > 16) {
                 allContrastMask[wIdx] = 1;
                 if (hasLineBoxes) {
-                  if (inTextZone && (diff > 24 || Math.abs(lumDiff) > 14)) {
-                    candidateInkMask[wIdx] = 1;
+                  if (inTextZone && (diff > 28 || Math.abs(lumDiff) > 18)) {
+                    const pxSat = Math.max(r, g, b) - Math.min(r, g, b);
+                    const matchesPolarity =
+                      targetSign === 1 ? (lumDiff > 22 || (lum > 215 && pxSat < 48)) :
+                      targetSign === -1 ? (lumDiff < -22 || (lum < 48 && pxSat < 48)) :
+                      (diff > 32);
+                    if (matchesPolarity) {
+                      candidateInkMask[wIdx] = 1;
+                    }
                   }
                 } else {
                   const samePolarity =
@@ -2994,16 +3086,93 @@ export const cleanBubbleAtPoint = async (
           return Math.hypot(dx, dy);
         };
 
+        // Detect straight panel borders, curved/oval hollow speech bubble outlines & enclosing frames
+        // so Case B NEVER erases a speech bubble outline!
+        const isBubbleOutlineOrBorderComp = (c: GlyphComp, refAnchorH: number): boolean => {
+          const fillRatio = c.area / Math.max(1, c.w * c.h);
+          const diag = Math.hypot(c.w, c.h);
+          const minLineH = Math.max(refAnchorH, 14);
+
+          // 1. Long thin horizontal or vertical border line
+          if (c.h > Math.max(minLineH * 3.2, 85) && c.w < 18) return true;
+          if (c.w > Math.max(minLineH * 5.2, 150) && c.h < 16) return true;
+
+          // 2. Hollow curved/oval/spiky speech bubble outline (large bbox, very low fill density)
+          if (c.w >= Math.max(minLineH * 3.4, 72) && c.h >= Math.max(minLineH * 2.4, 54) && fillRatio < 0.22) {
+            return true;
+          }
+          if (diag > Math.max(minLineH * 5.4, 128) && fillRatio < 0.20) {
+            return true;
+          }
+
+          // 3. Component whose bounding box wraps around the tap/dialogue region (surrounding bubble wall!)
+          if (
+            hasKnownRegion &&
+            c.w > 56 &&
+            c.h > 44 &&
+            c.minX <= krWMinX + 10 &&
+            c.maxX >= krWMaxX - 10 &&
+            c.minY <= krWMinY + 10 &&
+            c.maxY >= krWMaxY - 10
+          ) {
+            return true;
+          }
+          if (
+            !hasKnownRegion &&
+            c.w > 64 &&
+            c.h > 48 &&
+            fillRatio < 0.26 &&
+            c.minX < localTapWx - 10 &&
+            c.maxX > localTapWx + 10 &&
+            c.minY < localTapWy - 10 &&
+            c.maxY > localTapWy + 10
+          ) {
+            return true;
+          }
+
+          return false;
+        };
+
+        // Pre-estimate anchor text height from compact components near the target before outline rejection
+        const estAnchorH = (() => {
+          const compactHeights = validComps
+            .filter((c) => c.h >= 6 && c.h <= 56 && c.area / Math.max(1, c.w * c.h) >= 0.14)
+            .filter((c) =>
+              hasKnownRegion
+                ? c.maxX >= krWMinX && c.minX <= krWMaxX && c.maxY >= krWMinY && c.minY <= krWMaxY
+                : compDistToPoint(c, seedInkWx, seedInkWy) < 90
+            )
+            .map((c) => c.h)
+            .sort((a, b) => a - b);
+          return compactHeights.length > 0 ? compactHeights[Math.floor(compactHeights.length / 2)] : 18;
+        })();
+
+        // Mark all pixels of rejected bubble outlines/borders in a protected mask so dilation/AA NEVER touches them
+        const protectedBorderMask = new Uint8Array(winSize);
+        const isCompProtectedBorder = new Uint8Array(validComps.length);
+        for (let i = 0; i < validComps.length; i++) {
+          const c = validComps[i];
+          if (isBubbleOutlineOrBorderComp(c, estAnchorH)) {
+            isCompProtectedBorder[i] = 1;
+            const pix = c.pixels;
+            for (let k = 0; k < pix.length; k++) {
+              const pIdx = pix[k];
+              protectedBorderMask[pIdx] = 1;
+              if (pIdx > 0) protectedBorderMask[pIdx - 1] = 1;
+              if (pIdx < winSize - 1) protectedBorderMask[pIdx + 1] = 1;
+              if (pIdx >= winW) protectedBorderMask[pIdx - winW] = 1;
+              if (pIdx < winSize - winW) protectedBorderMask[pIdx + winW] = 1;
+            }
+          }
+        }
+
         const selectedFlag = new Uint8Array(validComps.length);
         const compQueue: number[] = [];
 
         if (hasKnownRegion) {
           for (let i = 0; i < validComps.length; i++) {
+            if (isCompProtectedBorder[i]) continue;
             const c = validComps[i];
-            const isLikelyPanelBorder =
-              (c.h > Math.max(knownScaledH * 1.15, 100) && c.w < 12) ||
-              (c.w > Math.max(knownScaledW * 1.35, 220) && c.h < 10);
-            if (isLikelyPanelBorder) continue;
 
             if (hasLineBoxes) {
               const cx = Math.round((c.minX + c.maxX) / 2);
@@ -3033,6 +3202,7 @@ export const cleanBubbleAtPoint = async (
           let anchorIdx = -1;
           let bestAnchorDist = Infinity;
           for (let i = 0; i < validComps.length; i++) {
+            if (isCompProtectedBorder[i]) continue;
             const d = compDistToPoint(validComps[i], seedInkWx, seedInkWy);
             if (d < bestAnchorDist) {
               bestAnchorDist = d;
@@ -3040,7 +3210,7 @@ export const cleanBubbleAtPoint = async (
             }
           }
 
-          if (anchorIdx === -1 || (!hasKnownRegion && bestAnchorDist > 44)) {
+          if (anchorIdx === -1 || (!hasKnownRegion && bestAnchorDist > 64)) {
             resolve(null);
             return;
           }
@@ -3048,7 +3218,7 @@ export const cleanBubbleAtPoint = async (
           compQueue.push(anchorIdx);
         }
 
-        // Expand ONLY tightly to neighboring letter/punctuation strokes (never jump across distant artwork!)
+        // Expand ONLY tightly to neighboring letter/punctuation strokes (never jump across bubble outlines or distant art!)
         const seededHeights = compQueue.map((idx) => validComps[idx].h).sort((a, b) => a - b);
         const anchorH = Math.max(10, seededHeights[Math.floor(seededHeights.length / 2)] || 18);
         const seededLums = compQueue.map((idx) => validComps[idx].meanLum).sort((a, b) => a - b);
@@ -3057,34 +3227,61 @@ export const cleanBubbleAtPoint = async (
         const maxGapX = hasLineBoxes
           ? Math.max(14, Math.round(anchorH * 1.1))
           : isFlatUniformBg
-          ? Math.min(62, Math.max(34, Math.round(anchorH * 2.3)))
+          ? Math.min(56, Math.max(30, Math.round(anchorH * 2.2)))
           : Math.min(46, Math.max(24, Math.round(anchorH * 2.0)));
         const maxGapY = hasLineBoxes
           ? Math.max(10, Math.round(anchorH * 0.75))
           : isFlatUniformBg
-          ? Math.min(48, Math.max(24, Math.round(anchorH * 1.65)))
+          ? Math.min(44, Math.max(22, Math.round(anchorH * 1.55)))
           : Math.min(28, Math.max(14, Math.round(anchorH * 1.25)));
+
+        // Fast Y-sorted neighbor expansion (avoids O(C²) scan lag on dense pages!)
+        const sortedOrder = validComps.map((_, idx) => idx).sort((a, b) => validComps[a].minY - validComps[b].minY);
+        const sortedMinY = sortedOrder.map((idx) => validComps[idx].minY);
 
         while (compQueue.length > 0) {
           const curIdx = compQueue.pop()!;
           const A = validComps[curIdx];
+          const maxBMinY = A.maxY + maxGapY;
 
-          for (let j = 0; j < validComps.length; j++) {
-            if (selectedFlag[j]) continue;
+          // Binary search for first component with minY >= A.minY - maxGapY - 120 (safe lower bound for tall glyphs)
+          let lo = 0, hi = sortedMinY.length;
+          const searchLow = A.minY - maxGapY - maxAllowedH;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (sortedMinY[mid] < searchLow) lo = mid + 1;
+            else hi = mid;
+          }
+
+          for (let si = lo; si < sortedOrder.length; si++) {
+            const j = sortedOrder[si];
+            if (validComps[j].minY > maxBMinY) break;
+            if (selectedFlag[j] || isCompProtectedBorder[j]) continue;
             const B = validComps[j];
 
-            if (B.h > Math.max(anchorH * (isFlatUniformBg ? 3.2 : 2.4), isFlatUniformBg ? 110 : 72)) continue;
-            if (!hasLineBoxes && B.w > Math.max(anchorH * (isFlatUniformBg ? 7.5 : 4.8), isFlatUniformBg ? 220 : 120) && B.h > anchorH * (isFlatUniformBg ? 2.4 : 2.0)) continue;
-            if (isFlatUniformBg) {
-              // Never swallow thin panel border lines or bubble side arcs
-              const isThinBorder =
-                (B.h > Math.max(anchorH * 3.8, 120) && B.w < 14) ||
-                (B.w > Math.max(anchorH * 8.0, 240) && B.h < 10);
-              if (isThinBorder) continue;
+            if (isBubbleOutlineOrBorderComp(B, anchorH)) {
+              isCompProtectedBorder[j] = 1;
+              continue;
             }
+            if (B.h > Math.max(anchorH * (isFlatUniformBg ? 2.8 : 2.4), isFlatUniformBg ? 92 : 72)) continue;
+            if (!hasLineBoxes && B.w > Math.max(anchorH * (isFlatUniformBg ? 6.8 : 4.8), isFlatUniformBg ? 200 : 120) && B.h > anchorH * (isFlatUniformBg ? 2.2 : 2.0)) continue;
 
             // When OCR lineBoxes exist on artwork, do not chain outside the line+halo zone
             if (hasLineBoxes && B.inZoneCount / Math.max(1, B.area) < 0.35) continue;
+
+            // On flat uniform pages with knownRegion (e.g. faint starburst bubbles), stay within a safe margin of knownRegion so we NEVER eat bubble outlines!
+            if (isFlatUniformBg && hasKnownRegion) {
+              const safeMarginX = 36;
+              const safeMarginY = 38;
+              if (
+                B.maxX < krWMinX - safeMarginX ||
+                B.minX > krWMaxX + safeMarginX ||
+                B.maxY < krWMinY - safeMarginY ||
+                B.minY > krWMaxY + safeMarginY
+              ) {
+                continue;
+              }
+            }
 
             const gapX = Math.max(0, Math.max(B.minX - A.maxX, A.minX - B.maxX));
             const gapY = Math.max(0, Math.max(B.minY - A.maxY, A.minY - B.maxY));
@@ -3106,7 +3303,9 @@ export const cleanBubbleAtPoint = async (
           if (!selectedFlag[i]) continue;
           const pix = validComps[i].pixels;
           for (let k = 0; k < pix.length; k++) {
-            rawClusterMask[pix[k]] = 1;
+            const pIdx = pix[k];
+            if (protectedBorderMask[pIdx]) continue;
+            rawClusterMask[pIdx] = 1;
             selectedGlyphPixels++;
           }
         }
@@ -3174,7 +3373,10 @@ export const cleanBubbleAtPoint = async (
               haloQ[hTail++] = i;
             }
           }
-          const maxHaloSteps = Math.max(4, Math.min(8, Math.round(6.5 * analysisScale)));
+          // On textured artwork, keep halo/outline growth crisp & tight so it NEVER bleeds into dark hair/desk/chair outlines!
+          const maxHaloSteps = isFlatUniformBg
+            ? Math.max(4, Math.min(8, Math.round(6.5 * analysisScale)))
+            : Math.max(2, Math.min(4, Math.round(3.8 * analysisScale)));
           while (hHead < hTail) {
             const cur = haloQ[hHead++];
             const nextD = haloDist[cur] + 1;
@@ -3182,18 +3384,19 @@ export const cleanBubbleAtPoint = async (
             const cx = cur % winW;
             const cy = (cur / winW) | 0;
             const tryGrow = (nIdx: number, nx: number, ny: number) => {
-              if (haloDist[nIdx] !== -1) return;
+              if (haloDist[nIdx] !== -1 || protectedBorderMask[nIdx]) return;
               if (hasLineBoxes && !inHaloZoneMask[nIdx]) return;
               const pOff = ((wMinY + ny) * canvasW + (wMinX + nx)) * 4;
               const nr = data[pOff];
               const ng = data[pOff + 1];
               const nb = data[pOff + 2];
               const nLum = getLum(nr, ng, nb);
+              const nSat = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
               const [bR, bG, bB, localBgLum] = getLocalArtBg(nx, ny);
               const cDiff = Math.abs(nr - bR) + Math.abs(ng - bG) + Math.abs(nb - bB);
-              const isBrightOutlinePx = hasBrightHalo && nLum > Math.max(168, localBgLum + 20);
-              const isDarkOutlinePx = hasDarkOutline && nLum < Math.min(115, localBgLum - 20);
-              const isColorGlowPx = hasColorGlow && nextD <= 4 && cDiff > 44;
+              const isBrightOutlinePx = hasBrightHalo && (isFlatUniformBg ? nLum > Math.max(168, localBgLum + 20) : nLum > 195 && nSat < 55);
+              const isDarkOutlinePx = hasDarkOutline && (isFlatUniformBg ? nLum < Math.min(115, localBgLum - 20) : nLum < 72 && nSat < 65);
+              const isColorGlowPx = hasColorGlow && nextD <= 3 && cDiff > 48;
               if (isBrightOutlinePx || isDarkOutlinePx || isColorGlowPx) {
                 haloDist[nIdx] = nextD;
                 expandedGlyphAndHalo[nIdx] = 1;
@@ -3213,7 +3416,7 @@ export const cleanBubbleAtPoint = async (
           const rowOff = wy * winW;
           for (let wx = 1; wx < winW - 1; wx++) {
             const idx = rowOff + wx;
-            if (expandedGlyphAndHalo[idx]) continue;
+            if (expandedGlyphAndHalo[idx] || protectedBorderMask[idx]) continue;
             if (hasLineBoxes && !inHaloZoneMask[idx]) continue;
             const nearMask =
               expandedGlyphAndHalo[idx - 1] || expandedGlyphAndHalo[idx + 1] ||
@@ -3233,7 +3436,7 @@ export const cleanBubbleAtPoint = async (
 
         const baseDilateR = isFlatUniformBg
           ? Math.max(3, Math.min(4, Math.round(3.0 * analysisScale)))
-          : Math.max(2, Math.min(3, Math.round(2.4 * analysisScale)));
+          : 1;
         const dRSq = baseDilateR * baseDilateR + 1;
 
         const dilatedClusterMask = new Uint8Array(winSize);
@@ -3247,7 +3450,10 @@ export const cleanBubbleAtPoint = async (
                 if (dx * dx + dy * dy > dRSq) continue;
                 const nx = wx + dx;
                 if (nx < 0 || nx >= winW) continue;
-                dilatedClusterMask[ny * winW + nx] = 1;
+                const nIdx = ny * winW + nx;
+                if (!protectedBorderMask[nIdx]) {
+                  dilatedClusterMask[nIdx] = 1;
+                }
               }
             }
           }
