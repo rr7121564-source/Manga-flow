@@ -370,9 +370,9 @@ Match each OCR-detected comic bubble text ("ocrDialogues") to its EXACT correspo
 IMPORTANT MATCHING RULES:
 1. Match STRICTLY against the English "L" dialogue ("en") in "scriptLines" (never match against translated TL/Hinglish text).
 2. TOLERATE OCR ERRORS: Raw OCR often has typos, uppercase/lowercase differences, missing/broken spaces ("WHATARE YOU" vs "What are you"), character confusions (0/O, 1/I/l, rn/m, cl/d, 5/S, 8/B), garbled or missing punctuation, line-break hyphens, or slightly clipped words. If an OCR line clearly represents the SAME dialogue despite OCR mistakes, MATCH IT!
-3. ACCURACY FIRST — NEVER GUESS OR SWAP: Do NOT assign a dialogue from a different sentence or shift indices by ±1 just to fill slots. If an OCR item does not clearly match a specific "en" line (different words/meaning, unscripted SFX, watermarks, scanlator credits, page numbers, signboards, or gibberish), OMIT it. It is far better to omit an uncertain line than to paste the wrong dialogue!
+3. EXACT MEANING & ACCURACY FIRST — NEVER GUESS OR SWAP: Do NOT assign a dialogue from a different sentence or shift indices by ±1 just to fill slots. Verify that the core words/meaning of the OCR text genuinely match the chosen "en" line! If an OCR item is a tiny floating note, stray above-bubble label, unscripted SFX, watermark, scanlator credit, page number, signboard, or gibberish, OMIT it. It is far better to omit an uncertain line than to paste the wrong dialogue into a bubble!
 4. ONE-TO-ONE BEST MATCH: Each "ocrId" can match at most ONE "scriptPos", and each "scriptPos" can match at most ONE "ocrId" (never force false matches if an OCR bubble is unmatched or if a script line was missed by OCR).
-5. TIE-BREAKER: If short common lines like "What?", "Wait!", "Yeah.", "Huh?", "AH", "HAA" appear multiple times in "scriptLines", use strictly surrounding high-confidence matched lines and reading order to pick the exact "scriptPos".
+5. STRICT CHRONOLOGICAL TIE-BREAKER: If short common lines like "What?", "Wait!", "Yeah.", "Huh?", "AH", "HAA" appear multiple times in "scriptLines", use ONLY the immediately surrounding high-confidence matched anchors (strictly monotonic order!) to pick the exact "scriptPos". If no anchor disambiguates a short ambiguous word, OMIT it!
 ${orderGuidance}
 
 OCR DIALOGUES (ordered by reading position):

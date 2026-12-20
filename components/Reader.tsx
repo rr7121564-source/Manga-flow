@@ -236,8 +236,7 @@ const PageItem = React.memo(({
                         className="absolute inset-0 w-full h-full pointer-events-none"
                         style={{
                             zIndex: 5,
-                            opacity: hideCleanOverlays ? 0 : 1,
-                            visibility: hideCleanOverlays ? 'hidden' : 'visible',
+                            opacity: hideCleanOverlays ? 0.9 : 1,
                         }}
                     />
 
@@ -249,13 +248,12 @@ const PageItem = React.memo(({
                         className="absolute inset-0 w-full h-full pointer-events-none"
                         style={{
                             zIndex: 6,
-                            opacity: hideCleanOverlays ? 0 : 1,
-                            visibility: hideCleanOverlays ? 'hidden' : 'visible',
+                            opacity: hideCleanOverlays ? 0.9 : 1,
                         }}
                     />
 
-                    {/* Actual Texts (hidden visually only during Eye peek so original dialogues stay fully readable) */}
-                    <div style={hideCleanOverlays ? { opacity: 0, visibility: 'hidden', pointerEvents: 'none' } : undefined}>
+                    {/* Actual Texts (stay visible during Eye peek; only draw/lasso/clean overlays become translucent) */}
+                    <div>
                     {sortedTexts?.map((t: PlacedDialogue) => (
                         <DraggableText 
                             key={t.id} 
@@ -1504,6 +1502,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       localStorage.setItem('mangaFlow_autoCleanOnAutoMark', String(autoCleanOnAutoMark));
     } catch {}
   }, [autoCleanOnAutoMark]);
+  const [autoPasteOnAutoMark, setAutoPasteOnAutoMark] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mangaFlow_autoPasteOnAutoMark') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const autoPasteOnAutoMarkRef = useRef<boolean>(autoPasteOnAutoMark);
+  useEffect(() => {
+    autoPasteOnAutoMarkRef.current = autoPasteOnAutoMark;
+    try {
+      localStorage.setItem('mangaFlow_autoPasteOnAutoMark', String(autoPasteOnAutoMark));
+    } catch {}
+  }, [autoPasteOnAutoMark]);
   const markerLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const markerLongPressHandledRef = useRef<boolean>(false);
   const [isAutoMarking, setIsAutoMarking] = useState<boolean>(false);
@@ -3343,8 +3355,216 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
   };
 
-  const samplePageColorFast = (pageName: string, xPct: number, yPct: number): { bgColor: BackgroundColor; textColor: string } | null => {
+  const getDrawingOverlayHit = (
+    pageName: string,
+    xPct: number,
+    yPct: number
+  ): { hit: boolean; color?: string } => {
+    const pageDrawings = drawingsRef.current[pageName];
+    if (!pageDrawings || pageDrawings.length === 0) return { hit: false };
+
+    const pointInPoly = (px: number, py: number, pts: { x: number; y: number }[]) => {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i].x, yi = pts[i].y;
+        const xj = pts[j].x, yj = pts[j].y;
+        const intersect =
+          yi > py !== yj > py &&
+          px < ((xj - xi) * (py - yi)) / (yj - yi || 1e-6) + xi;
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    };
+
+    const distToSegSq = (
+      px: number,
+      py: number,
+      ax: number,
+      ay: number,
+      bx: number,
+      by: number
+    ) => {
+      const abx = bx - ax;
+      const aby = by - ay;
+      const lenSq = abx * abx + aby * aby;
+      if (lenSq <= 1e-6) return (px - ax) * (px - ax) + (py - ay) * (py - ay);
+      const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+      const cx = ax + t * abx;
+      const cy = ay + t * aby;
+      return (px - cx) * (px - cx) + (py - cy) * (py - cy);
+    };
+
+    const normalizeStrokeHex = (c?: string): string | undefined => {
+      if (!c) return undefined;
+      if (c === 'white' || c === 'transparent') return '#ffffff';
+      if (c === 'black') return '#000000';
+      return c;
+    };
+
+    // Walk topmost-first so eraser strokes accurately reveal bare page underneath
+    for (let i = pageDrawings.length - 1; i >= 0; i--) {
+      const stroke = pageDrawings[i];
+      if (!stroke) continue;
+
+      if (stroke.isImagePatch && stroke.rect) {
+        const r = stroke.rect;
+        const pad = 0.35;
+        if (
+          xPct >= r.x - pad &&
+          xPct <= r.x + r.w + pad &&
+          yPct >= r.y - pad &&
+          yPct <= r.y + r.h + pad
+        ) {
+          return { hit: true, color: normalizeStrokeHex(stroke.color) };
+        }
+        continue;
+      }
+
+      if (stroke.isRect && stroke.rect) {
+        const r = stroke.rect;
+        const minX = Math.min(r.x, r.x + r.w);
+        const maxX = Math.max(r.x, r.x + r.w);
+        const minY = Math.min(r.y, r.y + r.h);
+        const maxY = Math.max(r.y, r.y + r.h);
+        if (xPct >= minX && xPct <= maxX && yPct >= minY && yPct <= maxY) {
+          if (stroke.isEraser) return { hit: false };
+          return { hit: true, color: normalizeStrokeHex(stroke.color) };
+        }
+        continue;
+      }
+
+      if (stroke.isLasso && stroke.points && stroke.points.length >= 3) {
+        if (pointInPoly(xPct, yPct, stroke.points)) {
+          if (stroke.isEraser) return { hit: false };
+          return { hit: true, color: normalizeStrokeHex(stroke.color) };
+        }
+        continue;
+      }
+
+      if (stroke.points && stroke.points.length >= 1) {
+        const tol = Math.max(0.9, (stroke.size || 10) * 0.14);
+        const tolSq = tol * tol;
+        if (stroke.points.length === 1) {
+          const dx = xPct - stroke.points[0].x;
+          const dy = yPct - stroke.points[0].y;
+          if (dx * dx + dy * dy <= tolSq) {
+            if (stroke.isEraser) return { hit: false };
+            return { hit: true, color: normalizeStrokeHex(stroke.color) };
+          }
+        } else {
+          for (let j = 1; j < stroke.points.length; j++) {
+            const a = stroke.points[j - 1];
+            const b = stroke.points[j];
+            if (distToSegSq(xPct, yPct, a.x, a.y, b.x, b.y) <= tolSq) {
+              if (stroke.isEraser) return { hit: false };
+              return { hit: true, color: normalizeStrokeHex(stroke.color) };
+            }
+          }
+        }
+      }
+    }
+
+    return { hit: false };
+  };
+
+  const samplePageColorFast = (pageName: string, xPct: number, yPct: number): { bgColor: BackgroundColor; textColor: string; isFromOverlay: boolean } | null => {
     try {
+      const getBrightness = (red: number, green: number, blue: number) => (red * 299 + green * 587 + blue * 114) / 1000;
+      const toHex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+      const parseColorToRgb = (col: string): [number, number, number] | null => {
+        const c = col.trim().toLowerCase();
+        if (c === 'white' || c === 'transparent') return [255, 255, 255];
+        if (c === 'black') return [0, 0, 0];
+        if (c.startsWith('#')) {
+          const h = c.slice(1);
+          if (h.length === 3) {
+            return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+          }
+          if (h.length >= 6) {
+            return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+          }
+        }
+        const m = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+        if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+        return null;
+      };
+
+      // 1. Sample committed drawing/lasso/brush/clean overlay canvas FIRST (always full opacity in canvas buffer, even when Eye button lowers CSS opacity)
+      const overlayCanvas = canvasRefs.current[pageName];
+      if (overlayCanvas && overlayCanvas.width > 0 && overlayCanvas.height > 0) {
+        const oCtx = overlayCanvas.getContext('2d', { willReadFrequently: true });
+        if (oCtx) {
+          const ow = overlayCanvas.width;
+          const oh = overlayCanvas.height;
+          const ox = Math.max(0, Math.min(ow - 1, Math.floor((xPct / 100) * ow)));
+          const oy = Math.max(0, Math.min(oh - 1, Math.floor((yPct / 100) * oh)));
+          const sx = Math.max(0, ox - 2);
+          const sy = Math.max(0, oy - 2);
+          const sw = Math.min(5, ow - sx);
+          const sh = Math.min(5, oh - sy);
+          const oData = oCtx.getImageData(sx, sy, sw, sh).data;
+
+          let strongR = 0, strongG = 0, strongB = 0, strongW = 0, strongCount = 0;
+          let softR = 0, softG = 0, softB = 0, softW = 0, softCount = 0;
+          let centerAlpha = 0;
+
+          for (let py = 0; py < sh; py++) {
+            for (let px = 0; px < sw; px++) {
+              const idx = (py * sw + px) * 4;
+              const a = oData[idx + 3];
+              if (sx + px === ox && sy + py === oy) {
+                centerAlpha = a;
+              }
+              if (a >= 120) {
+                strongR += oData[idx] * a;
+                strongG += oData[idx + 1] * a;
+                strongB += oData[idx + 2] * a;
+                strongW += a;
+                strongCount++;
+              } else if (a >= 30) {
+                softR += oData[idx] * a;
+                softG += oData[idx + 1] * a;
+                softB += oData[idx + 2] * a;
+                softW += a;
+                softCount++;
+              }
+            }
+          }
+
+          if (centerAlpha >= 30 || strongCount >= 2 || softCount >= 4) {
+            const useStrong = strongW > 0;
+            const totalW = useStrong ? strongW : softW;
+            if (totalW > 0 && (useStrong || softCount > 0)) {
+              const avgR = Math.round((useStrong ? strongR : softR) / totalW);
+              const avgG = Math.round((useStrong ? strongG : softG) / totalW);
+              const avgB = Math.round((useStrong ? strongB : softB) / totalW);
+              const isDark = getBrightness(avgR, avgG, avgB) < 128;
+              return {
+                bgColor: `#${toHex(avgR)}${toHex(avgG)}${toHex(avgB)}`,
+                textColor: isDark ? '#ffffff' : '#000000',
+                isFromOverlay: true,
+              };
+            }
+          }
+        }
+      }
+
+      // 1b. Geometry hit-test fallback (catches transparent gaps inside auto-clean letter patches & works even while Eye button is ON or canvas is still decoding)
+      const overlayHit = getDrawingOverlayHit(pageName, xPct, yPct);
+      if (overlayHit.hit) {
+        const rgb = overlayHit.color ? parseColorToRgb(overlayHit.color) : null;
+        const avgR = rgb ? rgb[0] : 255;
+        const avgG = rgb ? rgb[1] : 255;
+        const avgB = rgb ? rgb[2] : 255;
+        const isDark = getBrightness(avgR, avgG, avgB) < 128;
+        return {
+          bgColor: `#${toHex(avgR)}${toHex(avgG)}${toHex(avgB)}`,
+          textColor: isDark ? '#ffffff' : '#000000',
+          isFromOverlay: true,
+        };
+      }
+
+      // 2. Fallback to underlying comic page image only when click is outside drawings/lasso/clean patches
       const pageEl = pageRefs.current[pageName];
       if (!pageEl) return null;
       const img = pageEl.querySelector('img') as HTMLImageElement | null;
@@ -3365,8 +3585,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       startX = Math.max(0, Math.min(w - 1, startX));
       startY = Math.max(0, Math.min(h - 1, startY));
-
-      const getBrightness = (red: number, green: number, blue: number) => (red * 299 + green * 587 + blue * 114) / 1000;
 
       let sumR = 0, sumG = 0, sumB = 0, sampleCount = 0;
       const sampleData = ctx.getImageData(Math.max(0, startX - 1), Math.max(0, startY - 1), Math.min(3, w - startX), Math.min(3, h - startY)).data;
@@ -3407,11 +3625,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
       const brightness = getBrightness(avgR, avgG, avgB);
       const isDark = brightness < 128;
-      const toHex = (n: number) => n.toString(16).padStart(2, '0');
       const hexBg = `#${toHex(avgR)}${toHex(avgG)}${toHex(avgB)}`;
       const autoText = isDark ? '#ffffff' : '#000000';
 
-      return { bgColor: hexBg, textColor: autoText };
+      return { bgColor: hexBg, textColor: autoText, isFromOverlay: false };
     } catch {
       return null;
     }
@@ -3841,7 +4058,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           let latestDrawings = drawingsRef.current;
           let latestPlacedTexts = placedTextsRef.current;
 
-          if (autoCleanOnAutoMarkRef.current && usedAiScriptMatch && addedCount > 0) {
+          const doAutoClean = autoCleanOnAutoMarkRef.current;
+          const doAutoPaste = autoPasteOnAutoMarkRef.current;
+
+          if ((doAutoClean || doAutoPaste) && usedAiScriptMatch && addedCount > 0) {
               const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
               const baseSettings = {
                   fontSize: activePreset ? activePreset.fontSize : defaultFontSize,
@@ -3855,7 +4075,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   textCase: activePreset?.textCase || defaultTextCase,
               };
 
-              if (baseSettings.fontFamily) {
+              if (doAutoPaste && baseSettings.fontFamily) {
                   try {
                       const fontLoaded = await ensureFontLoaded(baseSettings.fontFamily, { cacheOffline: true });
                       if (fontLoaded) clearWordWidthCache();
@@ -3864,7 +4084,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
               const matchedPageEntries = targetPages
                   .map((pName) => ({ pageName: pName, markers: finalMap[pName] || [] }))
-                  .filter((entry) => entry.markers.length > 0 && Boolean(imagesRef.current[entry.pageName]));
+                  .filter((entry) => entry.markers.length > 0 && (!doAutoClean || Boolean(imagesRef.current[entry.pageName])));
 
               const totalToClean = matchedPageEntries.reduce((sum, entry) => sum + entry.markers.length, 0);
               let processedClean = 0;
@@ -3875,7 +4095,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               for (const entry of matchedPageEntries) {
                   if (isCancelled()) return;
                   const imgSrc = imagesRef.current[entry.pageName];
-                  if (!imgSrc) continue;
+                  if (doAutoClean && !imgSrc) continue;
                   const currentPageDrawings = [...(nextDrawings[entry.pageName] || [])];
                   const currentPageTexts = [...(nextPlacedTexts[entry.pageName] || [])];
                   const remainingMarkers: BubbleSelection[] = [];
@@ -3885,102 +4105,116 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   for (const marker of entry.markers) {
                       if (isCancelled()) return;
                       processedClean++;
+                      const progressActionLabel = doAutoClean && doAutoPaste
+                          ? '🧼 Cleaning & pasting'
+                          : doAutoClean
+                              ? '🧼 Cleaning bubbles'
+                              : '📋 Pasting dialogues';
                       setAutoMarkProgress({
                           currentPage: targetPages.length,
                           totalPages: targetPages.length,
                           pageName: entry.pageName,
                           pageProgress: Math.round((processedClean / Math.max(1, totalToClean)) * 100),
-                          statusText: `🧼 Cleaning & pasting (${processedClean}/${totalToClean})...`
+                          statusText: `${progressActionLabel} (${processedClean}/${totalToClean})...`
                       });
 
                       const markerMeta = scannedMetaByMarkerId.get(marker.id);
-                      const knownRegion: CleanKnownRegion = {
-                          x: marker.x,
-                          y: marker.y,
-                          width: marker.width,
-                          height: marker.height,
-                          isInsideBubble: markerMeta?.isInsideBubble,
-                          lineBoxes: markerMeta?.lineBoxes,
-                      };
-
                       let cleanedPatch: Awaited<ReturnType<typeof cleanBubbleAtPoint>> = null;
-                      try {
-                          cleanedPatch = await cleanBubbleAtPoint(imgSrc, marker.x, marker.y, knownRegion);
-                          if (isCancelled()) return;
-                          if (cleanedPatch && cleanedPatch.patchDataUrl) {
-                              const alreadyCleaned = currentPageDrawings.some(
-                                  (s) =>
-                                      s.isImagePatch &&
-                                      s.rect &&
-                                      Math.abs(s.rect.x - cleanedPatch!.rect.x) < 0.4 &&
-                                      Math.abs(s.rect.y - cleanedPatch!.rect.y) < 0.4 &&
-                                      Math.abs(s.rect.w - cleanedPatch!.rect.w) < 0.6 &&
-                                      Math.abs(s.rect.h - cleanedPatch!.rect.h) < 0.6
-                              );
-                              if (!alreadyCleaned) {
-                                  await preloadPatchImage(cleanedPatch.patchDataUrl);
-                                  currentPageDrawings.push({
-                                      points: [],
-                                      color: cleanedPatch.sampledColor,
-                                      size: 1,
-                                      isEraser: false,
-                                      isImagePatch: true,
-                                      patchDataUrl: cleanedPatch.patchDataUrl,
-                                      rect: cleanedPatch.rect,
-                                  });
-                                  cleanedCount++;
-                                  pageDrawingsModified = true;
+
+                      if (doAutoClean && imgSrc) {
+                          const knownRegion: CleanKnownRegion = {
+                              x: marker.x,
+                              y: marker.y,
+                              width: marker.width,
+                              height: marker.height,
+                              isInsideBubble: markerMeta?.isInsideBubble,
+                              lineBoxes: markerMeta?.lineBoxes,
+                          };
+
+                          try {
+                              cleanedPatch = await cleanBubbleAtPoint(imgSrc, marker.x, marker.y, knownRegion);
+                              if (isCancelled()) return;
+                              if (cleanedPatch && cleanedPatch.patchDataUrl) {
+                                  const alreadyCleaned = currentPageDrawings.some(
+                                      (s) =>
+                                          s.isImagePatch &&
+                                          s.rect &&
+                                          Math.abs(s.rect.x - cleanedPatch!.rect.x) < 0.4 &&
+                                          Math.abs(s.rect.y - cleanedPatch!.rect.y) < 0.4 &&
+                                          Math.abs(s.rect.w - cleanedPatch!.rect.w) < 0.6 &&
+                                          Math.abs(s.rect.h - cleanedPatch!.rect.h) < 0.6
+                                  );
+                                  if (!alreadyCleaned) {
+                                      await preloadPatchImage(cleanedPatch.patchDataUrl);
+                                      currentPageDrawings.push({
+                                          points: [],
+                                          color: cleanedPatch.sampledColor,
+                                          size: 1,
+                                          isEraser: false,
+                                          isImagePatch: true,
+                                          patchDataUrl: cleanedPatch.patchDataUrl,
+                                          rect: cleanedPatch.rect,
+                                      });
+                                      cleanedCount++;
+                                      pageDrawingsModified = true;
+                                  }
+                              }
+                          } catch (cleanErr) {
+                              console.warn(`Auto-clean failed on ${entry.pageName} marker #${marker.number}:`, cleanErr);
+                          }
+
+                          // Also clean leftover text on the adjacent page half of a split seam bubble
+                          if (markerMeta?.seamMate) {
+                              const mate = markerMeta.seamMate;
+                              const mateImgSrc = imagesRef.current[mate.pageName];
+                              if (mateImgSrc && !isCancelled()) {
+                                  try {
+                                      const matePatch = await cleanBubbleAtPoint(mateImgSrc, mate.x, mate.y, {
+                                          x: mate.x,
+                                          y: mate.y,
+                                          width: mate.width,
+                                          height: mate.height,
+                                          isInsideBubble: mate.isInsideBubble,
+                                          lineBoxes: mate.lineBoxes,
+                                      });
+                                      if (matePatch && matePatch.patchDataUrl && !isCancelled()) {
+                                          const mateDrawings = [...(nextDrawings[mate.pageName] || [])];
+                                          const mateExists = mateDrawings.some(
+                                              (s) =>
+                                                  s.isImagePatch &&
+                                                  s.rect &&
+                                                  Math.abs(s.rect.x - matePatch.rect.x) < 0.4 &&
+                                                  Math.abs(s.rect.y - matePatch.rect.y) < 0.4 &&
+                                                  Math.abs(s.rect.w - matePatch.rect.w) < 0.6 &&
+                                                  Math.abs(s.rect.h - matePatch.rect.h) < 0.6
+                                          );
+                                          if (!mateExists) {
+                                              await preloadPatchImage(matePatch.patchDataUrl);
+                                              mateDrawings.push({
+                                                  points: [],
+                                                  color: matePatch.sampledColor,
+                                                  size: 1,
+                                                  isEraser: false,
+                                                  isImagePatch: true,
+                                                  patchDataUrl: matePatch.patchDataUrl,
+                                                  rect: matePatch.rect,
+                                              });
+                                              nextDrawings[mate.pageName] = mateDrawings;
+                                              if (!cleanedPages.includes(mate.pageName)) cleanedPages.push(mate.pageName);
+                                              cleanedCount++;
+                                          }
+                                      }
+                                  } catch (mateErr) {
+                                      console.warn(`Seam mate clean failed on ${mate.pageName}:`, mateErr);
+                                  }
                               }
                           }
-                      } catch (cleanErr) {
-                          console.warn(`Auto-clean failed on ${entry.pageName} marker #${marker.number}:`, cleanErr);
                       }
 
-                      // Also clean leftover text on the adjacent page half of a split seam bubble
-                      if (markerMeta?.seamMate) {
-                          const mate = markerMeta.seamMate;
-                          const mateImgSrc = imagesRef.current[mate.pageName];
-                          if (mateImgSrc && !isCancelled()) {
-                              try {
-                                  const matePatch = await cleanBubbleAtPoint(mateImgSrc, mate.x, mate.y, {
-                                      x: mate.x,
-                                      y: mate.y,
-                                      width: mate.width,
-                                      height: mate.height,
-                                      isInsideBubble: mate.isInsideBubble,
-                                      lineBoxes: mate.lineBoxes,
-                                  });
-                                  if (matePatch && matePatch.patchDataUrl && !isCancelled()) {
-                                      const mateDrawings = [...(nextDrawings[mate.pageName] || [])];
-                                      const mateExists = mateDrawings.some(
-                                          (s) =>
-                                              s.isImagePatch &&
-                                              s.rect &&
-                                              Math.abs(s.rect.x - matePatch.rect.x) < 0.4 &&
-                                              Math.abs(s.rect.y - matePatch.rect.y) < 0.4 &&
-                                              Math.abs(s.rect.w - matePatch.rect.w) < 0.6 &&
-                                              Math.abs(s.rect.h - matePatch.rect.h) < 0.6
-                                      );
-                                      if (!mateExists) {
-                                          await preloadPatchImage(matePatch.patchDataUrl);
-                                          mateDrawings.push({
-                                              points: [],
-                                              color: matePatch.sampledColor,
-                                              size: 1,
-                                              isEraser: false,
-                                              isImagePatch: true,
-                                              patchDataUrl: matePatch.patchDataUrl,
-                                              rect: matePatch.rect,
-                                          });
-                                          nextDrawings[mate.pageName] = mateDrawings;
-                                          if (!cleanedPages.includes(mate.pageName)) cleanedPages.push(mate.pageName);
-                                          cleanedCount++;
-                                      }
-                                  }
-                              } catch (mateErr) {
-                                  console.warn(`Seam mate clean failed on ${mate.pageName}:`, mateErr);
-                              }
-                          }
+                      if (!doAutoPaste) {
+                          // Keep marker intact when Auto Paste is OFF (even when Auto Clean is ON)
+                          remainingMarkers.push(marker);
+                          continue;
                       }
 
                       // Paste matched script dialogue EXACTLY at marker position (no drifting to patch/lobe center!)
@@ -4040,8 +4274,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   baseSettings.textColor === 'auto' ||
                                   baseSettings.textColor === 'black' ||
                                   baseSettings.textColor === 'white';
+                              const sampledForPaste = !cleanedPatch && useAutoContrastText
+                                  ? samplePageColorFast(entry.pageName, posX, posY)
+                                  : null;
+                              const isDarkBg = cleanedPatch
+                                  ? cleanedPatch.isDark
+                                  : sampledForPaste?.textColor.toLowerCase() === '#ffffff';
                               const finalTextColor = useAutoContrastText
-                                  ? (cleanedPatch?.isDark ? '#FFFFFF' : '#000000')
+                                  ? (isDarkBg ? '#FFFFFF' : '#000000')
                                   : baseSettings.textColor;
 
                               const newDialogue: PlacedDialogue = {
@@ -4250,6 +4490,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           currentChapterId: chapter.id,
           mode,
           autoCleanOnMatch: autoCleanOnAutoMarkRef.current,
+          autoPasteOnMatch: autoPasteOnAutoMarkRef.current,
       });
   };
 
@@ -4665,14 +4906,24 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
           let finalBgColor: BackgroundColor = isClearModeOn ? 'transparent' : baseSettings.backgroundColor;
           let finalTextColor: string = baseSettings.textColor;
+          let finalStrokeWidth: number = baseSettings.strokeWidth;
 
           if (!isClearModeOn) {
               const sampled = samplePageColorFast(pageName, xPercent, yPercent);
+              const overlayHitFallback = !sampled && getDrawingOverlayHit(pageName, xPercent, yPercent).hit;
               if (sampled) {
-                  finalBgColor = sampled.bgColor;
+                  if (sampled.isFromOverlay || (hideCleanOverlays && getDrawingOverlayHit(pageName, xPercent, yPercent).hit)) {
+                      finalBgColor = 'transparent';
+                      finalStrokeWidth = Math.max(2, baseSettings.strokeWidth || 0);
+                  } else {
+                      finalBgColor = sampled.bgColor;
+                  }
                   if (baseSettings.textColor === 'auto' || !baseSettings.textColor || baseSettings.textColor === 'black' || baseSettings.textColor === 'white') {
                       finalTextColor = sampled.textColor;
                   }
+              } else if (overlayHitFallback) {
+                  finalBgColor = 'transparent';
+                  finalStrokeWidth = Math.max(2, baseSettings.strokeWidth || 0);
               }
           }
 
@@ -4689,7 +4940,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               rotation: 0, 
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
-              strokeWidth: baseSettings.strokeWidth, 
+              strokeWidth: finalStrokeWidth, 
               backgroundColor: finalBgColor, 
               textColor: finalTextColor,
               paddingX: baseSettings.paddingX, 
@@ -5025,14 +5276,24 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
           let finalBgColor: BackgroundColor = isClearModeOn ? 'transparent' : baseSettings.backgroundColor;
           let finalTextColor: string = baseSettings.textColor;
+          let finalStrokeWidth: number = baseSettings.strokeWidth;
 
           if (!isClearModeOn) {
               const sampled = samplePageColorFast(pendingTextPosition.pageName, pendingTextPosition.x, pendingTextPosition.y);
+              const overlayHitFallback = !sampled && getDrawingOverlayHit(pendingTextPosition.pageName, pendingTextPosition.x, pendingTextPosition.y).hit;
               if (sampled) {
-                  finalBgColor = sampled.bgColor;
+                  if (sampled.isFromOverlay || (hideCleanOverlays && getDrawingOverlayHit(pendingTextPosition.pageName, pendingTextPosition.x, pendingTextPosition.y).hit)) {
+                      finalBgColor = 'transparent';
+                      finalStrokeWidth = Math.max(2, baseSettings.strokeWidth || 0);
+                  } else {
+                      finalBgColor = sampled.bgColor;
+                  }
                   if (baseSettings.textColor === 'auto' || !baseSettings.textColor || baseSettings.textColor === 'black' || baseSettings.textColor === 'white') {
                       finalTextColor = sampled.textColor;
                   }
+              } else if (overlayHitFallback) {
+                  finalBgColor = 'transparent';
+                  finalStrokeWidth = Math.max(2, baseSettings.strokeWidth || 0);
               }
           }
 
@@ -5058,7 +5319,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               rotation: 0, 
               shape: baseSettings.shape, 
               textAlign: baseSettings.textAlign, 
-              strokeWidth: baseSettings.strokeWidth, 
+              strokeWidth: finalStrokeWidth, 
               backgroundColor: finalBgColor, 
               textColor: finalTextColor,
               paddingX: baseSettings.paddingX, 
@@ -6583,7 +6844,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   ? 'bg-[#6366F1] text-white shadow-md shadow-[#6366F1]/40 ring-1 ring-[#8B5CF6]'
                                   : 'text-white/80 hover:bg-white/20 hover:text-white'
                           }`}
-                          title={hideCleanOverlays ? "Show Clean & Edits (Original Visible)" : "Hide Clean & Edits (View Original)"}
+                          title={hideCleanOverlays ? "Restore Overlay Opacity (100%)" : "Peek Original Text (Lower Draw/Clean Opacity)"}
                       >
                           {hideCleanOverlays ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
                       </button>
@@ -8086,9 +8347,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <div className="flex items-center gap-3 min-w-0">
                               <span className="text-lg leading-none shrink-0 select-none">🧼</span>
                               <div className="min-w-0">
-                                  <div className="text-white text-sm font-bold leading-tight">Auto Clean & Paste Dialogues</div>
+                                  <div className="text-white text-sm font-bold leading-tight">Auto Clean Bubbles</div>
                                   <div className="text-[#94A3B8] text-[11px] leading-snug mt-0.5">
-                                      AI match ke baad bubbles clean karke script se dialogues bhi paste kare
+                                      AI match ke baad sirf bubbles clean kare (markers rahenge)
                                   </div>
                               </div>
                           </div>
@@ -8098,6 +8359,31 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           >
                               <span
                                   className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${autoCleanOnAutoMark ? 'translate-x-6' : 'translate-x-1'}`}
+                              />
+                          </span>
+                      </button>
+                      <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autoPasteOnAutoMark}
+                          onClick={() => setAutoPasteOnAutoMark(prev => !prev)}
+                          className={`w-full min-h-[52px] bg-[#1E293B] hover:bg-slate-800 rounded-2xl px-4 py-3 border transition-all flex items-center justify-between gap-3 text-left ${autoPasteOnAutoMark ? 'border-[#6366F1]' : 'border-white/10'}`}
+                      >
+                          <div className="flex items-center gap-3 min-w-0">
+                              <span className="text-lg leading-none shrink-0 select-none">📋</span>
+                              <div className="min-w-0">
+                                  <div className="text-white text-sm font-bold leading-tight">Auto Paste Dialogues</div>
+                                  <div className="text-[#94A3B8] text-[11px] leading-snug mt-0.5">
+                                      AI match ke baad script se dialogues automatically paste kare
+                                  </div>
+                              </div>
+                          </div>
+                          <span
+                              aria-hidden="true"
+                              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${autoPasteOnAutoMark ? 'bg-[#6366F1]' : 'bg-slate-600'}`}
+                          >
+                              <span
+                                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${autoPasteOnAutoMark ? 'translate-x-6' : 'translate-x-1'}`}
                               />
                           </span>
                       </button>

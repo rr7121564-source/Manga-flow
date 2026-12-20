@@ -391,7 +391,13 @@ function isParagraphRealDialogue(
     return false;
   } else {
     // OUTSIDE a bubble (floating narration text, caption panels, thought monologues on art/screentones):
-    if (alphaWords.length === 1 && !/[.!?,"']/.test(fullText)) {
+    const commonShortDialogue = /^(WAIT|STOP|NO|YES|HUH|WHAT|HEY|HI|BYE|OK|OKAY|SURE|FINE|COME|RUN|LOOK|HELP|HOLD|PLEASE|REALLY|WHY|HOW|WHO|WHERE|WHEN|TRUE|FALSE|SORRY|THANKS|SHIT|DAMN|FUCK|WOW|WHOA|YEAH|YEP|NOPE|RIGHT|LEFT|HERE|THERE|NOW|LATER|NEVER|ALWAYS|MAYBE|MORE|LESS|MINE|YOURS|GOOD|BAD|NICE|COOL|OH|AH|UH|UM|HM|HMM)[!?.…,"']*$/i;
+    const isShortRealWord =
+      alphaWords.length === 1 &&
+      commonShortDialogue.test(fullText.trim()) &&
+      avgRecConf >= 0.48;
+
+    if (alphaWords.length === 1 && !/[.!?,"']/.test(fullText) && !isShortRealWord) {
       if (realDialogueWordCount === 0 || totalEnglishLetters <= 3) {
         return false;
       }
@@ -402,21 +408,22 @@ function isParagraphRealDialogue(
     const avgBgUniformity =
       para.lines.reduce((s, l) => s + l.bgUniformity, 0) / Math.max(1, para.lines.length);
 
-    if (alphaWords.length === 1 && realDialogueWordCount === 0) {
+    if (alphaWords.length === 1 && realDialogueWordCount === 0 && !isShortRealWord) {
       return false;
     }
 
     // Require either a real English dialogue word OR very confident clean multi-word phrase (blocks "SOUEL CH. COUELCH 5wu"!)
     const looksLikeRealSentence =
-      (realDialogueWordCount >= 1 && avgRecConf >= 0.28) ||
-      (alphaWords.length >= 3 && totalEnglishLetters >= 10 && avgRecConf >= 0.65);
+      isShortRealWord ||
+      (realDialogueWordCount >= 1 && avgRecConf >= 0.25) ||
+      (alphaWords.length >= 3 && totalEnglishLetters >= 10 && avgRecConf >= 0.62);
 
     if (looksLikeRealSentence) {
       return true;
     }
 
     // Fallback for clean narration boxes with high OCR confidence and low color noise
-    if (avgColorRatio <= 0.45 && avgBgUniformity >= 0.28 && avgRecConf >= 0.52 && totalEnglishLetters >= 5 && realDialogueWordCount >= 1) {
+    if (avgColorRatio <= 0.45 && avgBgUniformity >= 0.28 && avgRecConf >= 0.48 && totalEnglishLetters >= 4 && realDialogueWordCount >= 1) {
       para.isNarration = true;
       return true;
     }
@@ -1623,7 +1630,35 @@ function groupRecognizedLinesIntoDialogues(
 
   // Filter paragraphs using PP-OCRv4 recognized text + bubble/background verification!
   // This removes SFX, Moans, Breaths, Signs, and Non-Dialogue text!
-  const validDialogues = paragraphs.filter((p) => isParagraphRealDialogue(p, h));
+  const rawValidDialogues = paragraphs.filter((p) => isParagraphRealDialogue(p, h));
+
+  // Suppress tiny non-bubble text sitting immediately above/beside a real speech bubble
+  // when it has low OCR confidence or looks like a stray tiny label/annotation (prevents marking tiny top text instead of bubble!)
+  const validDialogues = rawValidDialogues.filter((p, idx) => {
+    const pOwner = getParaBubbleOwner(p);
+    if (p.isInsideBubble || pOwner !== undefined) return true;
+    const pArea = p.w * p.h;
+    const pConf = p.lines.reduce((s, l) => s + l.recConfidence, 0) / Math.max(1, p.lines.length);
+    const pWords = p.lines.map((l) => l.recognizedText.trim()).join(' ').trim().split(/\s+/).filter(Boolean);
+
+    const sitsAboveMainBubble = rawValidDialogues.some((other, oIdx) => {
+      if (oIdx === idx) return false;
+      const oOwner = getParaBubbleOwner(other);
+      if (!other.isInsideBubble && oOwner === undefined) return false;
+      const oArea = other.w * other.h;
+      if (pArea >= oArea * 0.28) return false;
+      const vGap = other.y0 - p.y1;
+      const hOverlap = Math.max(0, Math.min(p.x1, other.x1) - Math.max(p.x0, other.x0));
+      const aligned = hOverlap > p.w * 0.25 || Math.abs(p.centerX - other.centerX) < other.w * 0.52;
+      const nearTopEdge = vGap >= -p.h * 0.5 && vGap <= Math.max(28, other.avgLineH * 2.2);
+      return aligned && nearTopEdge && p.avgLineH <= other.avgLineH * 0.85;
+    });
+
+    if (sitsAboveMainBubble && (pWords.length <= 2 || pConf < 0.72)) {
+      return false;
+    }
+    return true;
+  });
 
   // Final Same-Dialogue Overlap Consolidation (Guarantees ZERO Multiple Marks on 1 Dialogue
   // while strictly preserving 2 connected bubbles!)
@@ -1669,7 +1704,26 @@ function groupRecognizedLinesIntoDialogues(
           const ny0 = Math.min(a.y0, b.y0);
           const nx1 = Math.max(a.x1, b.x1);
           const ny1 = Math.max(a.y1, b.y1);
+          const aArea = a.w * a.h;
+          const bArea = b.w * b.h;
+          const aIsBubble = a.isInsideBubble || ownerA !== undefined;
+          const bIsBubble = b.isInsideBubble || ownerB !== undefined;
+
+          // If a tiny non-bubble floating caption overlaps a main bubble, drop the tiny intruder instead of stealing the bubble's center!
+          if (aIsBubble && !bIsBubble && bArea < aArea * 0.35 && b.y1 <= a.y0 + a.avgLineH * 1.4) {
+            validDialogues.splice(j, 1);
+            consolidated = true;
+            break;
+          }
+          if (bIsBubble && !aIsBubble && aArea < bArea * 0.35 && a.y1 <= b.y0 + b.avgLineH * 1.4) {
+            validDialogues.splice(i, 1);
+            consolidated = true;
+            break;
+          }
+
           const combLines = [...a.lines, ...b.lines].sort((x, y) => x.y0 - y.y0);
+          const preferA = aIsBubble !== bIsBubble ? aIsBubble : aArea >= bArea;
+          const anchor = preferA ? a : b;
 
           validDialogues[i] = {
             lines: combLines,
@@ -1677,12 +1731,12 @@ function groupRecognizedLinesIntoDialogues(
             y0: ny0,
             x1: nx1,
             y1: ny1,
-            centerX: (nx0 + nx1) / 2,
-            centerY: (ny0 + ny1) / 2,
+            centerX: Math.abs(nx1 - nx0 - anchor.w) > anchor.w * 0.35 ? anchor.centerX : (nx0 + nx1) / 2,
+            centerY: Math.abs(ny1 - ny0 - anchor.h) > anchor.h * 0.35 ? anchor.centerY : (ny0 + ny1) / 2,
             w: nx1 - nx0,
             h: ny1 - ny0,
             avgLineH: refH,
-            isDarkBg: a.isDarkBg,
+            isDarkBg: anchor.isDarkBg,
             isInsideBubble: a.isInsideBubble || b.isInsideBubble,
           };
           validDialogues.splice(j, 1);
@@ -1817,7 +1871,7 @@ async function runComicBubbleDetector(
       const labelNum = Number(labelsData[q]);
       if (labelNum !== 0 && labelNum !== 1 && labelNum !== 2) continue;
 
-      const minScore = labelNum === 0 ? 0.18 : labelNum === 1 ? 0.17 : 0.19;
+      const minScore = labelNum === 0 ? 0.14 : labelNum === 1 ? 0.13 : 0.15;
       if (score < minScore) continue;
 
       const bx0 = Math.max(0, Math.min(targetW, boxesData[q * 4] * scaleX));
@@ -2271,9 +2325,24 @@ export async function detectDialoguesOnPageWithTesseract(
       await runDbNetOnRanges(tileRanges, 40, 25);
       if (shouldCancel?.()) return [];
     } else {
-      // Cross-class NMS between text_bubble (1) and text_free (2) so the same dialogue never emits duplicate overlapping crops!
+      // Cross-class NMS between text_bubble (1) and text_free (2):
+      // ALWAYS prefer text_bubble (1) or detections physically inside a speech bubble (0) over floating text_free (2),
+      // and prefer the larger main dialogue box when a tiny stray label overlaps it!
+      const isOwnedByBubble = (ct: ComicDetection) =>
+        ct.label === 1 || findBestOwnerBoxIdx(ct.cx, ct.cy, comicBubbles) !== undefined;
       const mergedComicTextBoxes: ComicDetection[] = [];
-      const sortedTextDets = [...comicTextBubbles, ...comicTextFree].sort((a, b) => b.score - a.score);
+      const sortedTextDets = [...comicTextBubbles, ...comicTextFree].sort((a, b) => {
+        const aIn = isOwnedByBubble(a) ? 1 : 0;
+        const bIn = isOwnedByBubble(b) ? 1 : 0;
+        if (aIn !== bIn) return bIn - aIn;
+        const aArea = a.w * a.h;
+        const bArea = b.w * b.h;
+        // Prefer notably larger box if scores are comparable (prevents tiny top/edge label from winning over main bubble)
+        if (Math.abs(a.score - b.score) < 0.25 && Math.max(aArea, bArea) > Math.min(aArea, bArea) * 2.2) {
+          return bArea - aArea;
+        }
+        return b.score - a.score;
+      });
       for (const ct of sortedTextDets) {
         const dup = mergedComicTextBoxes.some((k) => {
           const ix = Math.max(0, Math.min(k.x1, ct.x1) - Math.max(k.x0, ct.x0));
@@ -2283,24 +2352,31 @@ export async function detectDialoguesOnPageWithTesseract(
           const cArea = ct.w * ct.h;
           const iou = inter / Math.max(1, kArea + cArea - inter);
           const minContain = inter / Math.max(1, Math.min(kArea, cArea));
-          return iou > 0.42 || minContain > 0.72;
+          return iou > 0.38 || minContain > 0.65;
         });
         if (!dup) mergedComicTextBoxes.push(ct);
       }
 
-      // Fast extraction directly from deduplicated Comic Bubble + Text ONNX detections
+      // Fast extraction directly from deduplicated Comic Bubble + Text ONNX detections.
+      // Check comicBubbles owner for ALL detections (even label === 2) so misclassified bubble dialogues keep isInsideBubble = true!
       for (const ct of mergedComicTextBoxes) {
-        const bOwner = ct.label === 1 ? findBestOwnerBoxIdx(ct.cx, ct.cy, comicBubbles) : undefined;
-        const fOwner = ct.label === 2 ? findBestOwnerBoxIdx(ct.cx, ct.cy, comicTextFree) : undefined;
+        const bOwner = findBestOwnerBoxIdx(ct.cx, ct.cy, comicBubbles);
+        const fOwner = bOwner === undefined && ct.label === 2 ? findBestOwnerBoxIdx(ct.cx, ct.cy, comicTextFree) : undefined;
         const lines = splitComicTextBoxIntoLines(ct, lum, sat, targetW, targetH, bOwner, fOwner);
         allDetectedLines.push(...lines);
       }
 
-      // Check if any detected speech bubble had no text_bubble box inside it; extract its interior lines directly
+      // Recover speech bubbles that have NO lines OR only grabbed a tiny speck/edge fragment (< 8% of bubble area)
       for (let bIdx = 0; bIdx < comicBubbles.length; bIdx++) {
         const cb = comicBubbles[bIdx];
-        const hasLines = allDetectedLines.some((ln) => ln.bubbleOwnerId === bIdx);
-        if (hasLines || cb.w < 18 || cb.h < 14) continue;
+        if (cb.w < 18 || cb.h < 14) continue;
+        const ownerLines = allDetectedLines.filter((ln) => ln.bubbleOwnerId === bIdx);
+        const bubbleArea = cb.w * cb.h;
+        const coveredArea = ownerLines.reduce((s, ln) => s + ln.w * ln.h, 0);
+        const hasMainInteriorLine = ownerLines.some(
+          (ln) => Math.abs(ln.cy - cb.cy) <= cb.h * 0.28 && ln.w >= cb.w * 0.14
+        );
+        if (ownerLines.length > 0 && (coveredArea >= bubbleArea * 0.08 || hasMainInteriorLine)) continue;
 
         const insetBox: ComicDetection = {
           label: 1,
@@ -2363,19 +2439,19 @@ export async function detectDialoguesOnPageWithTesseract(
         }
       }
 
-      const maxGapTiles = 3; // cap to keep Auto-Mark fast
+      const maxGapTiles = 8; // recover missed bubbles across tall webtoon strips
       let gapTilesAdded = 0;
       let cursorY = 0;
       for (const [cStart, cEnd] of mergedCov) {
         if (gapTilesAdded >= maxGapTiles) break;
         const gapH = cStart - cursorY;
-        if (gapH >= 180 && hasContrastInBand(Math.floor(cursorY), Math.ceil(cStart))) {
+        if (gapH >= 110 && hasContrastInBand(Math.floor(cursorY), Math.ceil(cStart))) {
           addRangeIfNew(cursorY, Math.min(gapH, 900));
           gapTilesAdded++;
         }
         cursorY = Math.max(cursorY, cEnd);
       }
-      if (gapTilesAdded < maxGapTiles && targetH - cursorY >= 180 && hasContrastInBand(Math.floor(cursorY), targetH)) {
+      if (gapTilesAdded < maxGapTiles && targetH - cursorY >= 110 && hasContrastInBand(Math.floor(cursorY), targetH)) {
         addRangeIfNew(cursorY, Math.min(targetH - cursorY, 900));
       }
 

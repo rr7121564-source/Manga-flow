@@ -1134,9 +1134,9 @@ Match each OCR-detected comic bubble text ("ocrDialogues") to its EXACT correspo
 IMPORTANT MATCHING RULES:
 1. Match STRICTLY against the English "L" dialogue ("en") in "scriptLines" (never match against translated TL/Hinglish text).
 2. TOLERATE OCR ERRORS: Raw OCR often has typos, uppercase/lowercase differences, missing/broken spaces, character confusions (0/O, 1/I/l, rn/m, cl/d, 5/S, 8/B), garbled or missing punctuation, line-break hyphens, or slightly clipped words. If an OCR line clearly represents the SAME dialogue despite OCR mistakes, MATCH IT!
-3. ACCURACY FIRST — NEVER GUESS OR SWAP: Do NOT assign a dialogue from a different sentence or shift indices by ±1 just to fill slots. If an OCR item does not clearly match a specific "en" line (different words/meaning, unscripted SFX, credits, noise, or gibberish), OMIT it. It is far better to omit an uncertain line than to paste the wrong dialogue!
+3. EXACT MEANING & ACCURACY FIRST — NEVER GUESS OR SWAP: Do NOT assign a dialogue from a different sentence or shift indices by ±1 just to fill slots. Verify core words/meaning genuinely match the chosen "en" line! If an OCR item is a tiny floating note, stray above-bubble label, unscripted SFX, credits, noise, or gibberish, OMIT it. It is far better to omit an uncertain line than to paste the wrong dialogue into a bubble!
 4. ONE-TO-ONE BEST MATCH: Each "ocrId" can match at most ONE "scriptPos", and each "scriptPos" can match at most ONE "ocrId".
-5. TIE-BREAKER: If short common lines (like "AH", "OH", "WHAT?", "WAIT!", "YEAH") appear multiple times in "scriptLines", use strictly surrounding high-confidence matched lines and reading order to pick the exact "scriptPos".
+5. STRICT CHRONOLOGICAL TIE-BREAKER: If short common lines (like "AH", "OH", "WHAT?", "WAIT!", "YEAH") appear multiple times in "scriptLines", use ONLY immediately surrounding high-confidence matched anchors (strictly monotonic order!) to pick the exact "scriptPos". If ambiguous, OMIT it!
 ${orderGuidance}
 
 OCR DIALOGUES:
@@ -1404,17 +1404,17 @@ export const matchOcrDialoguesWithScriptAI = async ({
         if (metrics.exactNorm) {
           isValidMatch = true;
         } else if (maxLen >= 10) {
-          // Allow partial cut-seam bubbles via containment, otherwise require meaningful text overlap
+          // Allow partial cut-seam bubbles via strong containment, otherwise require clear text overlap
           isValidMatch =
-            metrics.simScore >= 0.30 ||
-            (minLen >= 6 && metrics.containment >= 0.56);
+            metrics.simScore >= 0.36 ||
+            (minLen >= 7 && metrics.containment >= 0.64 && metrics.tokenOverlap >= 0.25);
         } else if (maxLen >= 5) {
           isValidMatch =
-            metrics.simScore >= 0.38 ||
-            (minLen >= 4 && metrics.containment >= 0.70);
+            metrics.simScore >= 0.46 ||
+            (minLen >= 4 && metrics.containment >= 0.78);
         } else {
-          // Very short vocalizations ("AH", "OH", "NO", "WAIT") must match closely
-          isValidMatch = metrics.simScore >= 0.50;
+          // Very short vocalizations ("AH", "OH", "NO", "WAIT") must match very closely
+          isValidMatch = metrics.simScore >= 0.66;
         }
 
         if (!isValidMatch) continue;
@@ -1430,7 +1430,8 @@ export const matchOcrDialoguesWithScriptAI = async ({
       // Step 2: Conflict-free 1-to-1 greedy allocation (highest similarity always wins both ocrId & scriptPos)
       scoredCandidates.sort((a, b) => {
         if (b.simScore !== a.simScore) return b.simScore - a.simScore;
-        return b.containment - a.containment;
+        if (b.containment !== a.containment) return b.containment - a.containment;
+        return a.ocrId - b.ocrId;
       });
 
       const usedOcr = new Set<number>();
@@ -1444,19 +1445,33 @@ export const matchOcrDialoguesWithScriptAI = async ({
         allocated.push(cand);
       }
 
+      // Helper: detect if a short script line appears multiple times in the script (high swap risk!)
+      const normScriptCounts = new Map<string, number>();
+      for (const item of formattedScript) {
+        const key = normalizeForOcrMatch(item.en).replace(/\s+/g, '');
+        if (key) normScriptCounts.set(key, (normScriptCounts.get(key) || 0) + 1);
+      }
+      const isDuplicateShortLine = (scriptPos: number) => {
+        const item = scriptByPos.get(scriptPos);
+        if (!item) return false;
+        const key = normalizeForOcrMatch(item.en).replace(/\s+/g, '');
+        return key.length <= 12 && (normScriptCounts.get(key) || 0) >= 2;
+      };
+
       // Step 3: Monotonic reading-order outlier rejection (drops stray cross-page/wrong-speaker jumps!)
       allocated.sort((a, b) => a.ocrId - b.ocrId);
-      const isReliableAnchor = (m: ScoredMatch) => m.exactNorm || m.simScore >= 0.58;
+      const isReliableAnchor = (m: ScoredMatch) =>
+        (m.exactNorm || m.simScore >= 0.62) && !isDuplicateShortLine(m.scriptPos);
 
       const resultMap = new Map<number, number>();
-      if (allocated.length >= 4) {
+      if (allocated.length >= 3) {
         // Compute longest increasing anchor sequence indices so a single bad high-score duplicate can't become an anchor
         const anchorIndices: number[] = [];
         for (let i = 0; i < allocated.length; i++) {
           if (isReliableAnchor(allocated[i])) anchorIndices.push(i);
         }
 
-        // Keep anchors that form a mostly monotonic chain
+        // Keep anchors that form a strictly monotonic chain
         const keptAnchors = new Set<number>();
         if (anchorIndices.length >= 2) {
           const dp = new Int32Array(anchorIndices.length).fill(1);
@@ -1477,12 +1492,15 @@ export const matchOcrDialoguesWithScriptAI = async ({
             keptAnchors.add(anchorIndices[cur]);
             cur = prev[cur];
           }
+        } else if (anchorIndices.length === 1) {
+          keptAnchors.add(anchorIndices[0]);
         }
 
         const anchorList = Array.from(keptAnchors).sort((a, b) => a - b);
         for (let i = 0; i < allocated.length; i++) {
           const m = allocated[i];
-          if (keptAnchors.has(i) || m.simScore >= 0.78) {
+          const dupShort = isDuplicateShortLine(m.scriptPos);
+          if (keptAnchors.has(i) || (!dupShort && m.simScore >= 0.84)) {
             resultMap.set(m.ocrId, m.scriptPos);
             continue;
           }
@@ -1497,20 +1515,31 @@ export const matchOcrDialoguesWithScriptAI = async ({
 
           let outOfOrder = false;
           if (prevAIdx !== -1 && nextAIdx !== -1) {
-            const minAllowed = allocated[prevAIdx].scriptPos - 4;
-            const maxAllowed = allocated[nextAIdx].scriptPos + 4;
-            if (m.scriptPos < minAllowed || m.scriptPos > maxAllowed) {
-              outOfOrder = true;
+            const prevPos = allocated[prevAIdx].scriptPos;
+            const nextPos = allocated[nextAIdx].scriptPos;
+            const tightBracket = nextPos - prevPos <= Math.max(4, (nextAIdx - prevAIdx) + 2);
+            if (tightBracket) {
+              // Strongly bracketed region: MUST stay strictly between bracketing anchors
+              if (m.scriptPos <= prevPos || m.scriptPos >= nextPos) {
+                outOfOrder = true;
+              }
+            } else {
+              const slack = dupShort ? 0 : 2;
+              if (m.scriptPos < prevPos - slack || m.scriptPos > nextPos + slack) {
+                outOfOrder = true;
+              }
             }
           } else if (prevAIdx !== -1) {
-            const span = Math.max(8, (i - prevAIdx) * 4 + 8);
-            if (m.scriptPos < allocated[prevAIdx].scriptPos - 6 || m.scriptPos > allocated[prevAIdx].scriptPos + span) {
-              if (m.simScore < 0.62) outOfOrder = true;
+            const span = Math.max(6, (i - prevAIdx) * 3 + 4);
+            const prevPos = allocated[prevAIdx].scriptPos;
+            if (m.scriptPos < prevPos - (dupShort ? 0 : 2) || m.scriptPos > prevPos + span) {
+              if (dupShort || m.simScore < 0.72) outOfOrder = true;
             }
           } else if (nextAIdx !== -1) {
-            const span = Math.max(8, (nextAIdx - i) * 4 + 8);
-            if (m.scriptPos > allocated[nextAIdx].scriptPos + 6 || m.scriptPos < allocated[nextAIdx].scriptPos - span) {
-              if (m.simScore < 0.62) outOfOrder = true;
+            const span = Math.max(6, (nextAIdx - i) * 3 + 4);
+            const nextPos = allocated[nextAIdx].scriptPos;
+            if (m.scriptPos > nextPos + (dupShort ? 0 : 2) || m.scriptPos < nextPos - span) {
+              if (dupShort || m.simScore < 0.72) outOfOrder = true;
             }
           }
 

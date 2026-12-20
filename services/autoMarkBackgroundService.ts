@@ -139,6 +139,7 @@ export interface StartAutoMarkAllChaptersParams {
   currentChapterId: string;
   mode: ReadingMode;
   autoCleanOnMatch?: boolean;
+  autoPasteOnMatch?: boolean;
 }
 
 /**
@@ -151,6 +152,7 @@ export const startAutoMarkAllChapters = async ({
   currentChapterId,
   mode,
   autoCleanOnMatch = false,
+  autoPasteOnMatch = false,
 }: StartAutoMarkAllChaptersParams): Promise<void> => {
   if (!chapters || chapters.length === 0) return;
 
@@ -537,8 +539,8 @@ export const startAutoMarkAllChapters = async ({
       let updatedDrawings: Record<string, PenStroke[]> | undefined = undefined;
       let updatedPlacedTexts: Record<string, PlacedDialogue[]> | undefined = undefined;
 
-      // Auto-clean & paste script dialogues only after AI match succeeds and only on the final retained matched marks
-      if (autoCleanOnMatch && usedAiScriptMatch && addedCount > 0) {
+      // Auto-clean and/or auto-paste independently only after AI match succeeds and only on the final retained matched marks
+      if ((autoCleanOnMatch || autoPasteOnMatch) && usedAiScriptMatch && addedCount > 0) {
         const latestChapterBeforeClean = globalGetChapter?.(chapterId) || latestChapterAfterScan;
         const baseDrawings: Record<string, PenStroke[]> = { ...(latestChapterBeforeClean.drawings || {}) };
         const basePlacedTexts: Record<string, PlacedDialogue[]> = { ...(latestChapterBeforeClean.placedTexts || {}) };
@@ -555,7 +557,7 @@ export const startAutoMarkAllChapters = async ({
         const baseTextAlign = activePreset ? activePreset.textAlign : globalSettings.textAlign;
         const baseTextCase = activePreset?.textCase || globalSettings.textCase || 'uppercase';
 
-        if (baseFontFamily) {
+        if (autoPasteOnMatch && baseFontFamily) {
           try {
             const fontLoaded = await ensureFontLoaded(baseFontFamily, { cacheOffline: true });
             if (fontLoaded) clearWordWidthCache();
@@ -570,10 +572,12 @@ export const startAutoMarkAllChapters = async ({
           if (runToken !== activeRunToken) return;
           let tempBlobUrl: string | null = null;
           try {
-            tempBlobUrl = await getImageBlob(latestChapter.file, pageName);
-            if (!tempBlobUrl) {
-              processedClean += markers.length;
-              continue;
+            if (autoCleanOnMatch) {
+              tempBlobUrl = await getImageBlob(latestChapter.file, pageName);
+              if (!tempBlobUrl) {
+                processedClean += markers.length;
+                continue;
+              }
             }
             const currentPageDrawings = [...(baseDrawings[pageName] || [])];
             const currentPageTexts = [...(basePlacedTexts[pageName] || [])];
@@ -583,6 +587,11 @@ export const startAutoMarkAllChapters = async ({
             for (const marker of markers) {
               if (runToken !== activeRunToken) return;
               processedClean++;
+              const progressActionLabel = autoCleanOnMatch && autoPasteOnMatch
+                ? '🧼 Cleaning & pasting'
+                : autoCleanOnMatch
+                  ? '🧼 Cleaning bubbles'
+                  : '📋 Pasting dialogues';
               currentBatchState = {
                 ...currentBatchState,
                 chapterStates: {
@@ -592,102 +601,111 @@ export const startAutoMarkAllChapters = async ({
                     status: 'processing',
                     pageName,
                     pageProgress: Math.round((processedClean / Math.max(1, totalToClean)) * 100),
-                    statusText: `🧼 Cleaning & pasting (${processedClean}/${totalToClean})...`,
+                    statusText: `${progressActionLabel} (${processedClean}/${totalToClean})...`,
                   },
                 },
               };
               notifyListeners();
 
               const markerMeta = scannedMetaByMarkerId.get(marker.id);
-              const knownRegion: CleanKnownRegion = {
-                x: marker.x,
-                y: marker.y,
-                width: marker.width,
-                height: marker.height,
-                isInsideBubble: markerMeta?.isInsideBubble,
-                lineBoxes: markerMeta?.lineBoxes,
-              };
-
               let cleanedPatch: Awaited<ReturnType<typeof cleanBubbleAtPoint>> = null;
-              try {
-                cleanedPatch = await cleanBubbleAtPoint(tempBlobUrl, marker.x, marker.y, knownRegion);
-                if (cleanedPatch && cleanedPatch.patchDataUrl) {
-                  const alreadyCleaned = currentPageDrawings.some(
-                    (s) =>
-                      s.isImagePatch &&
-                      s.rect &&
-                      Math.abs(s.rect.x - cleanedPatch!.rect.x) < 0.4 &&
-                      Math.abs(s.rect.y - cleanedPatch!.rect.y) < 0.4 &&
-                      Math.abs(s.rect.w - cleanedPatch!.rect.w) < 0.6 &&
-                      Math.abs(s.rect.h - cleanedPatch!.rect.h) < 0.6
-                  );
-                  if (!alreadyCleaned) {
-                    await preloadPatchImage(cleanedPatch.patchDataUrl);
-                    currentPageDrawings.push({
-                      points: [],
-                      color: cleanedPatch.sampledColor,
-                      size: 1,
-                      isEraser: false,
-                      isImagePatch: true,
-                      patchDataUrl: cleanedPatch.patchDataUrl,
-                      rect: cleanedPatch.rect,
-                    });
-                    cleanedCount++;
-                  }
-                }
-              } catch (cleanErr) {
-                console.warn(`Auto-clean failed on ${pageName} marker #${marker.number}:`, cleanErr);
-              }
 
-              // Also clean leftover text on the adjacent page half of a split seam bubble
-              if (markerMeta?.seamMate && runToken === activeRunToken) {
-                const mate = markerMeta.seamMate;
-                let mateBlobUrl: string | null = null;
+              if (autoCleanOnMatch && tempBlobUrl) {
+                const knownRegion: CleanKnownRegion = {
+                  x: marker.x,
+                  y: marker.y,
+                  width: marker.width,
+                  height: marker.height,
+                  isInsideBubble: markerMeta?.isInsideBubble,
+                  lineBoxes: markerMeta?.lineBoxes,
+                };
+
                 try {
-                  mateBlobUrl = await getImageBlob(latestChapter.file, mate.pageName);
-                  if (mateBlobUrl && runToken === activeRunToken) {
-                    const matePatch = await cleanBubbleAtPoint(mateBlobUrl, mate.x, mate.y, {
-                      x: mate.x,
-                      y: mate.y,
-                      width: mate.width,
-                      height: mate.height,
-                      isInsideBubble: mate.isInsideBubble,
-                      lineBoxes: mate.lineBoxes,
-                    });
-                    if (matePatch && matePatch.patchDataUrl && runToken === activeRunToken) {
-                      const mateDrawings = [...(baseDrawings[mate.pageName] || [])];
-                      const mateExists = mateDrawings.some(
-                        (s) =>
-                          s.isImagePatch &&
-                          s.rect &&
-                          Math.abs(s.rect.x - matePatch.rect.x) < 0.4 &&
-                          Math.abs(s.rect.y - matePatch.rect.y) < 0.4 &&
-                          Math.abs(s.rect.w - matePatch.rect.w) < 0.6 &&
-                          Math.abs(s.rect.h - matePatch.rect.h) < 0.6
-                      );
-                      if (!mateExists) {
-                        await preloadPatchImage(matePatch.patchDataUrl);
-                        mateDrawings.push({
-                          points: [],
-                          color: matePatch.sampledColor,
-                          size: 1,
-                          isEraser: false,
-                          isImagePatch: true,
-                          patchDataUrl: matePatch.patchDataUrl,
-                          rect: matePatch.rect,
-                        });
-                        baseDrawings[mate.pageName] = mateDrawings;
-                        cleanedCount++;
-                      }
+                  cleanedPatch = await cleanBubbleAtPoint(tempBlobUrl, marker.x, marker.y, knownRegion);
+                  if (cleanedPatch && cleanedPatch.patchDataUrl) {
+                    const alreadyCleaned = currentPageDrawings.some(
+                      (s) =>
+                        s.isImagePatch &&
+                        s.rect &&
+                        Math.abs(s.rect.x - cleanedPatch!.rect.x) < 0.4 &&
+                        Math.abs(s.rect.y - cleanedPatch!.rect.y) < 0.4 &&
+                        Math.abs(s.rect.w - cleanedPatch!.rect.w) < 0.6 &&
+                        Math.abs(s.rect.h - cleanedPatch!.rect.h) < 0.6
+                    );
+                    if (!alreadyCleaned) {
+                      await preloadPatchImage(cleanedPatch.patchDataUrl);
+                      currentPageDrawings.push({
+                        points: [],
+                        color: cleanedPatch.sampledColor,
+                        size: 1,
+                        isEraser: false,
+                        isImagePatch: true,
+                        patchDataUrl: cleanedPatch.patchDataUrl,
+                        rect: cleanedPatch.rect,
+                      });
+                      cleanedCount++;
                     }
                   }
-                } catch (mateErr) {
-                  console.warn(`Seam mate clean failed on ${mate.pageName}:`, mateErr);
-                } finally {
-                  if (mateBlobUrl && mateBlobUrl.startsWith('blob:')) {
-                    URL.revokeObjectURL(mateBlobUrl);
+                } catch (cleanErr) {
+                  console.warn(`Auto-clean failed on ${pageName} marker #${marker.number}:`, cleanErr);
+                }
+
+                // Also clean leftover text on the adjacent page half of a split seam bubble
+                if (markerMeta?.seamMate && runToken === activeRunToken) {
+                  const mate = markerMeta.seamMate;
+                  let mateBlobUrl: string | null = null;
+                  try {
+                    mateBlobUrl = await getImageBlob(latestChapter.file, mate.pageName);
+                    if (mateBlobUrl && runToken === activeRunToken) {
+                      const matePatch = await cleanBubbleAtPoint(mateBlobUrl, mate.x, mate.y, {
+                        x: mate.x,
+                        y: mate.y,
+                        width: mate.width,
+                        height: mate.height,
+                        isInsideBubble: mate.isInsideBubble,
+                        lineBoxes: mate.lineBoxes,
+                      });
+                      if (matePatch && matePatch.patchDataUrl && runToken === activeRunToken) {
+                        const mateDrawings = [...(baseDrawings[mate.pageName] || [])];
+                        const mateExists = mateDrawings.some(
+                          (s) =>
+                            s.isImagePatch &&
+                            s.rect &&
+                            Math.abs(s.rect.x - matePatch.rect.x) < 0.4 &&
+                            Math.abs(s.rect.y - matePatch.rect.y) < 0.4 &&
+                            Math.abs(s.rect.w - matePatch.rect.w) < 0.6 &&
+                            Math.abs(s.rect.h - matePatch.rect.h) < 0.6
+                        );
+                        if (!mateExists) {
+                          await preloadPatchImage(matePatch.patchDataUrl);
+                          mateDrawings.push({
+                            points: [],
+                            color: matePatch.sampledColor,
+                            size: 1,
+                            isEraser: false,
+                            isImagePatch: true,
+                            patchDataUrl: matePatch.patchDataUrl,
+                            rect: matePatch.rect,
+                          });
+                          baseDrawings[mate.pageName] = mateDrawings;
+                          cleanedCount++;
+                        }
+                      }
+                    }
+                  } catch (mateErr) {
+                    console.warn(`Seam mate clean failed on ${mate.pageName}:`, mateErr);
+                  } finally {
+                    if (mateBlobUrl && mateBlobUrl.startsWith('blob:')) {
+                      URL.revokeObjectURL(mateBlobUrl);
+                    }
                   }
                 }
+              }
+
+              if (!autoPasteOnMatch) {
+                // Keep marker intact when Auto Paste is OFF (even when Auto Clean is ON)
+                remainingMarkers.push(marker);
+                continue;
               }
 
               const scriptLine = marker.number >= 1 ? chapterScriptLines[marker.number - 1] : undefined;
@@ -775,7 +793,7 @@ export const startAutoMarkAllChapters = async ({
               }
             }
 
-            if (currentPageDrawings.length > 0) {
+            if (autoCleanOnMatch && currentPageDrawings.length > 0) {
               baseDrawings[pageName] = currentPageDrawings;
             }
             if (pageTextsModified) {
