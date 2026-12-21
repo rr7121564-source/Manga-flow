@@ -9,11 +9,47 @@ const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
 
-function createAiClient(customApiKey?: string): GoogleGenAI {
-  const apiKey = (customApiKey && customApiKey.trim()) || process.env.GEMINI_API_KEY || '';
-  if (!apiKey) {
-    throw new Error('NO_API_KEY');
+const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+
+let serverKeyCursor = 0;
+const serverKeyCooldownUntil = new Map<string, number>();
+
+function collectCandidateApiKeys(apiKey?: string, apiKeys?: unknown): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushKey = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+
+  if (Array.isArray(apiKeys)) {
+    for (const k of apiKeys) pushKey(k);
   }
+  pushKey(apiKey);
+  pushKey(process.env.GEMINI_API_KEY);
+  return out;
+}
+
+function getOrderedServerKeys(keys: string[]): string[] {
+  if (keys.length <= 1) return keys;
+  const now = Date.now();
+  const start = serverKeyCursor % keys.length;
+  serverKeyCursor = (serverKeyCursor + 1) % keys.length;
+
+  const rotated: string[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    rotated.push(keys[(start + i) % keys.length]);
+  }
+  const healthy = rotated.filter((k) => (serverKeyCooldownUntil.get(k) || 0) <= now);
+  const cooling = rotated.filter((k) => (serverKeyCooldownUntil.get(k) || 0) > now);
+  return [...healthy, ...cooling];
+}
+
+function createAiClientForKey(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -32,55 +68,154 @@ function isInvalidApiKeyError(err: any): boolean {
     msg.includes('api_key_invalid') ||
     msg.includes('api key not valid') ||
     msg.includes('invalid api key') ||
-    msg.includes('no_api_key')
+    msg.includes('no_api_key') ||
+    (status === 403 && msg.includes('api key'))
   );
 }
 
-async function generateWithModelFallback(
-  ai: GoogleGenAI,
-  _requestedModel: string,
-  contents: any,
-  config?: any
-) {
-  const candidates = [
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-3.1-flash-lite-preview',
-  ];
+function isRateLimitOrQuotaError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 429 ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('limit exceeded')
+  );
+}
 
+function isHighDemandOrModelFallbackError(err: any): boolean {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 503 ||
+    status === 504 ||
+    status === 500 ||
+    status === 404 ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('unavailable') ||
+    msg.includes('service unavailable') ||
+    msg.includes('capacity') ||
+    msg.includes('try again later') ||
+    msg.includes('temporarily') ||
+    msg.includes('not found') ||
+    msg.includes('model is currently') ||
+    msg.includes('deadline exceeded') ||
+    msg.includes('timeout')
+  );
+}
+
+function getCandidateModels(requestedModel?: string): string[] {
+  const list = [requestedModel || PRIMARY_MODEL, PRIMARY_MODEL, FALLBACK_MODEL]
+    .map((m) => String(m || '').trim())
+    .filter(Boolean);
+  return Array.from(new Set(list));
+}
+
+async function runWithKeyAndModelFallback({
+  apiKey,
+  apiKeys,
+  requestedModel,
+  contents,
+  config,
+}: {
+  apiKey?: string;
+  apiKeys?: unknown;
+  requestedModel?: string;
+  contents: any;
+  config?: any;
+}): Promise<{ response: any; modelUsed: string; keyIndexUsed: number; totalKeys: number }> {
+  const rawKeys = collectCandidateApiKeys(apiKey, apiKeys);
+  if (rawKeys.length === 0) {
+    throw new Error('NO_API_KEY');
+  }
+
+  const orderedKeys = getOrderedServerKeys(rawKeys);
+  const models = getCandidateModels(requestedModel);
   let lastError: any = null;
-  for (const model of candidates) {
-    try {
-      return await ai.models.generateContent({
-        model,
-        contents,
-        ...(config ? { config } : {}),
-      });
-    } catch (err: any) {
-      lastError = err;
-      if (isInvalidApiKeyError(err)) {
-        throw err;
-      }
-      const msg = String(err?.message || err || '').toLowerCase();
-      if (config && (msg.includes('schema') || msg.includes('safety') || msg.includes('invalid_argument') || msg.includes('400'))) {
-        try {
-          const { responseSchema: _ignoredSchema, safetySettings: _ignoredSafety, ...restConfig } = config;
-          return await ai.models.generateContent({
-            model,
-            contents,
-            ...(Object.keys(restConfig).length > 0 ? { config: restConfig } : {}),
-          });
-        } catch (retryErr: any) {
-          lastError = retryErr;
-          if (isInvalidApiKeyError(retryErr)) {
-            throw retryErr;
+
+  for (let ki = 0; ki < orderedKeys.length; ki++) {
+    const activeKey = orderedKeys[ki];
+    const hasMoreKeys = ki < orderedKeys.length - 1;
+    const originalIdx = rawKeys.indexOf(activeKey);
+    const ai = createAiClientForKey(activeKey);
+
+    for (let mi = 0; mi < models.length; mi++) {
+      const model = models[mi];
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          ...(config ? { config } : {}),
+        });
+        serverKeyCooldownUntil.delete(activeKey);
+        return { response, modelUsed: model, keyIndexUsed: originalIdx, totalKeys: rawKeys.length };
+      } catch (err: any) {
+        lastError = err;
+
+        if (isInvalidApiKeyError(err)) {
+          serverKeyCooldownUntil.set(activeKey, Date.now() + 5 * 60_000);
+          console.warn(`Key #${originalIdx + 1} invalid, rotating to next key...`);
+          break;
+        }
+
+        if (isRateLimitOrQuotaError(err)) {
+          serverKeyCooldownUntil.set(activeKey, Date.now() + 60_000);
+          if (hasMoreKeys) {
+            console.warn(`Key #${originalIdx + 1} hit rate/quota limit on "${model}", rotating to next key...`);
+            break;
+          }
+          console.warn(`Key #${originalIdx + 1} hit rate/quota limit on "${model}", trying fallback model...`);
+          continue;
+        }
+
+        const msg = String(err?.message || err || '').toLowerCase();
+        if (config && (msg.includes('schema') || msg.includes('safety') || msg.includes('invalid_argument') || msg.includes('400'))) {
+          try {
+            const { responseSchema: _ignoredSchema, safetySettings: _ignoredSafety, ...restConfig } = config;
+            const response = await ai.models.generateContent({
+              model,
+              contents,
+              ...(Object.keys(restConfig).length > 0 ? { config: restConfig } : {}),
+            });
+            serverKeyCooldownUntil.delete(activeKey);
+            return { response, modelUsed: model, keyIndexUsed: originalIdx, totalKeys: rawKeys.length };
+          } catch (retryErr: any) {
+            lastError = retryErr;
+            if (isInvalidApiKeyError(retryErr)) {
+              serverKeyCooldownUntil.set(activeKey, Date.now() + 5 * 60_000);
+              break;
+            }
+            if (isRateLimitOrQuotaError(retryErr) && hasMoreKeys) {
+              serverKeyCooldownUntil.set(activeKey, Date.now() + 60_000);
+              break;
+            }
           }
         }
+
+        if (isHighDemandOrModelFallbackError(lastError) && mi < models.length - 1) {
+          console.warn(`Model "${model}" unavailable/high-demand on Key #${originalIdx + 1}, falling back to "${models[mi + 1]}"...`);
+          continue;
+        }
+
+        console.warn(`Model "${model}" failed on Key #${originalIdx + 1}:`, lastError?.message || lastError);
+        if (mi < models.length - 1) continue;
+        serverKeyCooldownUntil.set(activeKey, Date.now() + 20_000);
       }
-      console.warn(`Model "${model}" failed, trying next fallback:`, err?.message || err);
     }
   }
-  throw lastError;
+
+  throw lastError || new Error('All Gemini API keys and fallback models failed');
+}
+
+function getHttpErrorStatus(error: any): number {
+  if (error?.message === 'NO_API_KEY' || isInvalidApiKeyError(error)) return 401;
+  if (isRateLimitOrQuotaError(error)) return 429;
+  if (isHighDemandOrModelFallbackError(error)) return 503;
+  return 500;
 }
 
 async function startServer() {
@@ -96,17 +231,16 @@ async function startServer() {
         imageBase64,
         mimeType = 'image/jpeg',
         prompt,
-        model = 'gemini-3.5-flash-lite',
+        model = PRIMARY_MODEL,
         includeOriginalText = false,
         apiKey,
+        apiKeys,
       } = req.body || {};
 
       if (!imageBase64 || !prompt) {
         res.status(400).json({ error: 'Missing imageBase64 or prompt' });
         return;
       }
-
-      const ai = createAiClient(apiKey);
 
       const properties: Record<string, any> = {
         x: { type: Type.NUMBER, description: 'Center X percentage (0-100)' },
@@ -122,10 +256,11 @@ async function startServer() {
         };
       }
 
-      const response = await generateWithModelFallback(
-        ai,
-        model,
-        [
+      const { response, modelUsed, keyIndexUsed, totalKeys } = await runWithKeyAndModelFallback({
+        apiKey,
+        apiKeys,
+        requestedModel: model,
+        contents: [
           {
             role: 'user',
             parts: [
@@ -139,7 +274,7 @@ async function startServer() {
             ],
           },
         ],
-        {
+        config: {
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,
@@ -149,14 +284,13 @@ async function startServer() {
               required: ['x', 'y', 'width', 'height'],
             },
           },
-        }
-      );
+        },
+      });
 
-      res.json({ text: response.text || '[]' });
+      res.json({ text: response.text || '[]', modelUsed, keyIndexUsed, totalKeys });
     } catch (error: any) {
-      console.error('Error in /api/gemini/detect-bubbles:', error);
-      const status = error?.message === 'NO_API_KEY' ? 401 : 500;
-      res.status(status).json({ error: error?.message || 'Failed to detect bubbles' });
+      console.error('Error in /api/gemini/detect-bubbles:', error?.message || error);
+      res.status(getHttpErrorStatus(error)).json({ error: error?.message || 'Failed to detect bubbles' });
     }
   });
 
@@ -166,8 +300,9 @@ async function startServer() {
       const {
         promptText,
         imageParts = [],
-        model = 'gemini-3.5-flash-lite',
+        model = PRIMARY_MODEL,
         apiKey,
+        apiKeys,
       } = req.body || {};
 
       if (!promptText || !Array.isArray(imageParts) || imageParts.length === 0) {
@@ -175,20 +310,22 @@ async function startServer() {
         return;
       }
 
-      const ai = createAiClient(apiKey);
+      const { response, modelUsed, keyIndexUsed, totalKeys } = await runWithKeyAndModelFallback({
+        apiKey,
+        apiKeys,
+        requestedModel: model,
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: promptText }, ...imageParts],
+          },
+        ],
+      });
 
-      const response = await generateWithModelFallback(ai, model, [
-        {
-          role: 'user',
-          parts: [{ text: promptText }, ...imageParts],
-        },
-      ]);
-
-      res.json({ text: response.text || '' });
+      res.json({ text: response.text || '', modelUsed, keyIndexUsed, totalKeys });
     } catch (error: any) {
-      console.error('Error in /api/gemini/ocr-batch:', error);
-      const status = error?.message === 'NO_API_KEY' ? 401 : 500;
-      res.status(status).json({ error: error?.message || 'Failed to process OCR batch' });
+      console.error('Error in /api/gemini/ocr-batch:', error?.message || error);
+      res.status(getHttpErrorStatus(error)).json({ error: error?.message || 'Failed to process OCR batch' });
     }
   });
 
@@ -197,8 +334,9 @@ async function startServer() {
     try {
       const {
         prompt,
-        model = 'gemini-3.5-flash-lite',
+        model = PRIMARY_MODEL,
         apiKey,
+        apiKeys,
       } = req.body || {};
 
       if (!prompt) {
@@ -206,20 +344,22 @@ async function startServer() {
         return;
       }
 
-      const ai = createAiClient(apiKey);
+      const { response, modelUsed, keyIndexUsed, totalKeys } = await runWithKeyAndModelFallback({
+        apiKey,
+        apiKeys,
+        requestedModel: model,
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: prompt }],
+          },
+        ],
+      });
 
-      const response = await generateWithModelFallback(ai, model, [
-        {
-          role: 'user',
-          parts: [{ text: prompt }],
-        },
-      ]);
-
-      res.json({ text: response.text || '' });
+      res.json({ text: response.text || '', modelUsed, keyIndexUsed, totalKeys });
     } catch (error: any) {
-      console.error('Error in /api/gemini/translate-text:', error);
-      const status = error?.message === 'NO_API_KEY' ? 401 : 500;
-      res.status(status).json({ error: error?.message || 'Failed to translate text' });
+      console.error('Error in /api/gemini/translate-text:', error?.message || error);
+      res.status(getHttpErrorStatus(error)).json({ error: error?.message || 'Failed to translate text' });
     }
   });
 
@@ -228,8 +368,9 @@ async function startServer() {
     try {
       const {
         scriptLines = [],
-        model = 'gemini-3.5-flash-lite',
+        model = PRIMARY_MODEL,
         apiKey,
+        apiKeys,
         chapterName = '',
       } = req.body || {};
 
@@ -237,8 +378,6 @@ async function startServer() {
         res.json({ cleanedLines: [], removedCount: 0 });
         return;
       }
-
-      const ai = createAiClient(apiKey);
 
       const promptText = `You are an elite Manga and Webtoon dialogue editor and localization purifier.
 Analyze the following dialogue script for ${chapterName ? `chapter "${chapterName}"` : 'this entire chapter'}.
@@ -274,16 +413,17 @@ Return a valid JSON array of objects for ONLY the retained story lines in chrono
 ]
 Do NOT include markdown backticks or extra text outside JSON.`;
 
-      const response = await generateWithModelFallback(
-        ai,
-        model,
-        [
+      const { response, modelUsed, keyIndexUsed, totalKeys } = await runWithKeyAndModelFallback({
+        apiKey,
+        apiKeys,
+        requestedModel: model,
+        contents: [
           {
             role: 'user',
             parts: [{ text: promptText }],
           },
         ],
-        {
+        config: {
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,
@@ -297,8 +437,8 @@ Do NOT include markdown backticks or extra text outside JSON.`;
               required: ['text'],
             },
           },
-        }
-      );
+        },
+      });
 
       const rawJson = (response.text || '[]').trim();
       let parsed: any[] = [];
@@ -309,8 +449,7 @@ Do NOT include markdown backticks or extra text outside JSON.`;
       }
 
       if (!Array.isArray(parsed) || parsed.length === 0) {
-        // Fallback: If AI returned empty array when original had items, do not wipe script
-        res.json({ cleanedLines: scriptLines, removedCount: 0 });
+        res.json({ cleanedLines: scriptLines, removedCount: 0, modelUsed, keyIndexUsed, totalKeys });
         return;
       }
 
@@ -326,11 +465,13 @@ Do NOT include markdown backticks or extra text outside JSON.`;
         cleanedLines,
         removedCount,
         originalCount: scriptLines.length,
+        modelUsed,
+        keyIndexUsed,
+        totalKeys,
       });
     } catch (error: any) {
-      console.error('Error in /api/gemini/clean-script:', error);
-      const status = error?.message === 'NO_API_KEY' ? 401 : 500;
-      res.status(status).json({ error: error?.message || 'Failed to scan and clean script' });
+      console.error('Error in /api/gemini/clean-script:', error?.message || error);
+      res.status(getHttpErrorStatus(error)).json({ error: error?.message || 'Failed to scan and clean script' });
     }
   });
 
@@ -340,23 +481,17 @@ Do NOT include markdown backticks or extra text outside JSON.`;
       const {
         ocrDialogues = [],
         scriptLines = [],
-        model = 'gemini-3.5-flash-lite',
+        model = PRIMARY_MODEL,
         apiKey,
+        apiKeys,
         isSinglePage = false,
         pageOrderHint = 0.5,
       } = req.body || {};
-
-      if (!apiKey || !String(apiKey).trim()) {
-        res.status(401).json({ error: 'NO_API_KEY' });
-        return;
-      }
 
       if (!Array.isArray(ocrDialogues) || ocrDialogues.length === 0 || !Array.isArray(scriptLines) || scriptLines.length === 0) {
         res.json({ matches: [] });
         return;
       }
-
-      const ai = createAiClient(String(apiKey).trim());
 
       const orderGuidance = isSinglePage
         ? `Note: The OCR dialogues come from ONE page located around ${Math.round((Number(pageOrderHint) || 0.5) * 100)}% through the chapter, so their matched "scriptPos" values should mostly lie near that region and follow reading order.`
@@ -385,16 +520,17 @@ OUTPUT FORMAT:
 Return ONLY a JSON array of matched objects: [{"ocrId": number, "scriptPos": number}]
 Omit all unmatched or uncertain OCR items. No markdown, no explanation.`;
 
-      const response = await generateWithModelFallback(
-        ai,
-        model,
-        [
+      const { response, modelUsed, keyIndexUsed, totalKeys } = await runWithKeyAndModelFallback({
+        apiKey,
+        apiKeys,
+        requestedModel: model,
+        contents: [
           {
             role: 'user',
             parts: [{ text: promptText }],
           },
         ],
-        {
+        config: {
           temperature: 0,
           responseMimeType: 'application/json',
           responseSchema: {
@@ -414,8 +550,8 @@ Omit all unmatched or uncertain OCR items. No markdown, no explanation.`;
             { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
             { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
           ],
-        }
-      );
+        },
+      });
 
       let rawText = '';
       try {
@@ -456,11 +592,73 @@ Omit all unmatched or uncertain OCR items. No markdown, no explanation.`;
             .map((m) => ({ ocrId: m.ocrId, scriptPos: m.scriptPos }))
         : [];
 
-      res.json({ matches: validMatches, modelRequested: model });
+      res.json({ matches: validMatches, modelRequested: model, modelUsed, keyIndexUsed, totalKeys });
     } catch (error: any) {
-      console.error('Error in /api/gemini/match-ocr-script:', error);
-      const status = isInvalidApiKeyError(error) ? 401 : 500;
-      res.status(status).json({ error: error?.message || 'Failed to match OCR dialogues with script' });
+      console.error('Error in /api/gemini/match-ocr-script:', error?.message || error);
+      res.status(getHttpErrorStatus(error)).json({ error: error?.message || 'Failed to match OCR dialogues with script' });
+    }
+  });
+
+  // 6. Smart Translation Typeset Dialogue Matcher (with key rotation & model fallback)
+  app.post('/api/gemini/match-dialogues', async (req, res) => {
+    try {
+      const {
+        ocrItems = [],
+        scriptLines = [],
+        model = PRIMARY_MODEL,
+        apiKey,
+        apiKeys,
+      } = req.body || {};
+
+      if (!Array.isArray(ocrItems) || ocrItems.length === 0 || !Array.isArray(scriptLines) || scriptLines.length === 0) {
+        res.json({ text: '[]' });
+        return;
+      }
+
+      const prompt = `You are an elite Manga Scanlation AI Dialogue Matcher and Alignment Engine.
+Match OCR-detected dialogue bubbles from comic pages to the user's translation script.
+
+INSTRUCTIONS:
+1. SCRIPT UNMERGING: If 2 or more OCR bubbles belong to 1 merged line in script, cleanly unmerge/split translation.
+2. FUZZY MATCHING: Match OCR text with script using semantics and meaning.
+
+INPUT OCR ITEMS:
+${JSON.stringify(ocrItems.map((item: any) => ({
+  id: item.id,
+  pageName: item.pageName,
+  ocrText: item.text,
+  y: item.y,
+})))}
+
+INPUT SCRIPT LINES:
+${JSON.stringify(scriptLines.map((line: any, idx: number) => ({
+  index: idx,
+  text: line.text,
+  lText: line.lText,
+})))}
+
+Return ONLY a valid JSON array of objects:
+[
+  {
+    "id": "<id of matching ocrItem>",
+    "translatedText": "<exact translation for this bubble>",
+    "scriptIndex": <script index>,
+    "confidence": 1.0
+  }
+]`;
+
+      const { response, modelUsed, keyIndexUsed, totalKeys } = await runWithKeyAndModelFallback({
+        apiKey,
+        apiKeys,
+        requestedModel: model,
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        config: { responseMimeType: 'application/json' },
+      });
+
+      res.json({ text: response.text || '[]', modelUsed, keyIndexUsed, totalKeys });
+    } catch (error: any) {
+      console.error('Error in /api/gemini/match-dialogues:', error?.message || error);
+      res.status(getHttpErrorStatus(error)).json({ error: error?.message || 'Failed to match dialogues' });
     }
   });
 

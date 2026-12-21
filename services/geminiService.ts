@@ -2,6 +2,9 @@ import { MangaChapter, ScriptLine } from '../types';
 import { getZipFileNames, getZipImageBase64 } from './zipService';
 import { sortPageNames, parseScriptContent, normalizeText } from '../utils';
 
+export const PRIMARY_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+
 export interface DetectedBubble {
   x: number;
   y: number;
@@ -10,15 +13,148 @@ export interface DetectedBubble {
   originalText?: string;
 }
 
+// Shared global key rotation cursor & per-key cooldown map across ALL Gemini tasks
+let globalKeyCursor = 0;
+const keyCooldownUntilMap = new Map<string, number>();
+
+export const parseMultipleApiKeysInput = (raw: string): string[] => {
+  if (!raw) return [];
+  const parts = raw
+    .split(/[\r\n,;\s]+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return Array.from(new Set(parts));
+};
+
+export const maskApiKey = (key: string): string => {
+  const clean = (key || '').trim();
+  if (!clean) return '(server key)';
+  if (clean.length <= 12) {
+    return `${clean.slice(0, 4)}...${clean.slice(-2)}`;
+  }
+  return `${clean.slice(0, 8)}...${clean.slice(-4)}`;
+};
+
+export const isInvalidKeyError = (err: any): boolean => {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  if (status === 401) return true;
+  return (
+    msg.includes('api_key_invalid') ||
+    msg.includes('api key not valid') ||
+    msg.includes('invalid api key') ||
+    msg.includes('no_api_key') ||
+    (status === 403 && msg.includes('api key'))
+  );
+};
+
+export const isRateLimitError = (err: any): boolean => {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 429 ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('limit exceeded')
+  );
+};
+
+export const isHighDemandOrOverloadError = (err: any): boolean => {
+  const msg = String(err?.message || err || '').toLowerCase();
+  const status = Number(err?.status || err?.code || 0);
+  return (
+    status === 503 ||
+    status === 504 ||
+    status === 500 ||
+    status === 404 ||
+    msg.includes('high demand') ||
+    msg.includes('overloaded') ||
+    msg.includes('unavailable') ||
+    msg.includes('service unavailable') ||
+    msg.includes('capacity') ||
+    msg.includes('try again later') ||
+    msg.includes('temporarily') ||
+    msg.includes('not found') ||
+    msg.includes('model is currently') ||
+    msg.includes('deadline exceeded') ||
+    msg.includes('timeout')
+  );
+};
+
+export const getConfiguredApiKeys = (explicitKey?: string): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (k?: string) => {
+    const trimmed = (k || '').trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  push(explicitKey);
+  const stored = getAiSettings().apiKeys || [];
+  for (const k of stored) push(k);
+  return out;
+};
+
+export const getRotatedApiKeys = (
+  preferredKeyIndex?: number,
+  explicitKey?: string
+): string[] => {
+  const keys = getConfiguredApiKeys(explicitKey);
+  if (keys.length === 0) return [''];
+  if (keys.length === 1) return keys;
+
+  const now = Date.now();
+  const start =
+    typeof preferredKeyIndex === 'number' && preferredKeyIndex >= 0
+      ? (globalKeyCursor + preferredKeyIndex) % keys.length
+      : globalKeyCursor % keys.length;
+  globalKeyCursor = (globalKeyCursor + 1) % keys.length;
+
+  const rotated: string[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    rotated.push(keys[(start + i) % keys.length]);
+  }
+  const healthy = rotated.filter((k) => (keyCooldownUntilMap.get(k) || 0) <= now);
+  const cooling = rotated.filter((k) => (keyCooldownUntilMap.get(k) || 0) > now);
+  return [...healthy, ...cooling];
+};
+
+export const markApiKeyFailure = (apiKey: string, err: any): void => {
+  if (!apiKey) return;
+  const now = Date.now();
+  if (isInvalidKeyError(err)) {
+    keyCooldownUntilMap.set(apiKey, now + 5 * 60_000);
+  } else if (isRateLimitError(err)) {
+    keyCooldownUntilMap.set(apiKey, now + 60_000);
+  } else {
+    keyCooldownUntilMap.set(apiKey, now + 20_000);
+  }
+  const all = getConfiguredApiKeys();
+  if (all.length > 1) {
+    const idx = all.indexOf(apiKey);
+    if (idx !== -1) {
+      globalKeyCursor = (idx + 1) % all.length;
+    }
+  }
+};
+
+export const markApiKeySuccess = (apiKey: string): void => {
+  if (!apiKey) return;
+  keyCooldownUntilMap.delete(apiKey);
+};
+
 export const detectSpeechBubblesWithGemini = async (
   imageBase64: string,
   mimeType: string = 'image/png',
   readingMode: 'manga' | 'webtoon' = 'manga',
   apiKey?: string
 ): Promise<DetectedBubble[]> => {
-  const keys = getAiSettings().apiKeys;
-  const keyToUse = apiKey || (keys.length > 0 ? keys[0] : '');
-  const modelName = 'gemini-3.5-flash-lite';
+  const orderedKeys = getRotatedApiKeys(0, apiKey);
+  const nonEmptyKeys = orderedKeys.filter(Boolean);
+  const modelName = PRIMARY_GEMINI_MODEL;
 
   const prompt = `You are an ultra-high precision Manga and Webtoon AI Speech Bubble Detector.
 Reading Mode: ${readingMode === 'webtoon' ? 'Vertical Webtoon / Manhwa (Strict Top-to-Bottom vertical flow)' : 'Manga (Right-to-Left, Top-to-Bottom)'}.
@@ -38,40 +174,57 @@ OUTPUT FORMAT:
 Return ONLY a valid JSON array of objects with keys: x, y, width, height, originalText.
 Do NOT include markdown formatting or commentary.`;
 
-  const res = await fetch('/api/gemini/detect-bubbles', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      imageBase64,
-      mimeType,
-      prompt,
-      model: modelName,
-      includeOriginalText: true,
-      apiKey: keyToUse || undefined,
-    }),
-  });
+  let lastError: any = null;
+  for (let i = 0; i < orderedKeys.length; i++) {
+    const keyToUse = orderedKeys[i];
+    try {
+      const res = await fetch('/api/gemini/detect-bubbles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType,
+          prompt,
+          model: modelName,
+          includeOriginalText: true,
+          apiKey: keyToUse || undefined,
+          apiKeys: nonEmptyKeys.length > 0 ? nonEmptyKeys : undefined,
+        }),
+      });
 
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Failed to detect speech bubbles');
-  }
+      const data = await res.json();
+      if (!res.ok) {
+        const err = new Error(data?.error || 'Failed to detect speech bubbles');
+        (err as any).status = res.status;
+        throw err;
+      }
 
-  const text = data.text || '[]';
-  try {
-    const parsed = JSON.parse(text);
-    if (Array.isArray(parsed)) {
-      return parsed.map(b => ({
-        x: Math.max(0, Math.min(100, Number(b.x) || 0)),
-        y: Math.max(0, Math.min(100, Number(b.y) || 0)),
-        width: Math.max(2, Math.min(100, Number(b.width) || 15)),
-        height: Math.max(2, Math.min(100, Number(b.height) || 10)),
-        originalText: b.originalText || ''
-      }));
+      markApiKeySuccess(keyToUse);
+      const text = data.text || '[]';
+      try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          return parsed.map(b => ({
+            x: Math.max(0, Math.min(100, Number(b.x) || 0)),
+            y: Math.max(0, Math.min(100, Number(b.y) || 0)),
+            width: Math.max(2, Math.min(100, Number(b.width) || 15)),
+            height: Math.max(2, Math.min(100, Number(b.height) || 10)),
+            originalText: b.originalText || ''
+          }));
+        }
+      } catch (err) {
+        console.error('Failed to parse AI detected bubbles JSON', err);
+      }
+      return [];
+    } catch (err) {
+      lastError = err;
+      markApiKeyFailure(keyToUse, err);
+      if (i < orderedKeys.length - 1) {
+        await new Promise(r => setTimeout(r, 400));
+      }
     }
-  } catch (err) {
-    console.error('Failed to parse AI detected bubbles JSON', err);
   }
-  return [];
+  throw lastError || new Error('Failed to detect speech bubbles');
 };
 
 /**
@@ -84,14 +237,9 @@ export const detectPageSpeechBubblesWithGemini = async (
   readingMode: 'manga' | 'webtoon' = 'webtoon',
   preferredKeyIndex: number = 0
 ): Promise<DetectedBubble[]> => {
-  const aiSettings = getAiSettings();
-  const validKeys = aiSettings.apiKeys.map(k => k.trim()).filter(Boolean);
-  if (validKeys.length === 0) {
-    // Empty string signals server to use its configured GEMINI_API_KEY
-    validKeys.push('');
-  }
-
-  const selectedModel = 'gemini-3.5-flash-lite';
+  const validKeys = getRotatedApiKeys(preferredKeyIndex);
+  const nonEmptyKeys = validKeys.filter(Boolean);
+  const selectedModel = PRIMARY_GEMINI_MODEL;
 
   // Load image into HTMLImageElement to inspect dimensions and slice if tall
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -170,13 +318,14 @@ export const detectPageSpeechBubblesWithGemini = async (
 
   for (let sIdx = 0; sIdx < slices.length; sIdx++) {
     const slice = slices[sIdx];
-    let keyIdx = (preferredKeyIndex + sIdx) % validKeys.length;
+    const sliceKeys = getRotatedApiKeys(preferredKeyIndex + sIdx);
+    let keyIdx = 0;
     let attempts = 0;
-    const maxAttempts = Math.max(validKeys.length, 2);
+    const maxAttempts = Math.max(sliceKeys.length, 2);
     let sliceBubbles: DetectedBubble[] = [];
 
     while (attempts < maxAttempts) {
-      const apiKey = validKeys[keyIdx];
+      const apiKey = sliceKeys[keyIdx % sliceKeys.length];
       try {
         const prompt = `You are an expert Manga/Webtoon Typesetter AI.
 Detect every speech bubble, narration box, and thought bubble containing dialogue text in this image.
@@ -199,14 +348,18 @@ Return ONLY a JSON array of objects.`;
             model: selectedModel,
             includeOriginalText: false,
             apiKey: apiKey || undefined,
+            apiKeys: nonEmptyKeys.length > 0 ? nonEmptyKeys : undefined,
           }),
         });
 
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data?.error || 'Failed to detect bubbles');
+          const err = new Error(data?.error || 'Failed to detect bubbles');
+          (err as any).status = res.status;
+          throw err;
         }
 
+        markApiKeySuccess(apiKey);
         const rawJson = data.text || '[]';
         const parsed = JSON.parse(rawJson);
         if (Array.isArray(parsed)) {
@@ -231,9 +384,10 @@ Return ONLY a JSON array of objects.`;
         }
         break; // Success
       } catch (err) {
-        console.warn(`AI bubble detect slice ${sIdx + 1} failed on key #${keyIdx + 1}:`, err);
+        markApiKeyFailure(apiKey, err);
+        console.warn(`AI bubble detect slice ${sIdx + 1} failed on rotated key #${(keyIdx % sliceKeys.length) + 1}:`, err);
         attempts++;
-        keyIdx = (keyIdx + 1) % validKeys.length;
+        keyIdx = (keyIdx + 1) % sliceKeys.length;
         if (attempts < maxAttempts) {
           await new Promise(r => setTimeout(r, 800 * attempts));
         } else {
@@ -392,9 +546,18 @@ export const getAiSettings = (): AiSettings => {
 
 export const saveAiSettings = (settings: AiSettings): void => {
   try {
-    localStorage.setItem(STORAGE_KEY_AI_SETTINGS, JSON.stringify(settings));
-    if (settings.apiKeys && settings.apiKeys.length > 0) {
-      localStorage.setItem(STORAGE_KEY_API_KEY, settings.apiKeys[0].trim());
+    const cleanedKeys = Array.from(
+      new Set((settings.apiKeys || []).map((k) => String(k || '').trim()).filter(Boolean))
+    );
+    const normalized: AiSettings = {
+      ...settings,
+      apiKeys: cleanedKeys,
+      ocrModel: PRIMARY_GEMINI_MODEL,
+      translateModel: PRIMARY_GEMINI_MODEL,
+    };
+    localStorage.setItem(STORAGE_KEY_AI_SETTINGS, JSON.stringify(normalized));
+    if (cleanedKeys.length > 0) {
+      localStorage.setItem(STORAGE_KEY_API_KEY, cleanedKeys[0]);
     } else {
       localStorage.removeItem(STORAGE_KEY_API_KEY);
     }
@@ -445,11 +608,11 @@ export const translateChapterWithGemini = async (
   onProgress: (progress: TranslationProgress) => void,
   abortSignal?: AbortSignal
 ): Promise<TranslationResult> => {
-  const validKeys = settings.apiKeys.map(k => k.trim()).filter(Boolean);
-  if (validKeys.length === 0) {
-    // Use server-side GEMINI_API_KEY when no custom keys are stored in client settings
-    validKeys.push('');
-  }
+  const nonEmptySettingsKeys = Array.from(
+    new Set((settings.apiKeys || []).map(k => k.trim()).filter(Boolean))
+  );
+  const validKeys = nonEmptySettingsKeys.length > 0 ? getRotatedApiKeys(0) : [''];
+  const allNonEmptyKeys = nonEmptySettingsKeys.length > 0 ? nonEmptySettingsKeys : validKeys.filter(Boolean);
 
   if (!chapter.file) {
     throw new Error('Chapter ZIP file is not loaded. Please re-import this chapter.');
@@ -559,7 +722,7 @@ Page : <pageNumber>
 
 Do NOT include markdown commentary, conversational intros, or explanations.`;
 
-        const ocrSelectedModel = 'gemini-3.5-flash-lite';
+        const ocrSelectedModel = PRIMARY_GEMINI_MODEL;
         const res = await fetch('/api/gemini/ocr-batch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -568,15 +731,21 @@ Do NOT include markdown commentary, conversational intros, or explanations.`;
             imageParts,
             model: ocrSelectedModel,
             apiKey: apiKey || undefined,
+            apiKeys: allNonEmptyKeys.length > 0 ? allNonEmptyKeys : undefined,
           }),
           signal: abortSignal,
         });
 
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data?.error || 'OCR request failed on server');
+          const err = new Error(data?.error || 'OCR request failed on server');
+          (err as any).status = res.status;
+          throw err;
         }
 
+        markApiKeySuccess(apiKey);
+        const usedModel = data?.modelUsed || ocrSelectedModel;
+        const reportedKeyIdx = typeof data?.keyIndexUsed === 'number' ? data.keyIndexUsed : activeKeyIdx;
         const outputText = data.text || '';
         parseOcrBatchOutput(outputText, batch.startPageNum, batch.pageNames.length, ocrResultsByPage);
 
@@ -590,23 +759,24 @@ Do NOT include markdown commentary, conversational intros, or explanations.`;
           totalBatches,
           processedPages: processedPagesCount,
           totalPages,
-          activeKeyIndex: activeKeyIdx,
-          totalKeys,
-          ocrModel: ocrSelectedModel,
-          message: `OCR (${ocrSelectedModel}): Batch ${completedBatchesCount}/${totalBatches} (${processedPagesCount}/${totalPages} pages) via Key #${activeKeyIdx + 1}...`,
+          activeKeyIndex: reportedKeyIdx,
+          totalKeys: typeof data?.totalKeys === 'number' ? Math.max(data.totalKeys, totalKeys) : totalKeys,
+          ocrModel: usedModel,
+          message: `OCR (${usedModel}): Batch ${completedBatchesCount}/${totalBatches} (${processedPagesCount}/${totalPages} pages) via Key #${reportedKeyIdx + 1}...`,
           percent,
         });
 
         return; // Batch successfully processed
       } catch (err: any) {
-        console.warn(`OCR Batch ${batch.batchIndex + 1} attempt failed with ${settings.ocrModel} on Key #${activeKeyIdx + 1}:`, err);
+        markApiKeyFailure(apiKey, err);
+        console.warn(`OCR Batch ${batch.batchIndex + 1} attempt failed on Key #${activeKeyIdx + 1}:`, err);
         attempts++;
         // Switch to next API key if available
         activeKeyIdx = (activeKeyIdx + 1) % validKeys.length;
         if (attempts < maxAttempts) {
           await new Promise(r => setTimeout(r, 1500 * attempts));
         } else {
-          throw new Error(`OCR failed with model ${settings.ocrModel} for pages ${batch.startPageNum}-${batch.startPageNum + batch.pageNames.length - 1}: ${err?.message || err}`);
+          throw new Error(`OCR failed for pages ${batch.startPageNum}-${batch.startPageNum + batch.pageNames.length - 1}: ${err?.message || err}`);
         }
       }
     }
@@ -898,14 +1068,9 @@ export const cleanScriptWithGemini = async (
     return { cleanedLines: [], removedCount: 0 };
   }
 
-  const settings = getAiSettings();
-  const validKeys = settings.apiKeys.map(k => k.trim()).filter(Boolean);
-  const selectedModel = 'gemini-3.5-flash-lite';
-
-  let activeKeys = apiKey ? [apiKey] : validKeys;
-  if (activeKeys.length === 0) {
-    activeKeys = [''];
-  }
+  const selectedModel = PRIMARY_GEMINI_MODEL;
+  const activeKeys = getRotatedApiKeys(0, apiKey);
+  const nonEmptyKeys = activeKeys.filter(Boolean);
 
   let lastError: any = null;
   const maxAttempts = Math.max(activeKeys.length, 2);
@@ -920,15 +1085,19 @@ export const cleanScriptWithGemini = async (
           scriptLines,
           model: selectedModel,
           apiKey: keyToUse || undefined,
+          apiKeys: nonEmptyKeys.length > 0 ? nonEmptyKeys : undefined,
           chapterName: chapterName || '',
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data?.error || 'Failed to scan and clean script');
+        const err = new Error(data?.error || 'Failed to scan and clean script');
+        (err as any).status = res.status;
+        throw err;
       }
 
+      markApiKeySuccess(keyToUse);
       const cleanedLines: ScriptLine[] = Array.isArray(data.cleanedLines) && data.cleanedLines.length > 0
         ? data.cleanedLines
         : scriptLines;
@@ -938,6 +1107,7 @@ export const cleanScriptWithGemini = async (
 
       return { cleanedLines, removedCount };
     } catch (err) {
+      markApiKeyFailure(keyToUse, err);
       console.warn(`cleanScriptWithGemini attempt ${attempt + 1} failed:`, err);
       lastError = err;
       if (attempt < maxAttempts - 1) {
@@ -1198,7 +1368,7 @@ async function callDirectGeminiMatchApi(
 ): Promise<Array<{ ocrId: number; scriptPos: number }>> {
   const prompt = buildDirectOcrMatchPrompt(ocrDialogues, scriptLines, isSinglePage, pageOrderHint);
   const candidateModels = Array.from(
-    new Set([model || 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview'])
+    new Set([model || PRIMARY_GEMINI_MODEL, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL])
   );
 
   const runDirectFetch = async (targetModel: string, withJsonConfig: boolean) => {
@@ -1227,11 +1397,15 @@ async function callDirectGeminiMatchApi(
     try {
       json = rawText ? JSON.parse(rawText) : {};
     } catch {
-      throw new Error(rawText || `HTTP ${res.status}`);
+      const err = new Error(rawText || `HTTP ${res.status}`);
+      (err as any).status = res.status;
+      throw err;
     }
 
     if (!res.ok || json?.error) {
-      throw new Error(json?.error?.message || `HTTP ${res.status}`);
+      const err = new Error(json?.error?.message || `HTTP ${res.status}`);
+      (err as any).status = res.status;
+      throw err;
     }
 
     const outText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
@@ -1239,23 +1413,29 @@ async function callDirectGeminiMatchApi(
   };
 
   let lastErr: any = null;
-  for (const candidateModel of candidateModels) {
+  for (let mi = 0; mi < candidateModels.length; mi++) {
+    const candidateModel = candidateModels[mi];
     try {
       return await runDirectFetch(candidateModel, true);
     } catch (err: any) {
       lastErr = err;
-      const msg = String(err?.message || '').toLowerCase();
-      if (msg.includes('api key not valid') || msg.includes('api_key_invalid')) {
+      if (isInvalidKeyError(err) || isRateLimitError(err)) {
         throw err;
       }
+      const msg = String(err?.message || '').toLowerCase();
       if (msg.includes('invalid') || msg.includes('400') || msg.includes('mime') || msg.includes('safety')) {
         try {
           return await runDirectFetch(candidateModel, false);
         } catch (retryErr: any) {
           lastErr = retryErr;
+          if (isInvalidKeyError(retryErr) || isRateLimitError(retryErr)) {
+            throw retryErr;
+          }
         }
       }
-      console.warn(`Direct Gemini match failed on ${candidateModel}, trying fallback:`, lastErr?.message || lastErr);
+      if (mi < candidateModels.length - 1 || isHighDemandOrOverloadError(lastErr)) {
+        console.warn(`Direct Gemini match failed on ${candidateModel}, trying fallback:`, lastErr?.message || lastErr);
+      }
     }
   }
   throw lastErr;
@@ -1280,11 +1460,11 @@ export const matchOcrDialoguesWithScriptAI = async ({
   pageOrderHint?: number;
   manualMode?: boolean;
 }): Promise<Map<number, number> | null> => {
-  const settings = getAiSettings();
-  const validKeys = settings.apiKeys.map((k) => k.trim()).filter(Boolean);
+  const validKeys = getRotatedApiKeys(0);
+  const nonEmptyKeys = validKeys.filter(Boolean);
 
   // Strict requirement: If user hasn't added a translation API key, do NOT perform AI matching
-  if (validKeys.length === 0) {
+  if (nonEmptyKeys.length === 0) {
     return null;
   }
 
@@ -1292,7 +1472,7 @@ export const matchOcrDialoguesWithScriptAI = async ({
     return null;
   }
 
-  const selectedModel = 'gemini-3.5-flash-lite';
+  const selectedModel = PRIMARY_GEMINI_MODEL;
 
   const hasAnyLText = scriptLines.some((line) => Boolean(line.lText && line.lText.trim()));
   const lStartRegex = /^(?:(?:L|O)\s*(?:_?\d+\s*[:._=-]?|[:._=-])|(?:RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL)\s*(?:_?\d*)?\s*[:._=-])/i;
@@ -1352,6 +1532,7 @@ export const matchOcrDialoguesWithScriptAI = async ({
             scriptLines: formattedScript,
             model: selectedModel,
             apiKey: keyToUse,
+            apiKeys: nonEmptyKeys,
             isSinglePage,
             pageOrderHint,
           }),
@@ -1362,14 +1543,20 @@ export const matchOcrDialoguesWithScriptAI = async ({
         try {
           data = rawResText ? JSON.parse(rawResText) : {};
         } catch {
-          throw new Error(rawResText || `HTTP ${res.status}`);
+          const err = new Error(rawResText || `HTTP ${res.status}`);
+          (err as any).status = res.status;
+          throw err;
         }
         if (!res.ok) {
-          throw new Error(data?.error || `HTTP ${res.status}: Failed to match OCR dialogues with script`);
+          const err = new Error(data?.error || `HTTP ${res.status}: Failed to match OCR dialogues with script`);
+          (err as any).status = res.status;
+          throw err;
         }
 
+        markApiKeySuccess(keyToUse);
         rawMatches = Array.isArray(data.matches) ? data.matches : [];
       } catch (serverErr: any) {
+        markApiKeyFailure(keyToUse, serverErr);
         console.warn('Backend /api/gemini/match-ocr-script failed, trying direct Gemini API fallback:', serverErr);
         rawMatches = await callDirectGeminiMatchApi(
           keyToUse,
@@ -1379,6 +1566,7 @@ export const matchOcrDialoguesWithScriptAI = async ({
           isSinglePage,
           pageOrderHint
         );
+        markApiKeySuccess(keyToUse);
       }
 
       const validOcrIds = new Set(formattedOcr.map((o) => o.id));
@@ -1631,14 +1819,53 @@ export const matchOcrDialoguesWithScriptAI = async ({
           const stillUnused = formattedScript.filter((s) => !usedScriptFinal.has(s.pos));
           if (stillUnmatched.length > 0 && stillUnused.length > 0 && stillUnmatched.length <= 45) {
             try {
-              const retryMatches = await callDirectGeminiMatchApi(
-                keyToUse,
-                selectedModel,
-                stillUnmatched,
-                stillUnused,
-                isSinglePage,
-                pageOrderHint
-              );
+              const retryKeys = getRotatedApiKeys(attempt);
+              let retryMatches: Array<{ ocrId: number; scriptPos: number }> = [];
+              let serverRetryOk = false;
+              try {
+                const retryRes = await fetch('/api/gemini/match-ocr-script', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    ocrDialogues: stillUnmatched,
+                    scriptLines: stillUnused,
+                    model: selectedModel,
+                    apiKey: retryKeys[0] || undefined,
+                    apiKeys: nonEmptyKeys,
+                    isSinglePage,
+                    pageOrderHint,
+                  }),
+                });
+                if (retryRes.ok) {
+                  const retryJson = await retryRes.json();
+                  retryMatches = Array.isArray(retryJson?.matches) ? retryJson.matches : [];
+                  serverRetryOk = true;
+                }
+              } catch {
+                // fallback to direct rotated retry below
+              }
+              if (!serverRetryOk) {
+                let lastRetryErr: any = null;
+                for (const rk of retryKeys.filter(Boolean)) {
+                  try {
+                    retryMatches = await callDirectGeminiMatchApi(
+                      rk,
+                      selectedModel,
+                      stillUnmatched,
+                      stillUnused,
+                      isSinglePage,
+                      pageOrderHint
+                    );
+                    markApiKeySuccess(rk);
+                    lastRetryErr = null;
+                    break;
+                  } catch (rkErr) {
+                    markApiKeyFailure(rk, rkErr);
+                    lastRetryErr = rkErr;
+                  }
+                }
+                if (lastRetryErr) throw lastRetryErr;
+              }
               const retryScored: Array<{ ocrId: number; scriptPos: number; score: number }> = [];
               for (const rm of retryMatches) {
                 if (resultMap.has(rm.ocrId) || usedScriptFinal.has(rm.scriptPos)) continue;
@@ -1672,6 +1899,7 @@ export const matchOcrDialoguesWithScriptAI = async ({
 
       return resultMap;
     } catch (err) {
+      markApiKeyFailure(keyToUse, err);
       const readable = extractReadableAiError(err);
       console.warn(`matchOcrDialoguesWithScriptAI attempt ${attempt + 1} failed:`, readable);
       lastError = new Error(readable);

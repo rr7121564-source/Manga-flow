@@ -7,7 +7,9 @@ import {
   TRANSLATE_MODELS,
   SOURCE_LANGUAGES,
   TARGET_LANGUAGES,
-  DEFAULT_AI_SETTINGS
+  DEFAULT_AI_SETTINGS,
+  parseMultipleApiKeysInput,
+  maskApiKey
 } from '../services/geminiService';
 
 interface SettingsModalProps {
@@ -20,6 +22,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
   const [settings, setSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
   const [newKeyInput, setNewKeyInput] = useState('');
   const [showKeyInput, setShowKeyInput] = useState(false);
+  const [keyFeedback, setKeyFeedback] = useState<string | null>(null);
   const [saveToast, setSaveToast] = useState(false);
 
   useEffect(() => {
@@ -27,33 +30,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
       setSettings(getAiSettings());
       setSaveToast(false);
       setNewKeyInput('');
+      setKeyFeedback(null);
     }
   }, [isOpen]);
 
   if (!isOpen) return null;
 
-  const handleAddKey = () => {
-    const trimmed = newKeyInput.trim();
-    if (!trimmed) return;
-    if (settings.apiKeys.includes(trimmed)) {
-      alert('Ye API Key already add hai!');
-      return;
+  const mergeKeysFromRaw = (raw: string, existing: string[]): string[] => {
+    const parsed = parseMultipleApiKeysInput(raw);
+    if (parsed.length === 0) return existing;
+    const seen = new Set(existing);
+    const added: string[] = [];
+    for (const k of parsed) {
+      if (!seen.has(k)) {
+        seen.add(k);
+        added.push(k);
+      }
     }
-    const updated = [...settings.apiKeys, trimmed];
-    setSettings(prev => ({ ...prev, apiKeys: updated }));
-    setNewKeyInput('');
-    setShowKeyInput(false);
+    if (added.length === 0) {
+      setKeyFeedback('⚠️ Ye API Key already add hai.');
+      return existing;
+    }
+    setKeyFeedback(`✅ ${added.length} new API Key${added.length > 1 ? 's' : ''} add ho gayi.`);
+    return [...existing, ...added];
+  };
+
+  const handleAddKey = () => {
+    if (!newKeyInput.trim()) return;
+    const updated = mergeKeysFromRaw(newKeyInput, settings.apiKeys);
+    if (updated.length !== settings.apiKeys.length) {
+      setSettings(prev => ({ ...prev, apiKeys: updated }));
+      setNewKeyInput('');
+      setShowKeyInput(false);
+    }
   };
 
   const handleRemoveKey = (indexToRemove: number) => {
     const updated = settings.apiKeys.filter((_, idx) => idx !== indexToRemove);
     setSettings(prev => ({ ...prev, apiKeys: updated }));
+    setKeyFeedback(`🗑️ Key #${indexToRemove + 1} remove ho gayi.`);
   };
 
   const handleSave = () => {
-    saveAiSettings(settings);
+    const finalKeys = newKeyInput.trim()
+      ? mergeKeysFromRaw(newKeyInput, settings.apiKeys)
+      : settings.apiKeys;
+    const nextSettings: AiSettings = {
+      ...settings,
+      apiKeys: Array.from(new Set(finalKeys.map(k => k.trim()).filter(Boolean))),
+    };
+    setSettings(nextSettings);
+    setNewKeyInput('');
+    saveAiSettings(nextSettings);
     setSaveToast(true);
-    if (onSaved) onSaved(settings);
+    if (onSaved) onSaved(nextSettings);
     setTimeout(() => {
       setSaveToast(false);
       onClose();
@@ -98,34 +128,54 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
               </span>
             </div>
             <button
-              onClick={() => setShowKeyInput(!showKeyInput)}
-              className="text-xs text-indigo-400 hover:text-indigo-300 font-medium flex items-center gap-1 bg-indigo-600/10 hover:bg-indigo-600/20 px-2.5 py-1 rounded-lg transition-colors"
+              type="button"
+              onClick={() => {
+                setShowKeyInput(!showKeyInput);
+                setKeyFeedback(null);
+              }}
+              className="min-h-[48px] text-xs text-indigo-400 hover:text-indigo-300 font-medium flex items-center gap-1 bg-indigo-600/10 hover:bg-indigo-600/20 px-3 rounded-lg transition-colors"
             >
               ➕ {showKeyInput ? 'Cancel' : 'Add Key'}
             </button>
           </div>
 
           <p className="text-xs text-slate-400 leading-relaxed">
-            Multiple keys add kar sakte ho. Batch processing me keys rotate hongi taaki speed badhe aur rate-limit/RPM error na aaye.
+            Multiple keys add kar sakte ho (comma ya new line se paste karo). Kisi key pe error ya limit aaye to next key automatically rotate hogi, aur high demand pe <span className="font-mono text-slate-200">gemini-3.5-flash-lite</span> se <span className="font-mono text-slate-200">gemini-3.1-flash-lite</span> pe fallback hoga.
           </p>
 
           {/* Add Key Input */}
           {showKeyInput && (
-            <div className="flex gap-2 mt-1">
-              <input 
-                type="password"
+            <div className="flex flex-col sm:flex-row gap-2 mt-1">
+              <textarea
+                rows={2}
                 value={newKeyInput}
-                onChange={e => setNewKeyInput(e.target.value)}
-                placeholder="Enter Gemini API key (AIzaSy...)"
-                className="flex-1 bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono"
-                onKeyDown={e => e.key === 'Enter' && handleAddKey()}
+                onChange={e => {
+                  setNewKeyInput(e.target.value);
+                  setKeyFeedback(null);
+                }}
+                placeholder="Paste Gemini API key(s) (AIzaSy...)..."
+                className="flex-1 bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500 font-mono resize-none"
+                style={newKeyInput ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : undefined}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleAddKey();
+                  }
+                }}
               />
               <button
+                type="button"
                 onClick={handleAddKey}
-                className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold transition-colors"
+                className="min-h-[48px] px-4 bg-[#6366F1] hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold transition-colors"
               >
-                Add
+                ➕ Add
               </button>
+            </div>
+          )}
+
+          {keyFeedback && (
+            <div className="text-[11px] text-slate-300 bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2">
+              {keyFeedback}
             </div>
           )}
 
@@ -135,18 +185,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, o
               Koi API Key add nahi hai. Please add at least 1 Gemini API key.
             </div>
           ) : (
-            <div className="flex flex-col gap-1.5 max-h-32 overflow-y-auto pr-1">
+            <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto pr-1">
               {settings.apiKeys.map((key, idx) => (
-                <div key={idx} className="flex items-center justify-between bg-[#0F172A] px-3 py-1.5 rounded-lg border border-slate-800 text-xs">
+                <div key={`${key.slice(-6)}-${idx}`} className="flex items-center justify-between bg-[#0F172A] pl-3 pr-1.5 py-0.5 rounded-lg border border-slate-800 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="text-[10px] text-slate-500 font-mono">#{idx + 1}</span>
+                    <span className="text-[10px] text-indigo-400 font-mono shrink-0">#{idx + 1}</span>
                     <span className="font-mono text-slate-300 truncate">
-                      {key.substring(0, 8)}...{key.substring(key.length - 4)}
+                      {maskApiKey(key)}
                     </span>
                   </div>
-                  <button 
+                  <button
+                    type="button"
                     onClick={() => handleRemoveKey(idx)}
-                    className="text-slate-400 hover:text-red-400 p-1 text-xs transition-colors"
+                    className="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 text-xs transition-colors shrink-0"
                     title="Remove Key"
                   >
                     🗑️

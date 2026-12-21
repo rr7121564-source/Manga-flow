@@ -2,6 +2,15 @@ import { PenStroke, PlacedDialogue, ScriptLine, TextPreset } from '../types';
 import { DetectedDialogueBox } from './ocrAutoMarkService';
 import { calculateSmartDialogueWrap } from '../utils';
 import { extractBubbleContourFromImage } from './magicWand';
+import {
+  PRIMARY_GEMINI_MODEL,
+  FALLBACK_GEMINI_MODEL,
+  getRotatedApiKeys,
+  isInvalidKeyError,
+  isRateLimitError,
+  markApiKeyFailure,
+  markApiKeySuccess,
+} from './geminiService';
 
 export const formatTextCase = (text: string, casing: 'uppercase' | 'lowercase' | 'sentence' = 'sentence'): string => {
   if (!text) return '';
@@ -134,7 +143,7 @@ export function fallbackFuzzyMatchAll(
 export async function matchAllDialoguesWithAi(
   ocrItems: OcrDetectedItem[],
   scriptLines: ScriptLine[],
-  model: string = 'gemini-3.5-flash-lite',
+  model: string = PRIMARY_GEMINI_MODEL,
   apiKey?: string
 ): Promise<Map<string, AiMatchResultItem>> {
   const resultMap = new Map<string, AiMatchResultItem>();
@@ -142,7 +151,10 @@ export async function matchAllDialoguesWithAi(
     return resultMap;
   }
 
-  // 1. Try server endpoint
+  const orderedKeys = getRotatedApiKeys(0, apiKey);
+  const nonEmptyKeys = orderedKeys.filter(Boolean);
+
+  // 1. Try server endpoint (rotates across all keys + falls back 3.5 -> 3.1)
   try {
     const res = await fetch('/api/gemini/match-dialogues', {
       method: 'POST',
@@ -150,8 +162,9 @@ export async function matchAllDialoguesWithAi(
       body: JSON.stringify({
         ocrItems,
         scriptLines,
-        model,
-        apiKey: apiKey || undefined,
+        model: model || PRIMARY_GEMINI_MODEL,
+        apiKey: nonEmptyKeys[0] || undefined,
+        apiKeys: nonEmptyKeys.length > 0 ? nonEmptyKeys : undefined,
       }),
     });
 
@@ -172,6 +185,7 @@ export async function matchAllDialoguesWithAi(
           }
         }
         if (resultMap.size > 0) {
+          if (nonEmptyKeys[0]) markApiKeySuccess(nonEmptyKeys[0]);
           return resultMap;
         }
       }
@@ -180,12 +194,9 @@ export async function matchAllDialoguesWithAi(
     console.warn('Backend /api/gemini/match-dialogues unavailable, attempting direct client fallback:', err);
   }
 
-  // 2. Direct client-side SDK fallback if apiKey is provided
-  if (apiKey && apiKey.trim()) {
-    try {
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
-      const prompt = `You are an elite Manga Scanlation AI Dialogue Matcher and Alignment Engine.
+  // 2. Direct client-side SDK fallback with multi-key rotation & model fallback
+  if (nonEmptyKeys.length > 0) {
+    const prompt = `You are an elite Manga Scanlation AI Dialogue Matcher and Alignment Engine.
 Match OCR-detected dialogue bubbles from comic pages to the user's translation script.
 
 INSTRUCTIONS:
@@ -217,27 +228,52 @@ Return ONLY a valid JSON array of objects:
   }
 ]`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.5-flash-lite',
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        config: { responseMimeType: 'application/json' },
-      });
+    const candidateModels = Array.from(
+      new Set([model || PRIMARY_GEMINI_MODEL, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL])
+    );
 
-      const text = response.text || '[]';
-      const parsed = JSON.parse(text);
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) {
-          if (item && item.id && item.translatedText) {
-            resultMap.set(item.id, {
-              id: item.id,
-              translatedText: item.translatedText,
-              scriptIndex: typeof item.scriptIndex === 'number' ? item.scriptIndex : undefined,
-              confidence: typeof item.confidence === 'number' ? item.confidence : 1.0,
+    try {
+      const { GoogleGenAI } = await import('@google/genai');
+      for (const activeKey of nonEmptyKeys) {
+        const ai = new GoogleGenAI({ apiKey: activeKey });
+        for (let mi = 0; mi < candidateModels.length; mi++) {
+          const targetModel = candidateModels[mi];
+          try {
+            const response = await ai.models.generateContent({
+              model: targetModel,
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              config: { responseMimeType: 'application/json' },
             });
+
+            const text = response.text || '[]';
+            const parsed = JSON.parse(text);
+            if (Array.isArray(parsed)) {
+              for (const item of parsed) {
+                if (item && item.id && item.translatedText) {
+                  resultMap.set(item.id, {
+                    id: item.id,
+                    translatedText: item.translatedText,
+                    scriptIndex: typeof item.scriptIndex === 'number' ? item.scriptIndex : undefined,
+                    confidence: typeof item.confidence === 'number' ? item.confidence : 1.0,
+                  });
+                }
+              }
+              if (resultMap.size > 0) {
+                markApiKeySuccess(activeKey);
+                return resultMap;
+              }
+            }
+            break;
+          } catch (sdkErr: any) {
+            markApiKeyFailure(activeKey, sdkErr);
+            if (isInvalidKeyError(sdkErr) || isRateLimitError(sdkErr)) {
+              break; // rotate to next key immediately
+            }
+            if (mi < candidateModels.length - 1) {
+              console.warn(`Direct SDK model ${targetModel} failed, falling back to ${candidateModels[mi + 1]}:`, sdkErr);
+              continue;
+            }
           }
-        }
-        if (resultMap.size > 0) {
-          return resultMap;
         }
       }
     } catch (sdkErr) {

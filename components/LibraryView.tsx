@@ -18,7 +18,9 @@ import {
   getAiSettings,
   saveAiSettings,
   translateChapterWithGemini,
-  TranslationProgress
+  TranslationProgress,
+  parseMultipleApiKeysInput,
+  maskApiKey
 } from '../services/geminiService';
 import { enqueueChaptersForScriptScan, hasValidApiKey } from '../services/scriptScanService';
 
@@ -339,11 +341,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // AI OCR & Translation States
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => getAiSettings());
-  const [importApiKey, setImportApiKey] = useState<string>(() => (getAiSettings().apiKeys[0] || ''));
+  const [savedApiKeys, setSavedApiKeys] = useState<string[]>(() =>
+    (getAiSettings().apiKeys || []).map(k => k.trim()).filter(Boolean)
+  );
+  const [draftApiKeys, setDraftApiKeys] = useState<string[]>(() =>
+    (getAiSettings().apiKeys || []).map(k => k.trim()).filter(Boolean)
+  );
   const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
-  const [inputKeyValue, setInputKeyValue] = useState<string>(() => (getAiSettings().apiKeys[0] || ''));
+  const [inputKeyValue, setInputKeyValue] = useState<string>('');
   const [showKeyText, setShowKeyText] = useState(false);
   const [keySaveSuccess, setKeySaveSuccess] = useState(false);
+  const [keyFeedback, setKeyFeedback] = useState<string | null>(null);
   const [actionModalChapter, setActionModalChapter] = useState<MangaChapter | null>(null);
 
   // Custom Export Watermark States
@@ -354,13 +362,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [inputTargetPageCount, setInputTargetPageCount] = useState<number>(() => targetPageCount);
   const [inputExportPageCount, setInputExportPageCount] = useState<number>(() => exportPageCount);
 
-  const handleImportApiKeyChange = (keyVal: string) => {
-    const trimmed = keyVal.trim();
-    setImportApiKey(trimmed);
-    const updatedKeys = trimmed ? [trimmed] : [];
-    const updatedSettings = { ...getAiSettings(), apiKeys: updatedKeys };
+  const persistApiKeys = (keys: string[]) => {
+    const cleaned = Array.from(new Set(keys.map(k => k.trim()).filter(Boolean)));
+    setSavedApiKeys(cleaned);
+    setDraftApiKeys(cleaned);
+    const updatedSettings = { ...getAiSettings(), apiKeys: cleaned };
     saveAiSettings(updatedSettings);
     setAiSettings(updatedSettings);
+  };
+
+  const handleAddDraftApiKeys = (raw: string, baseList: string[] = draftApiKeys): string[] => {
+    const parsed = parseMultipleApiKeysInput(raw);
+    if (parsed.length === 0) return baseList;
+    const existingSet = new Set(baseList);
+    const added: string[] = [];
+    for (const k of parsed) {
+      if (!existingSet.has(k)) {
+        existingSet.add(k);
+        added.push(k);
+      }
+    }
+    if (added.length === 0) {
+      setKeyFeedback('⚠️ Ye API key(s) already add hain.');
+      return baseList;
+    }
+    const merged = [...baseList, ...added];
+    setDraftApiKeys(merged);
+    setInputKeyValue('');
+    setKeyFeedback(`✅ ${added.length} new API key${added.length > 1 ? 's' : ''} add ho gayi (Total: ${merged.length}).`);
+    setKeySaveSuccess(false);
+    return merged;
   };
 
   const handleSaveWatermark = (val: string) => {
@@ -1153,7 +1184,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setInputKeyValue(importApiKey);
+                const latestKeys = (getAiSettings().apiKeys || []).map(k => k.trim()).filter(Boolean);
+                setSavedApiKeys(latestKeys);
+                setDraftApiKeys(latestKeys);
+                setInputKeyValue('');
+                setKeyFeedback(null);
                 setInputWatermarkValue(watermarkText);
                 setInputTargetPageCount(targetPageCount);
                 setInputExportPageCount(exportPageCount);
@@ -1162,17 +1197,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 setIsApiKeyModalOpen(true);
               }}
               className={`relative flex items-center justify-center w-10 h-10 rounded-xl border transition-all active:scale-95 shadow-sm ${
-                importApiKey.trim()
+                savedApiKeys.length > 0
                   ? 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-300 shadow-amber-500/10'
                   : 'bg-slate-800/90 border-slate-700/80 hover:bg-slate-750 text-gray-200'
               }`}
-              title="Settings (Page Slices, Watermark & API Key)"
+              title="Settings (Page Slices, Watermark & API Keys)"
               aria-label="Settings"
             >
               <span className="text-lg select-none leading-none">⚙️</span>
-              {importApiKey.trim() && (
+              {savedApiKeys.length > 0 && (
                 <span className="absolute -top-0.5 -right-0.5 flex h-2.5 w-2.5">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                   <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500 border border-slate-900"></span>
                 </span>
               )}
@@ -1652,89 +1686,151 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               </div>
 
-              {/* SECTION 3: Gemini API Key */}
-              <div className="bg-[#1E293B]/70 border border-slate-700/80 rounded-xl p-4">
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
+              {/* SECTION 3: Multiple Gemini API Keys */}
+              <div className="bg-[#1E293B] border border-slate-700 rounded-xl p-4">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     <span className="text-lg select-none">🔑</span>
-                    <h4 className="text-sm font-bold text-white">Gemini API Key</h4>
+                    <h4 className="text-sm font-bold text-white truncate">Gemini API Keys</h4>
                   </div>
                   {/* Key Status Badge */}
-                  {importApiKey.trim() ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold text-[11px]">
-                      <span>✅</span> Key Saved
+                  {draftApiKeys.length > 0 ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold text-[11px] shrink-0">
+                      <span>✅</span> {draftApiKeys.length} {draftApiKeys.length === 1 ? 'Key' : 'Keys'} Saved
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 font-semibold text-[11px]">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-400 font-semibold text-[11px] shrink-0">
                       <span>⚠️</span> No Key
                     </span>
                   )}
                 </div>
 
                 <p className="text-xs text-slate-400 mb-3 leading-relaxed">
-                  OCR Text Detection & AI Hinglish Translation ke liye Google Gemini API key required hoti hai. Key aapke device me securely save rehti hai.
+                  Multiple API keys add karo (ek ya comma / new line se paste karke). Kisi key pe error ya rate limit aaye to next key automatically rotate hogi. High demand pe <span className="font-mono text-slate-200">gemini-3.5-flash-lite</span> se <span className="font-mono text-slate-200">gemini-3.1-flash-lite</span> pe fallback hoga.
                 </p>
 
-                {/* Input Field with Show/Hide toggle */}
-                <div className="mb-2.5">
-                  <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                    API Key (starts with AIzaSy...)
+                {/* Input Field for single or multiple keys */}
+                <div className="mb-3 space-y-2">
+                  <label className="block text-[11px] font-semibold text-slate-300 uppercase tracking-wider">
+                    Add API Key(s) (AIzaSy...)
                   </label>
-                  <div className="relative flex items-center">
-                    <input 
-                      type={showKeyText ? "text" : "password"}
+                  <div className="relative">
+                    <textarea
+                      rows={2}
                       value={inputKeyValue}
                       onChange={(e) => {
                         setInputKeyValue(e.target.value);
+                        setKeyFeedback(null);
                         setKeySaveSuccess(false);
                       }}
-                      placeholder="Paste your Gemini API key here..."
-                      className="w-full bg-[#0F172A] border border-slate-700 rounded-xl pl-3.5 pr-14 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono transition-all"
+                      placeholder={showKeyText ? "Ek ya multiple keys paste karo (new line ya comma se)..." : "Paste Gemini API key(s) here..."}
+                      className={`w-full bg-[#0F172A] border border-slate-700 rounded-xl pl-3.5 pr-12 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-mono transition-all resize-none ${!showKeyText && inputKeyValue ? 'tracking-wider' : ''}`}
+                      style={!showKeyText && inputKeyValue ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : undefined}
                       autoComplete="off"
-                      spellCheck="false"
+                      spellCheck={false}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleAddDraftApiKeys(inputKeyValue);
+                        }
+                      }}
                     />
                     {inputKeyValue && (
                       <button
                         type="button"
                         onClick={() => setShowKeyText(!showKeyText)}
-                        className="absolute right-2.5 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-white text-sm select-none"
-                        title={showKeyText ? "Hide Key" : "Show Key"}
+                        className="absolute top-1.5 right-1.5 min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-white text-sm select-none rounded-lg"
+                        title={showKeyText ? "Hide Key Input" : "Show Key Input"}
                       >
                         {showKeyText ? "🙈" : "👁️"}
                       </button>
                     )}
                   </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleAddDraftApiKeys(inputKeyValue)}
+                      disabled={!inputKeyValue.trim()}
+                      className="flex-1 min-h-[48px] px-4 bg-[#6366F1] hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <span>➕</span> Add Key(s)
+                    </button>
+                  </div>
+                  {keyFeedback && (
+                    <p className="text-[11px] text-slate-300 bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2">
+                      {keyFeedback}
+                    </p>
+                  )}
                 </div>
+
+                {/* Saved Keys List (Masked) */}
+                {draftApiKeys.length === 0 ? (
+                  <div className="bg-[#0F172A] border border-dashed border-slate-700 rounded-xl p-3 text-center text-xs text-slate-400">
+                    Koi custom key add nahi hai. Multiple keys add karke auto-rotation enable karo.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5 max-h-44 overflow-y-auto pr-1">
+                    {draftApiKeys.map((key, idx) => (
+                      <div
+                        key={`${key.slice(-6)}-${idx}`}
+                        className="flex items-center justify-between gap-2 bg-[#0F172A] border border-slate-800 rounded-xl pl-3 pr-1.5 py-1"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-[11px] font-mono text-indigo-400 shrink-0">#{idx + 1}</span>
+                          <span className="text-xs font-mono text-slate-200 truncate">{maskApiKey(key)}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = draftApiKeys.filter((_, i) => i !== idx);
+                            setDraftApiKeys(updated);
+                            setKeyFeedback(`🗑️ Key #${idx + 1} list se hata di (Save Settings dabao).`);
+                            setKeySaveSuccess(false);
+                          }}
+                          className="min-w-[48px] min-h-[48px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
+                          title={`Remove Key #${idx + 1}`}
+                          aria-label={`Remove Key ${idx + 1}`}
+                        >
+                          🗑️
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Save success feedback message */}
               {keySaveSuccess && (
                 <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs flex items-center gap-2 animate-in fade-in">
-                  <span>✅</span> Settings, Page Slices aur Watermark successfully save ho gaye hain!
+                  <span>✅</span> Settings, API Keys, Page Slices aur Watermark successfully save ho gaye hain!
                 </div>
               )}
             </div>
 
             {/* Action Buttons */}
             <div className="flex gap-2.5 pt-4 mt-3 border-t border-slate-800 flex-shrink-0">
-              {importApiKey.trim() && (
+              {draftApiKeys.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    handleImportApiKeyChange('');
+                    persistApiKeys([]);
                     setInputKeyValue('');
+                    setKeyFeedback('🗑️ Saari API keys remove kar di gayi hain.');
                     setKeySaveSuccess(false);
                   }}
                   className="min-h-[48px] px-3.5 bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-400 hover:text-red-300 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
-                  title="Remove Key permanently"
+                  title="Remove all API Keys"
                 >
-                  <span>🗑️</span> Remove Key
+                  <span>🗑️</span> Clear Keys
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => {
-                  handleImportApiKeyChange(inputKeyValue);
+                  const finalKeys = inputKeyValue.trim()
+                    ? handleAddDraftApiKeys(inputKeyValue, draftApiKeys)
+                    : draftApiKeys;
+                  persistApiKeys(finalKeys);
                   handleSaveWatermark(inputWatermarkValue);
                   if (inputTargetPageCount !== targetPageCount) {
                     handleTargetPageCountChange(inputTargetPageCount.toString());
@@ -1747,7 +1843,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     setIsApiKeyModalOpen(false);
                   }, 750);
                 }}
-                className="flex-1 min-h-[48px] px-4 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white rounded-xl text-xs font-semibold shadow-lg shadow-indigo-600/30 transition-all flex items-center justify-center gap-2"
+                className="flex-1 min-h-[48px] px-4 bg-[#6366F1] hover:bg-indigo-500 active:scale-95 text-white rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-2"
               >
                 <span>💾</span> Save Settings
               </button>

@@ -1573,45 +1573,39 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setIsTranslating(true);
       try {
           const aiSettings = getAiSettings();
-          const apiKey = aiSettings.apiKeys.map(k => k.trim()).find(Boolean);
+          const validKeys = Array.from(
+              new Set((aiSettings.apiKeys || []).map(k => k.trim()).filter(Boolean))
+          );
 
-          if (apiKey) {
-              const prompt = `Translate the following manga/manhwa dialogue text into natural Hinglish (Hindi written in Roman/Latin script). Return ONLY the translated Hinglish text without quote marks, comments, or extra explanation.\n\nText: "${editingTextValue}"`;
+          const prompt = `Translate the following manga/manhwa dialogue text into natural Hinglish (Hindi written in Roman/Latin script). Return ONLY the translated Hinglish text without quote marks, comments, or extra explanation.\n\nText: "${editingTextValue}"`;
 
-              let translatedText = '';
-              try {
-                  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`, {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                          contents: [{ parts: [{ text: prompt }] }]
-                      })
-                  });
+          let translatedText = '';
+          try {
+              const res = await fetch('/api/gemini/translate-text', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                      prompt,
+                      model: 'gemini-3.5-flash-lite',
+                      apiKey: validKeys[0] || undefined,
+                      apiKeys: validKeys.length > 0 ? validKeys : undefined,
+                  })
+              });
+              if (res.ok) {
                   const data = await res.json();
-                  translatedText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-
-                  if (!translatedText && (data?.error || !res.ok)) {
-                      console.warn("gemini-3.5-flash-lite response error, trying gemini-3.1-flash-lite fallback...", data);
-                      const fallbackRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=${apiKey}`, {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({
-                              contents: [{ parts: [{ text: prompt }] }]
-                          })
-                      });
-                      const fallbackData = await fallbackRes.json();
-                      translatedText = fallbackData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                  }
-              } catch (geminiErr) {
-                  console.error("Gemini API call failed", geminiErr);
+                  translatedText = data?.text || '';
+              } else {
+                  console.warn('Gemini server translate-text error:', res.status);
               }
+          } catch (geminiErr) {
+              console.error("Gemini API call failed", geminiErr);
+          }
 
-              if (translatedText && translatedText.trim()) {
-                  const cleaned = translatedText.trim().replace(/^["']|["']$/g, '');
-                  setEditingTextValue(cleaned);
-                  setIsTranslating(false);
-                  return;
-              }
+          if (translatedText && translatedText.trim()) {
+              const cleaned = translatedText.trim().replace(/^["']|["']$/g, '');
+              setEditingTextValue(cleaned);
+              setIsTranslating(false);
+              return;
           }
 
           const response = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(editingTextValue)}&langpair=Autodetect|hi`);
