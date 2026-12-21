@@ -2067,23 +2067,23 @@ export const calculateSmartDialogueWrap = (
       const lastRatio = lastW / maxW;
       const lastWords = sim.lineWordCounts[m - 1];
 
-      if (lastWords === 1 && wordCount >= 4 && lastRatio < 0.55) {
-        score += 75 * (0.60 - lastRatio);
-      } else if (lastRatio < 0.45) {
-        score += 45 * (0.50 - lastRatio);
+      if (lastWords === 1 && wordCount >= 4 && lastRatio < 0.62) {
+        score += 95 * (0.66 - lastRatio);
+      } else if (lastRatio < 0.48) {
+        score += 55 * (0.54 - lastRatio);
       }
 
       // Avoid bottom-heavy pyramid where last line is much wider than second-to-last line
       const prevW = sim.lineWidths[m - 2];
-      if (lastW > prevW * 1.20) {
-        score += 35 * (lastW / Math.max(1, prevW) - 1.12);
+      if (lastW > prevW * 1.15) {
+        score += 42 * (lastW / Math.max(1, prevW) - 1.08);
       }
     }
 
     // C. Line width balance across all lines
     if (m === 2) {
       const diffRatio = Math.abs(sim.lineWidths[0] - sim.lineWidths[1]) / maxW;
-      score += diffRatio * 65;
+      score += diffRatio * 82;
     } else if (m >= 3) {
       const ratios = sim.lineWidths.map(w => w / maxW);
       const avgR = ratios.reduce((acc, r) => acc + r, 0) / m;
@@ -2137,27 +2137,31 @@ export const calculateSmartDialogueWrap = (
     }
   }
 
-  const minSafeBufferPx = Math.max(14, bestWrap.maxW * 0.085, fontSizePx * 0.50);
+  const minSafeBufferPx = Math.max(8, bestWrap.maxW * 0.055, fontSizePx * 0.32);
   let finalWidthPx: number;
 
-  if (minJumpW < Infinity && minJumpW > bestWrap.maxW + minSafeBufferPx) {
+  if (minJumpW < Infinity && minJumpW > bestWrap.maxW + 2) {
     const gap = minJumpW - bestWrap.maxW;
-    const bufferPx = Math.min(Math.max(minSafeBufferPx, gap * 0.58), gap - 3);
+    // Stay wide enough to prevent an unintended extra line, yet narrow enough so the browser
+    // doesn't greedily pull the next line's first word up into a lopsided/orphan wrap!
+    const bufferPx = Math.min(Math.max(minSafeBufferPx, gap * 0.45), Math.max(2, gap - 2));
     finalWidthPx = bestWrap.maxW + bufferPx;
   } else {
     finalWidthPx = bestWrap.maxW + minSafeBufferPx;
   }
 
-  // Final DOM overflow guard: even if the device browser renders glyphs 7% wider,
-  // ensure the container width never causes linesCount to exceed bestWrap.linesCount
+  // Final DOM overflow guard: even if the device browser renders glyphs slightly wider,
+  // ensure the container width never causes linesCount to exceed bestWrap.linesCount,
+  // without pushing past minJumpW when avoidable.
   const targetMaxLines = bestWrap.linesCount;
+  const maxSafeWidthCap = minJumpW < Infinity && minJumpW > bestWrap.maxW + 4 ? minJumpW - 1.5 : 900;
   let guardAttempts = 0;
   while (
     guardAttempts < 8 &&
-    simulateGreedyWrap(finalWidthPx * 0.93).linesCount > targetMaxLines &&
-    finalWidthPx < 900
+    simulateGreedyWrap(finalWidthPx * 0.94).linesCount > targetMaxLines &&
+    finalWidthPx < maxSafeWidthCap
   ) {
-    finalWidthPx = Math.ceil(finalWidthPx * 1.05 + 4);
+    finalWidthPx = Math.min(maxSafeWidthCap, Math.ceil(finalWidthPx * 1.04 + 2));
     guardAttempts++;
   }
 
@@ -2282,7 +2286,14 @@ export const computePerfectBubbleTextLayout = (
   // Reference 1000px width (1% of pageWidth = 10px, matching calculateSmartDialogueWrap)
   const availWidthPx = Math.max(48, Math.min(920, (effTargetWidthPct / 100) * 1000));
   const availHeightPx = Math.max(26, (effTargetHeightPct / 100) * 1000 * aspect);
-  const bubbleAspect = availWidthPx / Math.max(1, availHeightPx);
+  const rawBubbleAspect = availWidthPx / Math.max(1, availHeightPx);
+  // Keep speech-bubble target aspect within a natural comic lettering band so tall bubbles
+  // don't produce skinny 1-word vertical columns and wide bubbles don't flatten into stiff strips.
+  const bubbleAspect = isOpenBg
+    ? rawBubbleAspect
+    : wordCount >= 3
+      ? Math.max(0.72, Math.min(2.6, rawBubbleAspect))
+      : Math.max(0.9, Math.min(2.8, rawBubbleAspect));
 
   let targetAspect = bubbleAspect;
   if (options.origWidthPct && options.origHeightPct && options.origWidthPct > 1 && options.origHeightPct > 0.4) {
@@ -2292,7 +2303,10 @@ export const computePerfectBubbleTextLayout = (
     if (isOpenBg) {
       targetAspect = Math.max(bubbleAspect, origAspect, wordCount >= 6 ? 1.85 : 1.35);
     } else {
-      targetAspect = bubbleAspect * 0.78 + origAspect * 0.22;
+      const clampedOrigAspect = wordCount >= 3
+        ? Math.max(0.72, Math.min(2.6, origAspect))
+        : Math.max(0.9, Math.min(2.8, origAspect));
+      targetAspect = bubbleAspect * 0.72 + clampedOrigAspect * 0.28;
     }
   } else if (isOpenBg) {
     targetAspect = Math.max(bubbleAspect, wordCount >= 6 ? 1.85 : 1.35);
@@ -2301,19 +2315,19 @@ export const computePerfectBubbleTextLayout = (
   const cssLineHeight = 1.2 + lhOffset * 0.1;
   const minSize = Math.max(
     0.95,
-    options.minFontSize ?? (origSize !== null ? Math.min(1.1, origSize * 0.72) : 1.1)
+    options.minFontSize ?? (origSize !== null ? Math.min(1.1, origSize * 0.72) : Math.max(1.0, baseSize * 0.52))
   );
   const isVeryShort = wordCount <= 2 && charCount <= 12;
   const ceilingSize = origSize !== null
     ? Math.min(
-        options.maxFontSize ?? 4.0,
+        options.maxFontSize ?? 3.6,
         isVeryShort
-          ? Math.max(preferredSize * 1.22, 2.2)
-          : Math.max(preferredSize * 1.14, baseSize * 1.05)
+          ? Math.max(preferredSize * 1.15, Math.min(baseSize * 1.06, 2.2))
+          : Math.max(preferredSize * 1.12, baseSize * 1.02)
       )
     : Math.min(
-        options.maxFontSize ?? 4.0,
-        isVeryShort ? Math.max(baseSize * 1.32, 2.5) : Math.max(baseSize * 1.16, 2.25)
+        options.maxFontSize ?? 3.4,
+        isVeryShort ? Math.min(baseSize * 1.06, baseSize + 0.14) : baseSize
       );
 
   const lineCandidates: Array<number | 'auto'> = ['auto'];
@@ -2341,8 +2355,8 @@ export const computePerfectBubbleTextLayout = (
 
     for (const targetLines of lineCandidates) {
       // Avoid forcing single-line on long multi-word sentences or forcing 3+ lines on 2 words
-      if (targetLines === 1 && wordCount > 5) continue;
-      if (typeof targetLines === 'number' && targetLines >= 3 && wordCount <= targetLines && charCount <= 18) continue;
+      if (targetLines === 1 && (wordCount > 4 || charCount > 24)) continue;
+      if (typeof targetLines === 'number' && targetLines >= 3 && wordCount <= targetLines && charCount <= 20) continue;
 
       const wrap = calculateSmartDialogueWrap(cleanText, {
         fontSize: fSize,
@@ -2357,8 +2371,8 @@ export const computePerfectBubbleTextLayout = (
       const lines = Math.max(1, wrap.lineWrap || 1);
       const estHeightPx = lines * fontSizePx * cssLineHeight;
 
-      const widthAllowance = isOpenBg ? 1.04 : 0.98;
-      const heightAllowance = isOpenBg ? 1.12 : 0.97;
+      const widthAllowance = isOpenBg ? 1.04 : 0.96;
+      const heightAllowance = isOpenBg ? 1.12 : 0.95;
       const widthRatio = wrapWidthPx / (availWidthPx * widthAllowance);
       const heightRatio = estHeightPx / (availHeightPx * heightAllowance);
       const fits = widthRatio <= 1.0 && heightRatio <= 1.0;
@@ -2378,35 +2392,47 @@ export const computePerfectBubbleTextLayout = (
       }
 
       // Score valid candidates:
-      // 1. Anchor font size closely to original lettering size (preferredSize) rather than bloating
-      // 2. Match natural bubble/original dialogue aspect ratio (prevents narrow tall columns in open space)
-      // 3. Strongly prefer balanced 'auto' wrapping and avoid needless extra vertical wrapping
-      const visualContentW = wrapWidthPx * 0.92;
+      // 1. Anchor font size closely to original lettering size (or user preset baseSize when cleaning manually)
+      // 2. Match natural bubble/original dialogue aspect ratio (prevents skinny tall columns & stretched strips)
+      // 3. Strongly prefer balanced multi-line 'auto' wrapping inside oval/round speech bubbles
+      const visualContentW = wrapWidthPx * 0.90;
       const textAspect = visualContentW / Math.max(1, estHeightPx);
       const aspectMismatch = Math.abs(Math.log(Math.max(0.2, textAspect) / Math.max(0.2, targetAspect)));
       const fillBalance = Math.min(widthRatio, heightRatio);
-      const autoBonus = targetLines === 'auto' ? (isOpenBg ? 0.28 : 0.18) : 0;
+      const autoBonus = targetLines === 'auto' ? (isOpenBg ? 0.28 : 0.24) : 0;
 
       const sizeScore = origSize !== null
         ? -Math.abs(fSize - preferredSize) * 1.65 + (fSize <= preferredSize ? 0.12 : 0.0)
-        : (fSize <= baseSize ? fSize * 1.8 : baseSize * 1.8 + (fSize - baseSize) * 1.15);
+        : (fSize <= baseSize
+            ? fSize * 1.95
+            : baseSize * 1.95 - (fSize - baseSize) * 0.55);
 
       let skinnyPenalty = 0;
       if (isOpenBg && wordCount >= 4 && textAspect < 1.15) {
         skinnyPenalty = (1.15 - textAspect) * 0.95;
+      } else if (!isOpenBg && wordCount >= 3 && textAspect < 0.72) {
+        skinnyPenalty = (0.72 - textAspect) * 0.90;
+      }
+
+      let wideSingleLinePenalty = 0;
+      if (!isOpenBg && lines === 1 && wordCount >= 3 && charCount > 13 && rawBubbleAspect < 1.85) {
+        wideSingleLinePenalty = 0.42;
       }
 
       let lineDiffPenalty = 0;
       if (idealLineAnchor !== null && lines > idealLineAnchor + 1) {
         lineDiffPenalty = (lines - (idealLineAnchor + 1)) * 0.28;
+      } else if (origSize === null && !isOpenBg && lines >= 5 && wordCount <= 12) {
+        lineDiffPenalty = (lines - 4) * 0.35;
       }
 
       const score =
         sizeScore +
-        fillBalance * 0.32 +
+        fillBalance * 0.26 +
         autoBonus -
-        aspectMismatch * (isOpenBg ? 0.48 : 0.34) -
+        aspectMismatch * (isOpenBg ? 0.48 : 0.54) -
         skinnyPenalty -
+        wideSingleLinePenalty -
         lineDiffPenalty;
 
       if (!bestFit || score > bestFit.score) {
@@ -2420,6 +2446,9 @@ export const computePerfectBubbleTextLayout = (
     }
   };
 
+  if (baseSize >= minSize && baseSize <= ceilingSize + 0.001) {
+    evaluateAtSize(Math.min(ceilingSize, baseSize));
+  }
   const step = 0.07;
   for (let s = ceilingSize; s >= minSize - 0.001; s -= step) {
     evaluateAtSize(Math.max(minSize, s));

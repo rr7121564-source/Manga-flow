@@ -464,9 +464,17 @@ Omit all unmatched or uncertain OCR items. No markdown, no explanation.`;
     }
   });
 
+  // Ensure ONNX model files always carry application/octet-stream before Vite static middleware
+  app.use('/models', (req, res, next) => {
+    if (req.path.endsWith('.onnx')) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+    }
+    next();
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

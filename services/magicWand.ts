@@ -2234,6 +2234,58 @@ export const cleanBubbleAtPoint = async (
             }
           }
 
+          // Rescue dialogue strokes that kiss/touch the bubble outline inside known OCR lineBoxes
+          // (Without this, `subOutside` flows from the black bubble wall into touching letters and skips them!)
+          // A real letter stroke has `subVisited` paper on BOTH opposite sides within a thin glyph width,
+          // whereas the outer bubble outline always faces exterior page/panel art on one side.
+          if (knownRegion?.lineBoxes?.length) {
+            const maxStrokeHalf = Math.max(4, Math.min(8, Math.round(6 * analysisScale)));
+            for (const lb of knownRegion.lineBoxes) {
+              const lbCx = ((lb.x / 100) * natW - patchX) * analysisScale - subOriginX;
+              const lbCy = ((lb.y / 100) * natH - patchY) * analysisScale - subOriginY;
+              const lbHalfW = (((lb.width / 100) * natW) * analysisScale) * 0.5 + 3;
+              const lbHalfH = (((lb.height / 100) * natH) * analysisScale) * 0.5 + 3;
+              const x0 = Math.max(2, Math.floor(lbCx - lbHalfW));
+              const x1 = Math.min(subW - 3, Math.ceil(lbCx + lbHalfW));
+              const y0 = Math.max(2, Math.floor(lbCy - lbHalfH));
+              const y1 = Math.min(subH - 3, Math.ceil(lbCy + lbHalfH));
+              for (let sy = y0; sy <= y1; sy++) {
+                const rowOff = sy * subW;
+                for (let sx = x0; sx <= x1; sx++) {
+                  const i = rowOff + sx;
+                  if (rawTextMask[i] || subVisited[i] || !subOutside[i] || isCutEdgePad[i]) continue;
+                  const gx = subOriginX + sx;
+                  const gy = subOriginY + sy;
+                  if (gx < 0 || gx >= canvasW || gy < 0 || gy >= canvasH) continue;
+                  const pOff = (gy * canvasW + gx) * 4;
+                  const cDiff =
+                    Math.abs(data[pOff] - avgR) +
+                    Math.abs(data[pOff + 1] - avgG) +
+                    Math.abs(data[pOff + 2] - avgB);
+                  if (cDiff <= 28) continue;
+
+                  let vL = false, vR = false, vU = false, vD = false;
+                  for (let r = 1; r <= maxStrokeHalf; r++) {
+                    if (!vL && sx - r >= 1 && subVisited[rowOff + sx - r]) vL = true;
+                    if (!vR && sx + r <= subW - 2 && subVisited[rowOff + sx + r]) vR = true;
+                    if (vL && vR) break;
+                  }
+                  if (!(vL && vR)) {
+                    for (let r = 1; r <= maxStrokeHalf; r++) {
+                      if (!vU && sy - r >= 1 && subVisited[(sy - r) * subW + sx]) vU = true;
+                      if (!vD && sy + r <= subH - 2 && subVisited[(sy + r) * subW + sx]) vD = true;
+                      if (vU && vD) break;
+                    }
+                  }
+                  if ((vL && vR) || (vU && vD)) {
+                    rawTextMask[i] = 1;
+                    textPixelCount++;
+                  }
+                }
+              }
+            }
+          }
+
           // 1px safety buffer around real exterior/outline (excluding virtual cut-edge padding so sliced text cleans to edge!)
           const borderProtected = new Uint8Array(subSize);
           for (let sy = 0; sy < subH; sy++) {
@@ -2259,11 +2311,12 @@ export const cleanBubbleAtPoint = async (
             }
           }
 
-          // Anti-aliasing fringe cleanup: absorb soft 2px letter edges that contrast against bubble paper
+          // 2-pass anti-aliasing & soft shadow fringe cleanup: absorb soft letter edges that contrast against bubble paper
           const aaExtendedMask = new Uint8Array(rawTextMask);
           if (textPixelCount >= 4) {
-            for (let sy = 2; sy <= subH - 3; sy++) {
-              for (let sx = 2; sx <= subW - 3; sx++) {
+            const aaPass1 = new Uint8Array(rawTextMask);
+            for (let sy = 1; sy <= subH - 2; sy++) {
+              for (let sx = 1; sx <= subW - 2; sx++) {
                 const i = sy * subW + sx;
                 if (rawTextMask[i] || borderProtected[i]) continue;
                 const nearGlyph =
@@ -2280,7 +2333,32 @@ export const cleanBubbleAtPoint = async (
                     Math.abs(data[pOff] - avgR) +
                     Math.abs(data[pOff + 1] - avgG) +
                     Math.abs(data[pOff + 2] - avgB);
-                  if (cDiff > 22) {
+                  if (cDiff > 15) {
+                    aaPass1[i] = 1;
+                    aaExtendedMask[i] = 1;
+                  }
+                }
+              }
+            }
+            for (let sy = 2; sy <= subH - 3; sy++) {
+              for (let sx = 2; sx <= subW - 3; sx++) {
+                const i = sy * subW + sx;
+                if (aaPass1[i] || borderProtected[i]) continue;
+                const nearGlyph =
+                  aaPass1[i - 1] || aaPass1[i + 1] ||
+                  aaPass1[i - subW] || aaPass1[i + subW] ||
+                  aaPass1[i - subW - 1] || aaPass1[i - subW + 1] ||
+                  aaPass1[i + subW - 1] || aaPass1[i + subW + 1];
+                if (!nearGlyph) continue;
+                const gx = subOriginX + sx;
+                const gy = subOriginY + sy;
+                if (gx >= 0 && gx < canvasW && gy >= 0 && gy < canvasH) {
+                  const pOff = (gy * canvasW + gx) * 4;
+                  const cDiff =
+                    Math.abs(data[pOff] - avgR) +
+                    Math.abs(data[pOff + 1] - avgG) +
+                    Math.abs(data[pOff + 2] - avgB);
+                  if (cDiff > 20) {
                     aaExtendedMask[i] = 1;
                   }
                 }
@@ -2288,124 +2366,226 @@ export const cleanBubbleAtPoint = async (
             }
           }
 
-          // Locate interior usable lobe around tap/target (separates open-neck figure-8 connected bubbles!)
+          // Locate interior usable lobe around tap/target (separates vertical, horizontal & diagonal connected bubbles!)
           const tapSubX = Math.max(1, Math.min(subW - 2, localTapX - subOriginX));
           const tapSubY = Math.max(1, Math.min(subH - 2, localTapY - subOriginY));
 
-          const measureRowSpan = (sy: number, refX: number): { sy: number; left: number; right: number; width: number } | null => {
-            const rowOff = sy * subW;
-            let sxStart = -1;
-            if (!subOutside[rowOff + refX]) {
-              sxStart = refX;
-            } else {
-              for (let offset = 1; offset <= Math.max(18, Math.round(subW * 0.35)); offset++) {
-                if (refX + offset <= subW - 2 && !subOutside[rowOff + refX + offset]) {
-                  sxStart = refX + offset;
-                  break;
-                }
-                if (refX - offset >= 1 && !subOutside[rowOff + refX - offset]) {
-                  sxStart = refX - offset;
-                  break;
+          // Find nearest interior pixel (!subOutside) if user tapped right on a thin line/stroke
+          let seedInX = tapSubX;
+          let seedInY = tapSubY;
+          if (subOutside[seedInY * subW + seedInX]) {
+            outerSeedLoop: for (let r = 1; r <= Math.max(18, Math.round(Math.min(subW, subH) * 0.25)); r++) {
+              for (let dy = -r; dy <= r; dy++) {
+                const ny = tapSubY + dy;
+                if (ny < 1 || ny > subH - 2) continue;
+                for (let dx = -r; dx <= r; dx++) {
+                  if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+                  const nx = tapSubX + dx;
+                  if (nx < 1 || nx > subW - 2) continue;
+                  if (!subOutside[ny * subW + nx]) {
+                    seedInX = nx;
+                    seedInY = ny;
+                    break outerSeedLoop;
+                  }
                 }
               }
             }
-            if (sxStart === -1) return null;
+          }
 
-            let lx = sxStart;
-            while (lx > 1 && !subOutside[rowOff + (lx - 1)]) lx--;
-            let rx = sxStart;
-            while (rx < subW - 2 && !subOutside[rowOff + (rx + 1)]) rx++;
-            return { sy, left: lx, right: rx, width: rx - lx + 1 };
+          const isSubInside = (x: number, y: number): boolean => {
+            const ix = Math.round(x);
+            const iy = Math.round(y);
+            if (ix < 1 || ix > subW - 2 || iy < 1 || iy > subH - 2) return false;
+            return !subOutside[iy * subW + ix];
           };
 
-          let targetBodyFirstSy = 1;
-          let targetBodyLastSy = subH - 2;
-          let targetBodyRows: Array<{ sy: number; left: number; right: number; width: number }> = [];
-          let hitPinchUp = false;
-          let hitPinchDown = false;
-
-          const tapSpan = measureRowSpan(tapSubY, tapSubX);
-          if (tapSpan) {
-            const upRows: Array<{ sy: number; left: number; right: number; width: number }> = [];
-            let prevMid = Math.round((tapSpan.left + tapSpan.right) / 2);
-            let maxSeenUp = tapSpan.width;
-            for (let sy = tapSubY - 1; sy >= 1; sy--) {
-              const sp = measureRowSpan(sy, prevMid);
-              if (!sp) break;
-              if (sp.width > maxSeenUp) maxSeenUp = sp.width;
-              // Detect pinch neck into an adjacent open-connected bubble: after passing waist, don't cross into 2nd bubble
-              if (maxSeenUp > 45 && sp.width < maxSeenUp * 0.50 && sy < tapSubY - 8) {
-                hitPinchUp = true;
-                upRows.push(sp);
-                break;
-              }
-              upRows.push(sp);
-              prevMid = Math.round((sp.left + sp.right) / 2);
-            }
-
-            const downRows: Array<{ sy: number; left: number; right: number; width: number }> = [];
-            prevMid = Math.round((tapSpan.left + tapSpan.right) / 2);
-            let maxSeenDown = tapSpan.width;
-            for (let sy = tapSubY + 1; sy <= subH - 2; sy++) {
-              const sp = measureRowSpan(sy, prevMid);
-              if (!sp) break;
-              if (sp.width > maxSeenDown) maxSeenDown = sp.width;
-              if (maxSeenDown > 45 && sp.width < maxSeenDown * 0.50 && sy > tapSubY + 8) {
-                hitPinchDown = true;
-                downRows.push(sp);
-                break;
-              }
-              downRows.push(sp);
-              prevMid = Math.round((sp.left + sp.right) / 2);
-            }
-
-            const allConnected = [...upRows.reverse(), tapSpan, ...downRows];
-            const peakW = allConnected.reduce((mx, r) => (r.width > mx ? r.width : mx), 0);
-            const minBodyRowW = peakW * 0.48;
-
-            const centerIdx = upRows.length;
-            let topBodyIdx = centerIdx;
-            while (topBodyIdx > 0 && allConnected[topBodyIdx - 1].width >= minBodyRowW) {
-              topBodyIdx--;
-            }
-            let botBodyIdx = centerIdx;
-            while (botBodyIdx < allConnected.length - 1 && allConnected[botBodyIdx + 1].width >= minBodyRowW) {
-              botBodyIdx++;
-            }
-
-            targetBodyRows = allConnected.slice(topBodyIdx, botBodyIdx + 1);
-            if (targetBodyRows.length >= 4) {
-              targetBodyFirstSy = Math.max(1, targetBodyRows[0].sy - 4);
-              targetBodyLastSy = Math.min(subH - 2, targetBodyRows[targetBodyRows.length - 1].sy + 4);
-            }
+          interface LobeHalfPlaneCut {
+            nx: number;
+            ny: number;
+            ax: number; // unit vector pointing toward the OTHER lobe
+            ay: number;
           }
 
-          // Only restrict to a single lobe when a TRUE pinch waist into a 2nd connected bubble was detected!
-          // Never chop top/bottom dialogue lines off a normal single oval/spiky/tailed bubble!
-          if ((hitPinchUp || hitPinchDown) && knownRegion?.lineBoxes?.length) {
+          // Trace perpendicular chord width along axis direction (dx, dy) from (seedInX, seedInY).
+          // A TRUE connected-bubble neck dips below ~72% of peak width AND rebounds sustainably into a 2nd lobe.
+          // Normal single oval/spiky/tapered bubbles taper monotonically toward their edge and are never cut.
+          const maxAxisDist = Math.ceil(Math.hypot(subW, subH));
+          const findPinchCutAlongDir = (dx: number, dy: number): LobeHalfPlaneCut | null => {
+            const len = Math.hypot(dx, dy) || 1;
+            const ux = dx / len;
+            const uy = dy / len;
+            // Perpendicular unit vector
+            const px = -uy;
+            const py = ux;
+
+            const measureChord = (cx: number, cy: number): { left: number; right: number; width: number; midX: number; midY: number } | null => {
+              let sx = cx;
+              let sy = cy;
+              if (!isSubInside(sx, sy)) {
+                let found = false;
+                const maxSearch = Math.max(12, Math.round(Math.min(subW, subH) * 0.22));
+                for (let off = 1; off <= maxSearch; off++) {
+                  if (isSubInside(cx + px * off, cy + py * off)) {
+                    sx = cx + px * off;
+                    sy = cy + py * off;
+                    found = true;
+                    break;
+                  }
+                  if (isSubInside(cx - px * off, cy - py * off)) {
+                    sx = cx - px * off;
+                    sy = cy - py * off;
+                    found = true;
+                    break;
+                  }
+                }
+                if (!found) return null;
+              }
+
+              let lStep = 0;
+              while (lStep < maxAxisDist && isSubInside(sx - px * (lStep + 1), sy - py * (lStep + 1))) {
+                lStep++;
+              }
+              let rStep = 0;
+              while (rStep < maxAxisDist && isSubInside(sx + px * (rStep + 1), sy + py * (rStep + 1))) {
+                rStep++;
+              }
+              const midShift = (rStep - lStep) * 0.5;
+              return {
+                left: -lStep,
+                right: rStep,
+                width: lStep + rStep + 1,
+                midX: sx + px * midShift,
+                midY: sy + py * midShift,
+              };
+            };
+
+            const startChord = measureChord(seedInX, seedInY);
+            if (!startChord) return null;
+
+            let curMidX = startChord.midX;
+            let curMidY = startChord.midY;
+            let maxSeen = startChord.width;
+            let trackingNeck = false;
+            let neckW = Infinity;
+            let neckX = curMidX;
+            let neckY = curMidY;
+            let neckT = -1;
+            let sustainReexpand = 0;
+
+            for (let t = 1; t <= maxAxisDist; t++) {
+              const nextX = curMidX + ux;
+              const nextY = curMidY + uy;
+              if (nextX < 1 || nextX > subW - 2 || nextY < 1 || nextY > subH - 2) break;
+              const ch = measureChord(nextX, nextY);
+              if (!ch) break;
+
+              if (ch.width > maxSeen && !trackingNeck) {
+                maxSeen = ch.width;
+              }
+
+              // Require a real bubble interior (>= 30px peak) and sharp dip below 62% before tracking a neck
+              // so scalloped cloud puffs & spiky shout indentations never trigger false lobe cuts!
+              if (!trackingNeck && maxSeen >= 30 && t >= 5 && ch.width < maxSeen * 0.62) {
+                trackingNeck = true;
+                neckW = ch.width;
+                neckX = ch.midX;
+                neckY = ch.midY;
+                neckT = t;
+                sustainReexpand = 0;
+              } else if (trackingNeck) {
+                if (ch.width < neckW) {
+                  neckW = ch.width;
+                  neckX = ch.midX;
+                  neckY = ch.midY;
+                  neckT = t;
+                  sustainReexpand = 0;
+                } else {
+                  const gain = ch.width - neckW;
+                  const ratioOk = ch.width >= neckW * 1.28;
+                  const strongRebound =
+                    ch.width >= Math.max(neckW * 1.35, 32) &&
+                    gain >= 14 &&
+                    ch.width >= maxSeen * 0.48;
+                  if (gain >= 8 && ch.width >= neckW * 1.18 && ch.width >= maxSeen * 0.42) {
+                    sustainReexpand++;
+                  } else {
+                    sustainReexpand = 0;
+                  }
+
+                  if (strongRebound || (ratioOk && gain >= 14 && sustainReexpand >= 4 && t > neckT + 3)) {
+                    return { nx: neckX, ny: neckY, ax: ux, ay: uy };
+                  }
+                }
+              }
+
+              curMidX = ch.midX;
+              curMidY = ch.midY;
+            }
+            return null;
+          };
+
+          const lobeCuts: LobeHalfPlaneCut[] = [];
+          const axes: Array<[number, number]> = [
+            [0, -1], [0, 1],     // Vertical connected bubbles (top / bottom)
+            [-1, 0], [1, 0],     // Horizontal connected bubbles (left / right)
+            [-1, -1], [1, 1],    // Diagonal connected bubbles (top-left / bottom-right)
+            [1, -1], [-1, 1],    // Anti-diagonal connected bubbles (top-right / bottom-left)
+          ];
+          for (const [dx, dy] of axes) {
+            const cut = findPinchCutAlongDir(dx, dy);
+            if (cut) lobeCuts.push(cut);
+          }
+
+          const isPixelInTappedLobe = (sx: number, sy: number): boolean => {
+            for (let ci = 0; ci < lobeCuts.length; ci++) {
+              const c = lobeCuts[ci];
+              if ((sx - c.nx) * c.ax + (sy - c.ny) * c.ay > 1.5) {
+                return false;
+              }
+            }
+            return true;
+          };
+
+          // Only cut away pixels outside the tapped lobe when a TRUE pinch waist was found
+          // AND never clip ANY part (center or outer edges/corners) of OCR lineBoxes belonging to the same single bubble
+          let canRestrictToLobe = lobeCuts.length > 0;
+          if (canRestrictToLobe && knownRegion?.lineBoxes?.length) {
             for (const lb of knownRegion.lineBoxes) {
-              const lbTopSy = Math.max(1, Math.floor((((lb.y - lb.height * 0.5) / 100) * natH - patchY) * analysisScale - subOriginY) - 6);
-              const lbBotSy = Math.min(subH - 2, Math.ceil((((lb.y + lb.height * 0.5) / 100) * natH - patchY) * analysisScale - subOriginY) + 6);
-              if (lbTopSy < targetBodyFirstSy) targetBodyFirstSy = lbTopSy;
-              if (lbBotSy > targetBodyLastSy) targetBodyLastSy = lbBotSy;
+              const lbCx = ((lb.x / 100) * natW - patchX) * analysisScale - subOriginX;
+              const lbCy = ((lb.y / 100) * natH - patchY) * analysisScale - subOriginY;
+              const lbHalfW = (((lb.width / 100) * natW) * analysisScale) * 0.44;
+              const lbHalfH = (((lb.height / 100) * natH) * analysisScale) * 0.42;
+              if (
+                !isPixelInTappedLobe(lbCx, lbCy) ||
+                !isPixelInTappedLobe(lbCx - lbHalfW, lbCy) ||
+                !isPixelInTappedLobe(lbCx + lbHalfW, lbCy) ||
+                !isPixelInTappedLobe(lbCx, lbCy - lbHalfH) ||
+                !isPixelInTappedLobe(lbCx, lbCy + lbHalfH)
+              ) {
+                canRestrictToLobe = false;
+                break;
+              }
             }
           }
-          const restrictToLobe =
-            (hitPinchUp || hitPinchDown) &&
-            targetBodyRows.length >= 4 &&
-            (targetBodyFirstSy > 12 || targetBodyLastSy < subH - 14);
+
+          const restrictToLobe = canRestrictToLobe;
           let lobeFilteredCount = 0;
 
           const dilatedMask = new Uint8Array(subSize);
-          const dilateR = Math.max(3, Math.min(5, Math.round(3.4 * analysisScale)));
+          const dilateR = Math.max(4, Math.min(6, Math.round(4.0 * analysisScale)));
           const dilateRSq = dilateR * dilateR + 1;
 
           if (textPixelCount >= 4) {
             for (let sy = 1; sy <= subH - 2; sy++) {
-              if (restrictToLobe && (sy < targetBodyFirstSy || sy > targetBodyLastSy)) continue;
               for (let sx = 1; sx <= subW - 2; sx++) {
-                if (!aaExtendedMask[sy * subW + sx]) continue;
+                const sIdx = sy * subW + sx;
+                if (!aaExtendedMask[sIdx]) continue;
+                if (restrictToLobe && !isPixelInTappedLobe(sx, sy)) continue;
                 lobeFilteredCount++;
+                // Always erase verified glyph pixels (including rescued wall-touching strokes inside lineBoxes)
+                if (rawTextMask[sIdx]) {
+                  dilatedMask[sIdx] = 1;
+                }
                 for (let dy = -dilateR; dy <= dilateR; dy++) {
                   const ny = sy + dy;
                   if (ny < 1 || ny > subH - 2) continue;
@@ -2451,34 +2631,150 @@ export const cleanBubbleAtPoint = async (
                   }
                 }
 
-                if (bMaxX >= bMinX && bMaxY >= bMinY && targetBodyRows.length >= 4) {
-                  const firstSy = targetBodyRows[0].sy;
-                  const lastSy = targetBodyRows[targetBodyRows.length - 1].sy;
+                // Measure usable interior STRICTLY inside the tapped lobe so text stays centered & properly sized
+                const lobeRows: Array<{ sy: number; left: number; right: number; width: number }> = [];
+                for (let sy = 1; sy <= subH - 2; sy++) {
+                  const rowOff = sy * subW;
+                  let lx = -1;
+                  let rx = -1;
+                  let bestRunW = 0;
+                  let curRunStart = -1;
+                  for (let sx = 1; sx <= subW - 2; sx++) {
+                    const ok = !subOutside[rowOff + sx] && (!restrictToLobe || isPixelInTappedLobe(sx, sy));
+                    if (ok) {
+                      if (curRunStart === -1) curRunStart = sx;
+                    } else if (curRunStart !== -1) {
+                      const runW = sx - curRunStart;
+                      if (runW > bestRunW) {
+                        bestRunW = runW;
+                        lx = curRunStart;
+                        rx = sx - 1;
+                      }
+                      curRunStart = -1;
+                    }
+                  }
+                  if (curRunStart !== -1) {
+                    const runW = (subW - 1) - curRunStart;
+                    if (runW > bestRunW) {
+                      bestRunW = runW;
+                      lx = curRunStart;
+                      rx = subW - 2;
+                    }
+                  }
+                  if (bestRunW >= 8) {
+                    lobeRows.push({ sy, left: lx, right: rx, width: bestRunW });
+                  }
+                }
+
+                if (bMaxX >= bMinX && bMaxY >= bMinY && lobeRows.length >= 4) {
+                  const peakW = lobeRows.reduce((mx, r) => (r.width > mx ? r.width : mx), 0);
+                  // Exclude pointing tails, side spikes, cloud puffs & extreme rounded tips for rock-solid optical centering
+                  const bodyThresholdW = Math.max(16, peakW * 0.52);
+                  const bodyRows = lobeRows.filter((r) => r.width >= bodyThresholdW);
+                  const effectiveRows = bodyRows.length >= 4 ? bodyRows : lobeRows;
+
+                  const firstSy = effectiveRows[0].sy;
+                  const lastSy = effectiveRows[effectiveRows.length - 1].sy;
                   const bodyH = lastSy - firstSy + 1;
-                  const peakW = targetBodyRows.reduce((mx, r) => (r.width > mx ? r.width : mx), 0);
-                  const centralBand = targetBodyRows.filter(
-                    (r) => r.sy >= firstSy + bodyH * 0.18 && r.sy <= lastSy - bodyH * 0.18
+                  const centralBand = effectiveRows.filter(
+                    (r) => r.sy >= firstSy + bodyH * 0.20 && r.sy <= lastSy - bodyH * 0.20
                   );
-                  const sampleRows = centralBand.length >= 2 ? centralBand : targetBodyRows;
+                  const sampleRows = centralBand.length >= 2 ? centralBand : effectiveRows;
                   const sortedWidths = sampleRows.map((r) => r.width).sort((a, b) => a - b);
                   const p25Width = sortedWidths[Math.floor(sortedWidths.length * 0.25)] || peakW;
+                  const p50Width = sortedWidths[Math.floor(sortedWidths.length * 0.5)] || peakW;
 
                   const textSpanW = bMaxX - bMinX + 1;
-                  const usableW = Math.max(textSpanW * 0.96, Math.min(p25Width * 0.86, peakW * 0.82));
-                  const usableH = Math.max((bMaxY - bMinY + 1) * 1.05, bodyH * 0.82);
-                  const avgCenterX =
-                    sampleRows.reduce((sum, r) => sum + (r.left + r.right) / 2, 0) / sampleRows.length;
-                  const bodyCenterY = (firstSy + lastSy) / 2;
+                  const safeBubbleW = Math.min(p25Width * 0.86, p50Width * 0.80, peakW * 0.78);
+                  const usableW = Math.max(Math.min(textSpanW * 0.96, peakW * 0.88), safeBubbleW);
+                  const usableH = Math.max((bMaxY - bMinY + 1) * 1.05, bodyH * 0.80);
+
+                  // Median X of central body rows resists side-tail / spike pull on asymmetric bubbles
+                  const sortedMidXs = sampleRows.map((r) => (r.left + r.right) * 0.5).sort((a, b) => a - b);
+                  const medianCenterX = sortedMidXs[Math.floor(sortedMidXs.length / 2)];
+                  const midBodyY = (firstSy + lastSy) * 0.5;
+
+                  // Fast 2-pass Chamfer distance transform to find the deepest inscribed interior point (pole of inaccessibility)
+                  const dt = new Int32Array(subSize);
+                  const INF = 100000;
+                  for (let sy = 1; sy <= subH - 2; sy++) {
+                    const rowOff = sy * subW;
+                    for (let sx = 1; sx <= subW - 2; sx++) {
+                      const idx = rowOff + sx;
+                      const ok = !subOutside[idx] && (!restrictToLobe || isPixelInTappedLobe(sx, sy));
+                      if (!ok) continue;
+                      let d = INF;
+                      const up = dt[idx - subW] + 3;
+                      const lf = dt[idx - 1] + 3;
+                      const ul = dt[idx - subW - 1] + 4;
+                      const ur = dt[idx - subW + 1] + 4;
+                      if (up < d) d = up;
+                      if (lf < d) d = lf;
+                      if (ul < d) d = ul;
+                      if (ur < d) d = ur;
+                      dt[idx] = d;
+                    }
+                  }
+                  let maxDt = 0;
+                  for (let sy = subH - 2; sy >= 1; sy--) {
+                    const rowOff = sy * subW;
+                    for (let sx = subW - 2; sx >= 1; sx--) {
+                      const idx = rowOff + sx;
+                      let d = dt[idx];
+                      if (d === 0) continue;
+                      const dn = dt[idx + subW] + 3;
+                      const rt = dt[idx + 1] + 3;
+                      const dl = dt[idx + subW - 1] + 4;
+                      const dr = dt[idx + subW + 1] + 4;
+                      if (dn < d) d = dn;
+                      if (rt < d) d = rt;
+                      if (dl < d) d = dl;
+                      if (dr < d) d = dr;
+                      dt[idx] = d;
+                      if (d > maxDt) maxDt = d;
+                    }
+                  }
+                  let clearX = medianCenterX;
+                  let clearY = midBodyY;
+                  let clearCount = 0;
+                  if (maxDt >= 9) {
+                    const thresh = Math.floor(maxDt * 0.90);
+                    let sumCx = 0;
+                    let sumCy = 0;
+                    for (let sy = 1; sy <= subH - 2; sy++) {
+                      const rowOff = sy * subW;
+                      for (let sx = 1; sx <= subW - 2; sx++) {
+                        if (dt[rowOff + sx] >= thresh) {
+                          sumCx += sx;
+                          sumCy += sy;
+                          clearCount++;
+                        }
+                      }
+                    }
+                    if (clearCount > 0) {
+                      clearX = sumCx / clearCount;
+                      clearY = sumCy / clearCount;
+                    }
+                  }
+
+                  let finalCenterX = clearCount > 0 ? medianCenterX * 0.5 + clearX * 0.5 : medianCenterX;
+                  let finalCenterY = clearCount > 0 ? midBodyY * 0.5 + clearY * 0.5 : midBodyY;
+                  const fcIx = Math.max(1, Math.min(subW - 2, Math.round(finalCenterX)));
+                  const fcIy = Math.max(1, Math.min(subH - 2, Math.round(finalCenterY)));
+                  if (subOutside[fcIy * subW + fcIx]) {
+                    finalCenterX = clearX;
+                    finalCenterY = clearY;
+                  }
 
                   patch.bubbleInterior = {
                     centerX: Number(
-                      Math.max(1, Math.min(99, ((patchX + (subOriginX + avgCenterX) / analysisScale) / natW) * 100)).toFixed(4)
+                      Math.max(1, Math.min(99, ((patchX + (subOriginX + finalCenterX) / analysisScale) / natW) * 100)).toFixed(4)
                     ),
                     centerY: Number(
-                      Math.max(1, Math.min(99, ((patchY + (subOriginY + bodyCenterY) / analysisScale) / natH) * 100)).toFixed(4)
+                      Math.max(1, Math.min(99, ((patchY + (subOriginY + finalCenterY) / analysisScale) / natH) * 100)).toFixed(4)
                     ),
-                    widthPct: Number(Math.max(4, Math.min(92, ((usableW / analysisScale) / natW) * 100)).toFixed(4)),
-                    heightPct: Number(Math.max(2, Math.min(92, ((usableH / analysisScale) / natH) * 100)).toFixed(4)),
+                    widthPct: Number(Math.max(4, Math.min(84, ((usableW / analysisScale) / natW) * 100)).toFixed(4)),
+                    heightPct: Number(Math.max(2, Math.min(72, ((usableH / analysisScale) / natH) * 100)).toFixed(4)),
                   };
                 }
 
@@ -2535,10 +2831,10 @@ export const cleanBubbleAtPoint = async (
             strictMaxX: Math.min(winW - 2, Math.ceil(lx + lw * 0.5 + 4)),
             strictMinY: Math.max(1, Math.floor(ly - lh * 0.5 - 3)),
             strictMaxY: Math.min(winH - 2, Math.ceil(ly + lh * 0.5 + 3)),
-            minX: Math.max(1, Math.floor(lx - lw * 0.5 - 10)),
-            maxX: Math.min(winW - 2, Math.ceil(lx + lw * 0.5 + 10)),
-            minY: Math.max(1, Math.floor(ly - lh * 0.5 - 9)),
-            maxY: Math.min(winH - 2, Math.ceil(ly + lh * 0.5 + 9)),
+            minX: Math.max(1, Math.floor(lx - lw * 0.5 - 15)),
+            maxX: Math.min(winW - 2, Math.ceil(lx + lw * 0.5 + 15)),
+            minY: Math.max(1, Math.floor(ly - lh * 0.5 - 13)),
+            maxY: Math.min(winH - 2, Math.ceil(ly + lh * 0.5 + 13)),
             h: lh,
             cx: lx,
             cy: ly,
@@ -3029,7 +3325,7 @@ export const cleanBubbleAtPoint = async (
                   targetSign === 1 ? lumDiff > 9 :
                   targetSign === -1 ? lumDiff < -9 :
                   distBg > 18;
-                if (samePolarity && (!seedIsNeutralInk || pxSat < 65)) {
+                if (samePolarity && (!seedIsNeutralInk || pxSat < 95)) {
                   candidateInkMask[wIdx] = 1;
                 }
               }
@@ -3039,15 +3335,15 @@ export const cleanBubbleAtPoint = async (
               const lumDiff = lum - bLum;
               const inTextZone = hasLineBoxes ? inHaloZoneMask[wIdx] === 1 : false;
 
-              if (diff > 28 || Math.abs(lumDiff) > 16) {
+              if (diff > 24 || Math.abs(lumDiff) > 14) {
                 allContrastMask[wIdx] = 1;
                 if (hasLineBoxes) {
-                  if (inTextZone && (diff > 28 || Math.abs(lumDiff) > 18)) {
+                  if (inTextZone && (diff > 24 || Math.abs(lumDiff) > 15)) {
                     const pxSat = Math.max(r, g, b) - Math.min(r, g, b);
                     const matchesPolarity =
-                      targetSign === 1 ? (lumDiff > 22 || (lum > 215 && pxSat < 48)) :
-                      targetSign === -1 ? (lumDiff < -22 || (lum < 48 && pxSat < 48)) :
-                      (diff > 32);
+                      targetSign === 1 ? (lumDiff > 16 || (lum > 210 && pxSat < 55)) :
+                      targetSign === -1 ? (lumDiff < -16 || (lum < 52 && pxSat < 55)) :
+                      (diff > 28);
                     if (matchesPolarity) {
                       candidateInkMask[wIdx] = 1;
                     }
@@ -3229,10 +3525,10 @@ export const cleanBubbleAtPoint = async (
           if (c.w > Math.max(minLineH * 5.2, 150) && c.h < 16) return true;
 
           // 2. Hollow curved/oval/spiky speech bubble outline (large bbox, very low fill density)
-          if (c.w >= Math.max(minLineH * 3.4, 72) && c.h >= Math.max(minLineH * 2.4, 54) && fillRatio < 0.22) {
+          if (c.w >= Math.max(minLineH * 3.8, 76) && c.h >= Math.max(minLineH * 2.8, 56) && fillRatio < 0.20) {
             return true;
           }
-          if (diag > Math.max(minLineH * 5.4, 128) && fillRatio < 0.20) {
+          if (diag > Math.max(minLineH * 5.6, 132) && fillRatio < 0.19) {
             return true;
           }
 
@@ -3329,10 +3625,13 @@ export const cleanBubbleAtPoint = async (
               }
               return false;
             })();
+            const fillRatio = c.area / Math.max(1, c.w * c.h);
+            const looksLikeSpikeOrBorder =
+              c.h > estAnchorH * 1.9 || (c.w > estAnchorH * 2.2 && fillRatio < 0.25);
             const outsideTightCenter =
-              centerX < krWMinX + 6 || centerX > krWMaxX - 6 ||
-              centerY < krWMinY + 6 || centerY > krWMaxY - 6;
-            if (nearProtected && (outsideTightCenter || c.h > estAnchorH * 2.2)) {
+              centerX < krWMinX + 4 || centerX > krWMaxX - 4 ||
+              centerY < krWMinY + 4 || centerY > krWMaxY - 4;
+            if (nearProtected && looksLikeSpikeOrBorder && (outsideTightCenter || c.h > estAnchorH * 2.2)) {
               isCompProtectedBorder[i] = 1;
               const pix = c.pixels;
               for (let k = 0; k < pix.length; k++) {
@@ -3356,7 +3655,7 @@ export const cleanBubbleAtPoint = async (
               const centerInZone =
                 cx >= 0 && cx < winW && cy >= 0 && cy < winH && inHaloZoneMask[cy * winW + cx] === 1;
               const overlapRatio = c.inZoneCount / Math.max(1, c.area);
-              if (centerInZone || overlapRatio >= 0.45) {
+              if (centerInZone || overlapRatio >= 0.28) {
                 selectedFlag[i] = 1;
                 compQueue.push(i);
               }
@@ -3394,22 +3693,40 @@ export const cleanBubbleAtPoint = async (
           compQueue.push(anchorIdx);
         }
 
-        // Expand ONLY tightly to neighboring letter/punctuation strokes (never jump across bubble outlines or distant art!)
+        // Expand cleanly to all neighboring letter/punctuation strokes inside the same dialogue block
         const seededHeights = compQueue.map((idx) => validComps[idx].h).sort((a, b) => a - b);
-        const anchorH = Math.max(10, seededHeights[Math.floor(seededHeights.length / 2)] || 18);
+        let anchorH = Math.max(10, seededHeights[Math.floor(seededHeights.length / 2)] || 18);
+        // If manual tap landed on tiny punctuation (., !, i-dot, '), borrow real letter height from nearby components
+        // so expansion gaps don't collapse and leave the rest of the bubble uncleaned!
+        if (isManualTap && !hasLineBoxes && anchorH < 16 && compQueue.length === 1) {
+          const tappedComp = validComps[compQueue[0]];
+          const tCx = (tappedComp.minX + tappedComp.maxX) * 0.5;
+          const tCy = (tappedComp.minY + tappedComp.maxY) * 0.5;
+          const nearbyHeights: number[] = [];
+          for (let i = 0; i < validComps.length; i++) {
+            if (isCompProtectedBorder[i]) continue;
+            const c = validComps[i];
+            if (c.h < 10 || c.h > 68) continue;
+            if (compDistToPoint(c, tCx, tCy) <= 68) nearbyHeights.push(c.h);
+          }
+          if (nearbyHeights.length >= 2) {
+            nearbyHeights.sort((a, b) => a - b);
+            anchorH = Math.max(anchorH, nearbyHeights[Math.floor(nearbyHeights.length / 2)]);
+          }
+        }
         const seededLums = compQueue.map((idx) => validComps[idx].meanLum).sort((a, b) => a - b);
         const anchorMeanLum = seededLums[Math.floor(seededLums.length / 2)] ?? inkLum;
 
         const maxGapX = hasLineBoxes
-          ? Math.max(14, Math.round(anchorH * 1.1))
+          ? Math.max(18, Math.round(anchorH * 1.45))
           : isFlatUniformBg
-          ? Math.min(56, Math.max(30, Math.round(anchorH * 2.2)))
-          : Math.min(46, Math.max(24, Math.round(anchorH * 2.0)));
+          ? Math.min(88, Math.max(42, Math.round(anchorH * (isManualTap ? 3.1 : 2.2))))
+          : Math.min(64, Math.max(30, Math.round(anchorH * (isManualTap ? 2.4 : 2.0))));
         const maxGapY = hasLineBoxes
-          ? Math.max(10, Math.round(anchorH * 0.75))
+          ? Math.max(13, Math.round(anchorH * 1.0))
           : isFlatUniformBg
-          ? Math.min(44, Math.max(22, Math.round(anchorH * 1.55)))
-          : Math.min(28, Math.max(14, Math.round(anchorH * 1.25)));
+          ? Math.min(72, Math.max(34, Math.round(anchorH * (isManualTap ? 2.3 : 1.55))))
+          : Math.min(44, Math.max(20, Math.round(anchorH * (isManualTap ? 1.7 : 1.25))));
 
         // Fast Y-sorted neighbor expansion (avoids O(C²) scan lag on dense pages!)
         const sortedOrder = validComps.map((_, idx) => idx).sort((a, b) => validComps[a].minY - validComps[b].minY);
@@ -3442,8 +3759,8 @@ export const cleanBubbleAtPoint = async (
             if (B.h > Math.max(anchorH * (isFlatUniformBg ? 2.8 : 2.4), isFlatUniformBg ? 92 : 72)) continue;
             if (!hasLineBoxes && B.w > Math.max(anchorH * (isFlatUniformBg ? 6.8 : 4.8), isFlatUniformBg ? 200 : 120) && B.h > anchorH * (isFlatUniformBg ? 2.2 : 2.0)) continue;
 
-            // When OCR lineBoxes exist on artwork, do not chain outside the line+halo zone
-            if (hasLineBoxes && B.inZoneCount / Math.max(1, B.area) < 0.35) continue;
+            // When OCR lineBoxes exist on artwork, allow slightly overhanging ascenders/descenders/punctuation
+            if (hasLineBoxes && B.inZoneCount / Math.max(1, B.area) < 0.22) continue;
 
             // On flat uniform pages with knownRegion (e.g. spiky starburst bubbles), stay within a safe margin of knownRegion so we NEVER eat bubble outlines!
             if (isFlatUniformBg && hasKnownRegion) {
@@ -3463,8 +3780,28 @@ export const cleanBubbleAtPoint = async (
             const gapY = Math.max(0, Math.max(B.minY - A.maxY, A.minY - B.maxY));
             if (gapX > maxGapX || gapY > maxGapY) continue;
 
-            // Allow softer grey shadows/echoes of the same polarity on flat uniform backgrounds
-            if (!hasLineBoxes && !isFlatUniformBg && Math.max(gapX, gapY) > 3 && Math.abs(B.meanLum - anchorMeanLum) > 78) {
+            // Never jump across a detected bubble outline or panel divider between 2 touching bubbles
+            if (isManualTap && !hasLineBoxes && (gapX > 2 || gapY > 2)) {
+              const ax = (A.minX + A.maxX) * 0.5;
+              const ay = (A.minY + A.maxY) * 0.5;
+              const bx = (B.minX + B.maxX) * 0.5;
+              const by = (B.minY + B.maxY) * 0.5;
+              let crossedBorder = false;
+              const samples = 7;
+              for (let s = 1; s < samples; s++) {
+                const t = s / samples;
+                const sx = Math.round(ax + (bx - ax) * t);
+                const sy = Math.round(ay + (by - ay) * t);
+                if (sx >= 0 && sx < winW && sy >= 0 && sy < winH && protectedBorderMask[sy * winW + sx]) {
+                  crossedBorder = true;
+                  break;
+                }
+              }
+              if (crossedBorder) continue;
+            }
+
+            // Allow softer grey shadows/echoes/thin punctuation of the same polarity
+            if (!hasLineBoxes && !isFlatUniformBg && Math.max(gapX, gapY) > 3 && Math.abs(B.meanLum - anchorMeanLum) > (isManualTap ? 105 : 78)) {
               continue;
             }
 
@@ -3551,8 +3888,8 @@ export const cleanBubbleAtPoint = async (
           }
           // On textured artwork, keep halo/outline growth crisp & tight so it NEVER bleeds into dark hair/desk/chair outlines!
           const maxHaloSteps = isFlatUniformBg
-            ? Math.max(4, Math.min(8, Math.round(6.5 * analysisScale)))
-            : Math.max(2, Math.min(4, Math.round(3.8 * analysisScale)));
+            ? Math.max(5, Math.min(9, Math.round(7.2 * analysisScale)))
+            : Math.max(3, Math.min(5, Math.round(4.2 * analysisScale)));
           while (hHead < hTail) {
             const cur = haloQ[hHead++];
             const nextD = haloDist[cur] + 1;
@@ -3570,9 +3907,9 @@ export const cleanBubbleAtPoint = async (
               const nSat = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
               const [bR, bG, bB, localBgLum] = getLocalArtBg(nx, ny);
               const cDiff = Math.abs(nr - bR) + Math.abs(ng - bG) + Math.abs(nb - bB);
-              const isBrightOutlinePx = hasBrightHalo && (isFlatUniformBg ? nLum > Math.max(168, localBgLum + 20) : nLum > 195 && nSat < 55);
-              const isDarkOutlinePx = hasDarkOutline && (isFlatUniformBg ? nLum < Math.min(115, localBgLum - 20) : nLum < 72 && nSat < 65);
-              const isColorGlowPx = hasColorGlow && nextD <= 3 && cDiff > 48;
+              const isBrightOutlinePx = hasBrightHalo && (isFlatUniformBg ? nLum > Math.max(168, localBgLum + 18) : nLum > 192 && nSat < 60);
+              const isDarkOutlinePx = hasDarkOutline && (isFlatUniformBg ? nLum < Math.min(118, localBgLum - 18) : nLum < 76 && nSat < 68);
+              const isColorGlowPx = hasColorGlow && nextD <= 3 && cDiff > 44;
               if (isBrightOutlinePx || isDarkOutlinePx || isColorGlowPx) {
                 haloDist[nIdx] = nextD;
                 expandedGlyphAndHalo[nIdx] = 1;
@@ -3586,8 +3923,9 @@ export const cleanBubbleAtPoint = async (
           }
         }
 
-        // 1px Anti-aliasing rim cleanup right outside glyph/halo before tight dilation
+        // 2-pass anti-aliasing rim cleanup right outside glyph/halo before dilation
         const aaExpandedMask = new Uint8Array(expandedGlyphAndHalo);
+        const aaPass1Mask = new Uint8Array(expandedGlyphAndHalo);
         for (let wy = 1; wy < winH - 1; wy++) {
           const rowOff = wy * winW;
           for (let wx = 1; wx < winW - 1; wx++) {
@@ -3604,15 +3942,37 @@ export const cleanBubbleAtPoint = async (
               Math.abs(data[pOff] - bR) +
               Math.abs(data[pOff + 1] - bG) +
               Math.abs(data[pOff + 2] - bB);
-            if (cDiff > 22) {
+            if (cDiff > 15) {
+              aaPass1Mask[idx] = 1;
+              aaExpandedMask[idx] = 1;
+            }
+          }
+        }
+        for (let wy = 1; wy < winH - 1; wy++) {
+          const rowOff = wy * winW;
+          for (let wx = 1; wx < winW - 1; wx++) {
+            const idx = rowOff + wx;
+            if (aaPass1Mask[idx] || protectedBorderMask[idx]) continue;
+            if (hasLineBoxes && !inHaloZoneMask[idx]) continue;
+            const nearMask =
+              aaPass1Mask[idx - 1] || aaPass1Mask[idx + 1] ||
+              aaPass1Mask[idx - winW] || aaPass1Mask[idx + winW];
+            if (!nearMask) continue;
+            const pOff = ((wMinY + wy) * canvasW + (wMinX + wx)) * 4;
+            const [bR, bG, bB] = getLocalArtBg(wx, wy);
+            const cDiff =
+              Math.abs(data[pOff] - bR) +
+              Math.abs(data[pOff + 1] - bG) +
+              Math.abs(data[pOff + 2] - bB);
+            if (cDiff > 20) {
               aaExpandedMask[idx] = 1;
             }
           }
         }
 
         const baseDilateR = isFlatUniformBg
-          ? Math.max(3, Math.min(4, Math.round(3.0 * analysisScale)))
-          : 1;
+          ? Math.max(4, Math.min(5, Math.round(3.8 * analysisScale)))
+          : Math.max(1, Math.min(2, Math.round(1.6 * analysisScale)));
         const dRSq = baseDilateR * baseDilateR + 1;
 
         const dilatedClusterMask = new Uint8Array(winSize);
@@ -3684,6 +4044,194 @@ export const cleanBubbleAtPoint = async (
           'text-cluster',
           isFlatUniformBg ? dominantBgRgb : null
         );
+
+        if (fallbackPatch) {
+          // Compute true optical center in Case B too (bounded Chamfer+median interior on spiky/shout/narration bubbles,
+          // or exact cleaned glyph bbox center on borderless/open artwork dialogues!)
+          let gMinX = winW, gMaxX = -1, gMinY = winH, gMaxY = -1;
+          for (let wy = 0; wy < winH; wy++) {
+            const rowOff = wy * winW;
+            for (let wx = 0; wx < winW; wx++) {
+              if (rawClusterMask[rowOff + wx]) {
+                if (wx < gMinX) gMinX = wx;
+                if (wx > gMaxX) gMaxX = wx;
+                if (wy < gMinY) gMinY = wy;
+                if (wy > gMaxY) gMaxY = wy;
+              }
+            }
+          }
+          if (gMaxX >= gMinX && gMaxY >= gMinY) {
+            const gCx = (gMinX + gMaxX) * 0.5;
+            const gCy = (gMinY + gMaxY) * 0.5;
+            const gW = gMaxX - gMinX + 1;
+            const gH = gMaxY - gMinY + 1;
+
+            let biCenterX = gCx;
+            let biCenterY = gCy;
+            let biWidth = gW * 1.12;
+            let biHeight = gH * 1.18;
+
+            if (isFlatUniformBg) {
+              const bVisited = new Uint8Array(winSize);
+              const bQueue = new Int32Array(winSize);
+              const sIx = Math.max(1, Math.min(winW - 2, Math.round(gCx)));
+              const sIy = Math.max(1, Math.min(winH - 2, Math.round(gCy)));
+              let bHead = 0, bTail = 0;
+              let touchesWinEdge = false;
+              const startIdx = sIy * winW + sIx;
+              bVisited[startIdx] = 1;
+              bQueue[bTail++] = startIdx;
+              while (bHead < bTail) {
+                const cur = bQueue[bHead++];
+                const cx = cur % winW;
+                const cy = (cur / winW) | 0;
+                if (cx === 0 || cx === winW - 1 || cy === 0 || cy === winH - 1) {
+                  touchesWinEdge = true;
+                  break;
+                }
+                const tryOpen = (nIdx: number, nx: number, ny: number) => {
+                  if (bVisited[nIdx] || protectedBorderMask[nIdx]) return;
+                  if (dilatedClusterMask[nIdx] || rawClusterMask[nIdx]) {
+                    bVisited[nIdx] = 1;
+                    bQueue[bTail++] = nIdx;
+                    return;
+                  }
+                  const pOff = ((wMinY + ny) * canvasW + (wMinX + nx)) * 4;
+                  const dist =
+                    Math.abs(data[pOff] - dominantBgRgb[0]) +
+                    Math.abs(data[pOff + 1] - dominantBgRgb[1]) +
+                    Math.abs(data[pOff + 2] - dominantBgRgb[2]);
+                  if (dist <= 34) {
+                    bVisited[nIdx] = 1;
+                    bQueue[bTail++] = nIdx;
+                  }
+                };
+                tryOpen(cur - 1, cx - 1, cy);
+                tryOpen(cur + 1, cx + 1, cy);
+                tryOpen(cur - winW, cx, cy - 1);
+                tryOpen(cur + winW, cx, cy + 1);
+              }
+
+              if (!touchesWinEdge && bTail >= 200) {
+                const bRows: Array<{ wy: number; left: number; right: number; width: number }> = [];
+                let peakBW = 0;
+                for (let wy = 1; wy <= winH - 2; wy++) {
+                  const rowOff = wy * winW;
+                  let lx = -1, rx = -1, bestRunW = 0, curStart = -1;
+                  for (let wx = 1; wx <= winW - 2; wx++) {
+                    if (bVisited[rowOff + wx]) {
+                      if (curStart === -1) curStart = wx;
+                    } else if (curStart !== -1) {
+                      const runW = wx - curStart;
+                      if (runW > bestRunW) { bestRunW = runW; lx = curStart; rx = wx - 1; }
+                      curStart = -1;
+                    }
+                  }
+                  if (curStart !== -1) {
+                    const runW = (winW - 1) - curStart;
+                    if (runW > bestRunW) { bestRunW = runW; lx = curStart; rx = winW - 2; }
+                  }
+                  if (bestRunW >= 8) {
+                    bRows.push({ wy, left: lx, right: rx, width: bestRunW });
+                    if (bestRunW > peakBW) peakBW = bestRunW;
+                  }
+                }
+                if (bRows.length >= 4 && peakBW >= 24) {
+                  const threshW = Math.max(16, peakBW * 0.52);
+                  const effRows = bRows.filter((r) => r.width >= threshW);
+                  const useRows = effRows.length >= 4 ? effRows : bRows;
+                  const fY = useRows[0].wy;
+                  const lY = useRows[useRows.length - 1].wy;
+                  const bH = lY - fY + 1;
+                  const cBand = useRows.filter((r) => r.wy >= fY + bH * 0.20 && r.wy <= lY - bH * 0.20);
+                  const sRows = cBand.length >= 2 ? cBand : useRows;
+                  const mids = sRows.map((r) => (r.left + r.right) * 0.5).sort((a, b) => a - b);
+                  const medX = mids[Math.floor(mids.length / 2)];
+                  const midY = (fY + lY) * 0.5;
+                  const sWidths = sRows.map((r) => r.width).sort((a, b) => a - b);
+                  const p25W = sWidths[Math.floor(sWidths.length * 0.25)] || peakBW;
+                  const p50W = sWidths[Math.floor(sWidths.length * 0.5)] || peakBW;
+
+                  // 2-pass Chamfer distance transform inside the enclosed Case B bubble
+                  const bDt = new Int32Array(winSize);
+                  const B_INF = 100000;
+                  for (let wy = 1; wy <= winH - 2; wy++) {
+                    const rowOff = wy * winW;
+                    for (let wx = 1; wx <= winW - 2; wx++) {
+                      const idx = rowOff + wx;
+                      if (!bVisited[idx]) continue;
+                      let d = B_INF;
+                      const up = bDt[idx - winW] + 3;
+                      const lf = bDt[idx - 1] + 3;
+                      const ul = bDt[idx - winW - 1] + 4;
+                      const ur = bDt[idx - winW + 1] + 4;
+                      if (up < d) d = up;
+                      if (lf < d) d = lf;
+                      if (ul < d) d = ul;
+                      if (ur < d) d = ur;
+                      bDt[idx] = d;
+                    }
+                  }
+                  let maxBDt = 0;
+                  for (let wy = winH - 2; wy >= 1; wy--) {
+                    const rowOff = wy * winW;
+                    for (let wx = winW - 2; wx >= 1; wx--) {
+                      const idx = rowOff + wx;
+                      let d = bDt[idx];
+                      if (d === 0) continue;
+                      const dn = bDt[idx + winW] + 3;
+                      const rt = bDt[idx + 1] + 3;
+                      const dl = bDt[idx + winW - 1] + 4;
+                      const dr = bDt[idx + winW + 1] + 4;
+                      if (dn < d) d = dn;
+                      if (rt < d) d = rt;
+                      if (dl < d) d = dl;
+                      if (dr < d) d = dr;
+                      bDt[idx] = d;
+                      if (d > maxBDt) maxBDt = d;
+                    }
+                  }
+                  let bClearX = medX;
+                  let bClearY = midY;
+                  let bClearCnt = 0;
+                  if (maxBDt >= 9) {
+                    const bThresh = Math.floor(maxBDt * 0.90);
+                    let scX = 0, scY = 0;
+                    for (let wy = 1; wy <= winH - 2; wy++) {
+                      const rowOff = wy * winW;
+                      for (let wx = 1; wx <= winW - 2; wx++) {
+                        if (bDt[rowOff + wx] >= bThresh) { scX += wx; scY += wy; bClearCnt++; }
+                      }
+                    }
+                    if (bClearCnt > 0) { bClearX = scX / bClearCnt; bClearY = scY / bClearCnt; }
+                  }
+
+                  biCenterX = bClearCnt > 0 ? medX * 0.5 + bClearX * 0.5 : medX;
+                  biCenterY = bClearCnt > 0 ? midY * 0.5 + bClearY * 0.5 : midY;
+                  const bxI = Math.max(1, Math.min(winW - 2, Math.round(biCenterX)));
+                  const byI = Math.max(1, Math.min(winH - 2, Math.round(biCenterY)));
+                  if (!bVisited[byI * winW + bxI]) {
+                    biCenterX = bClearX;
+                    biCenterY = bClearY;
+                  }
+                  biWidth = Math.max(Math.min(gW * 0.96, peakBW * 0.88), Math.min(p25W * 0.86, p50W * 0.80, peakBW * 0.78));
+                  biHeight = Math.max(gH * 1.05, bH * 0.80);
+                }
+              }
+            }
+
+            fallbackPatch.bubbleInterior = {
+              centerX: Number(
+                Math.max(1, Math.min(99, ((patchX + (wMinX + biCenterX) / analysisScale) / natW) * 100)).toFixed(4)
+              ),
+              centerY: Number(
+                Math.max(1, Math.min(99, ((patchY + (wMinY + biCenterY) / analysisScale) / natH) * 100)).toFixed(4)
+              ),
+              widthPct: Number(Math.max(4, Math.min(84, ((biWidth / analysisScale) / natW) * 100)).toFixed(4)),
+              heightPct: Number(Math.max(2, Math.min(72, ((biHeight / analysisScale) / natH) * 100)).toFixed(4)),
+            };
+          }
+        }
 
         resolve(fallbackPatch);
       } catch (err) {

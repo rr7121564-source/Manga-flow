@@ -963,7 +963,9 @@ export const hasTranslationApiKeyConfigured = (): boolean => {
 function normalizeForOcrMatch(s: string): string {
   return (s || '')
     .toLowerCase()
+    .replace(/['’`]/g, '')
     .replace(/rn/g, 'm')
+    .replace(/vv/g, 'w')
     .replace(/0/g, 'o')
     .replace(/[1|]/g, 'l')
     .replace(/5/g, 's')
@@ -1270,11 +1272,13 @@ export const matchOcrDialoguesWithScriptAI = async ({
   scriptLines,
   isSinglePage = false,
   pageOrderHint = 0.5,
+  manualMode = false,
 }: {
   ocrDialogues: OcrMatchInputItem[];
   scriptLines: ScriptLine[];
   isSinglePage?: boolean;
   pageOrderHint?: number;
+  manualMode?: boolean;
 }): Promise<Map<number, number> | null> => {
   const settings = getAiSettings();
   const validKeys = settings.apiKeys.map((k) => k.trim()).filter(Boolean);
@@ -1406,15 +1410,17 @@ export const matchOcrDialoguesWithScriptAI = async ({
         } else if (maxLen >= 10) {
           // Allow partial cut-seam bubbles via strong containment, otherwise require clear text overlap
           isValidMatch =
-            metrics.simScore >= 0.36 ||
-            (minLen >= 7 && metrics.containment >= 0.64 && metrics.tokenOverlap >= 0.25);
+            metrics.simScore >= (manualMode ? 0.30 : 0.36) ||
+            (minLen >= (manualMode ? 5 : 7) &&
+              metrics.containment >= (manualMode ? 0.56 : 0.64) &&
+              metrics.tokenOverlap >= (manualMode ? 0.18 : 0.25));
         } else if (maxLen >= 5) {
           isValidMatch =
-            metrics.simScore >= 0.46 ||
-            (minLen >= 4 && metrics.containment >= 0.78);
+            metrics.simScore >= (manualMode ? 0.40 : 0.46) ||
+            (minLen >= 4 && metrics.containment >= (manualMode ? 0.70 : 0.78));
         } else {
           // Very short vocalizations ("AH", "OH", "NO", "WAIT") must match very closely
-          isValidMatch = metrics.simScore >= 0.66;
+          isValidMatch = metrics.simScore >= (manualMode ? 0.58 : 0.66);
         }
 
         if (!isValidMatch) continue;
@@ -1500,7 +1506,8 @@ export const matchOcrDialoguesWithScriptAI = async ({
         for (let i = 0; i < allocated.length; i++) {
           const m = allocated[i];
           const dupShort = isDuplicateShortLine(m.scriptPos);
-          if (keptAnchors.has(i) || (!dupShort && m.simScore >= 0.84)) {
+          const strongKeepThreshold = manualMode ? 0.68 : 0.84;
+          if (keptAnchors.has(i) || (!dupShort && m.simScore >= strongKeepThreshold)) {
             resultMap.set(m.ocrId, m.scriptPos);
             continue;
           }
@@ -1519,27 +1526,26 @@ export const matchOcrDialoguesWithScriptAI = async ({
             const nextPos = allocated[nextAIdx].scriptPos;
             const tightBracket = nextPos - prevPos <= Math.max(4, (nextAIdx - prevAIdx) + 2);
             if (tightBracket) {
-              // Strongly bracketed region: MUST stay strictly between bracketing anchors
               if (m.scriptPos <= prevPos || m.scriptPos >= nextPos) {
                 outOfOrder = true;
               }
             } else {
-              const slack = dupShort ? 0 : 2;
+              const slack = dupShort ? (manualMode ? 1 : 0) : (manualMode ? 4 : 2);
               if (m.scriptPos < prevPos - slack || m.scriptPos > nextPos + slack) {
                 outOfOrder = true;
               }
             }
           } else if (prevAIdx !== -1) {
-            const span = Math.max(6, (i - prevAIdx) * 3 + 4);
+            const span = Math.max(manualMode ? 10 : 6, (i - prevAIdx) * 3 + 4);
             const prevPos = allocated[prevAIdx].scriptPos;
             if (m.scriptPos < prevPos - (dupShort ? 0 : 2) || m.scriptPos > prevPos + span) {
-              if (dupShort || m.simScore < 0.72) outOfOrder = true;
+              if (dupShort || m.simScore < (manualMode ? 0.62 : 0.72)) outOfOrder = true;
             }
           } else if (nextAIdx !== -1) {
-            const span = Math.max(6, (nextAIdx - i) * 3 + 4);
+            const span = Math.max(manualMode ? 10 : 6, (nextAIdx - i) * 3 + 4);
             const nextPos = allocated[nextAIdx].scriptPos;
             if (m.scriptPos > nextPos + (dupShort ? 0 : 2) || m.scriptPos < nextPos - span) {
-              if (dupShort || m.simScore < 0.72) outOfOrder = true;
+              if (dupShort || m.simScore < (manualMode ? 0.62 : 0.72)) outOfOrder = true;
             }
           }
 
@@ -1550,6 +1556,117 @@ export const matchOcrDialoguesWithScriptAI = async ({
       } else {
         for (const m of allocated) {
           resultMap.set(m.ocrId, m.scriptPos);
+        }
+      }
+
+      // Step 4 (manualMode only): Recover user-marked dialogues that AI omitted or got dropped out-of-order
+      if (manualMode && resultMap.size < formattedOcr.length) {
+        const usedScriptFinal = new Set<number>(resultMap.values());
+        const unmatchedOcr = formattedOcr.filter((o) => !resultMap.has(o.id) && o.text.trim().length > 0);
+        const unusedScript = formattedScript.filter((s) => !usedScriptFinal.has(s.pos));
+
+        if (unmatchedOcr.length > 0 && unusedScript.length > 0) {
+          // 4a. Targeted local fuzzy/containment recovery first (fast, exact, respects reading-order bracket)
+          const getBracketForOcrId = (ocrId: number): { minPos: number; maxPos: number } => {
+            let prevPos = 1;
+            let nextPos = formattedScript[formattedScript.length - 1]?.pos || 99999;
+            for (const [mId, mPos] of resultMap.entries()) {
+              if (mId < ocrId && mPos > prevPos) prevPos = mPos;
+              if (mId > ocrId && mPos < nextPos) nextPos = mPos;
+            }
+            return { minPos: prevPos, maxPos: nextPos };
+          };
+
+          const recoverCandidates: Array<{
+            ocrId: number;
+            scriptPos: number;
+            score: number;
+            inBracket: boolean;
+          }> = [];
+
+          for (const o of unmatchedOcr) {
+            const bracket = getBracketForOcrId(o.id);
+            let best: { scriptPos: number; score: number; inBracket: boolean } | null = null;
+            for (const s of unusedScript) {
+              const metrics = computeOcrMatchMetrics(o.text, s.en);
+              const maxLen = Math.max(metrics.normOcrLen, metrics.normScriptLen);
+              const minLen = Math.min(metrics.normOcrLen, metrics.normScriptLen);
+              const inBracket = s.pos >= bracket.minPos - 1 && s.pos <= bracket.maxPos + 1;
+
+              let ok = false;
+              if (metrics.exactNorm) {
+                ok = inBracket || !isDuplicateShortLine(s.pos);
+              } else if (inBracket && maxLen >= 8) {
+                ok =
+                  metrics.simScore >= 0.44 ||
+                  (minLen >= 5 && metrics.containment >= 0.68);
+              } else if (inBracket && maxLen >= 4) {
+                ok = metrics.simScore >= 0.56;
+              } else if (!inBracket && !isDuplicateShortLine(s.pos) && maxLen >= 10) {
+                ok =
+                  metrics.simScore >= 0.68 ||
+                  (minLen >= 8 && metrics.containment >= 0.85 && metrics.tokenOverlap >= 0.42);
+              }
+              if (!ok) continue;
+
+              const rankScore = metrics.simScore + (inBracket ? 0.14 : 0) + (metrics.exactNorm ? 0.25 : 0);
+              if (!best || rankScore > best.score) {
+                best = { scriptPos: s.pos, score: rankScore, inBracket };
+              }
+            }
+            if (best) {
+              recoverCandidates.push({ ocrId: o.id, ...best });
+            }
+          }
+
+          recoverCandidates.sort((a, b) => b.score - a.score);
+          for (const rc of recoverCandidates) {
+            if (resultMap.has(rc.ocrId) || usedScriptFinal.has(rc.scriptPos)) continue;
+            resultMap.set(rc.ocrId, rc.scriptPos);
+            usedScriptFinal.add(rc.scriptPos);
+          }
+
+          // 4b. Focused AI second-pass ONLY for remaining unmatched manual marks against unused script lines
+          const stillUnmatched = formattedOcr.filter((o) => !resultMap.has(o.id) && o.text.trim().length > 0);
+          const stillUnused = formattedScript.filter((s) => !usedScriptFinal.has(s.pos));
+          if (stillUnmatched.length > 0 && stillUnused.length > 0 && stillUnmatched.length <= 45) {
+            try {
+              const retryMatches = await callDirectGeminiMatchApi(
+                keyToUse,
+                selectedModel,
+                stillUnmatched,
+                stillUnused,
+                isSinglePage,
+                pageOrderHint
+              );
+              const retryScored: Array<{ ocrId: number; scriptPos: number; score: number }> = [];
+              for (const rm of retryMatches) {
+                if (resultMap.has(rm.ocrId) || usedScriptFinal.has(rm.scriptPos)) continue;
+                const ocrItem = ocrById.get(rm.ocrId);
+                const scriptItem = scriptByPos.get(rm.scriptPos);
+                if (!ocrItem || !scriptItem) continue;
+                const metrics = computeOcrMatchMetrics(ocrItem.text, scriptItem.en);
+                const minLen = Math.min(metrics.normOcrLen, metrics.normScriptLen);
+                const maxLen = Math.max(metrics.normOcrLen, metrics.normScriptLen);
+                const ok =
+                  metrics.exactNorm ||
+                  (maxLen >= 8 && (metrics.simScore >= 0.30 || (minLen >= 5 && metrics.containment >= 0.56))) ||
+                  (maxLen >= 4 && metrics.simScore >= 0.42) ||
+                  metrics.simScore >= 0.58;
+                if (ok) {
+                  retryScored.push({ ocrId: rm.ocrId, scriptPos: rm.scriptPos, score: metrics.simScore + metrics.containment * 0.25 });
+                }
+              }
+              retryScored.sort((a, b) => b.score - a.score);
+              for (const r of retryScored) {
+                if (resultMap.has(r.ocrId) || usedScriptFinal.has(r.scriptPos)) continue;
+                resultMap.set(r.ocrId, r.scriptPos);
+                usedScriptFinal.add(r.scriptPos);
+              }
+            } catch (retryErr) {
+              console.warn('Manual-mode second-pass AI match skipped:', retryErr);
+            }
+          }
         }
       }
 

@@ -102,10 +102,40 @@ function configureOrtWasm() {
 
 const ORT_SESSION_OPTIONS: ort.InferenceSession.SessionOptions = {
   executionProviders: ['wasm'],
-  graphOptimizationLevel: 'all',
+  graphOptimizationLevel: 'basic',
   enableCpuMemArena: true,
   enableMemPattern: true,
 };
+
+function yieldToUi(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+async function fetchValidOnnxBytes(
+  url: string,
+  minBytes: number,
+  retries = 2,
+  timeoutMs = 25000
+): Promise<Uint8Array | null> {
+  for (let attempt = 0; attempt < Math.max(1, retries); attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) continue;
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) continue;
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength < minBytes) continue;
+      return new Uint8Array(ab);
+    } catch {
+      // Retry on transient network error/timeout
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
 
 /**
  * Lazy DBNet loader: only loaded if Comic Bubble ONNX fails or finds 0 detections on an unusual page.
@@ -114,16 +144,20 @@ async function getOrCreateDetFallbackSession(): Promise<ort.InferenceSession> {
   if (cachedDetSession) return cachedDetSession;
   if (detInitPromise) return detInitPromise;
   configureOrtWasm();
-  detInitPromise = ort.InferenceSession.create('/models/ch_PP-OCRv4_det_infer.onnx', ORT_SESSION_OPTIONS)
-    .then((sess) => {
-      cachedDetSession = sess;
-      detInitPromise = null;
-      return sess;
-    })
-    .catch((err) => {
-      detInitPromise = null;
-      throw err;
-    });
+  detInitPromise = (async () => {
+    const modelBytes = await fetchValidOnnxBytes('/models/ch_PP-OCRv4_det_infer.onnx', 1_000_000, 2);
+    if (!modelBytes) {
+      throw new Error('Failed to load /models/ch_PP-OCRv4_det_infer.onnx');
+    }
+    await yieldToUi();
+    const sess = await ort.InferenceSession.create(modelBytes, ORT_SESSION_OPTIONS);
+    cachedDetSession = sess;
+    detInitPromise = null;
+    return sess;
+  })().catch((err) => {
+    detInitPromise = null;
+    throw err;
+  });
   return detInitPromise;
 }
 
@@ -134,7 +168,9 @@ async function getOrCreateDetFallbackSession(): Promise<ort.InferenceSession> {
  * 3. Character Dictionary (`ppocr_keys_v1.txt`)
  * (`ch_PP-OCRv4_det_infer.onnx` DBNet is loaded lazily ONLY if needed as fallback.)
  */
-async function getOrCreatePpOcrPipeline(): Promise<{
+async function getOrCreatePpOcrPipeline(
+  onProgress?: (pct: number) => void
+): Promise<{
   rec: ort.InferenceSession;
   bubbleDet: ort.InferenceSession | null;
   dict: string[];
@@ -150,15 +186,39 @@ async function getOrCreatePpOcrPipeline(): Promise<{
 
   initPromise = (async () => {
     configureOrtWasm();
+    onProgress?.(4);
+    await yieldToUi();
 
-    const [rec, bubbleDet, dictResp] = await Promise.all([
-      ort.InferenceSession.create('/models/ch_PP-OCRv4_rec_infer.onnx', ORT_SESSION_OPTIONS),
-      ort.InferenceSession.create('/models/comic_bubble_det.onnx', ORT_SESSION_OPTIONS).catch((err) => {
-        console.warn('Comic bubble ONNX detector failed to load, falling back to DBNet:', err);
-        return null;
-      }),
+    const [recBytes, bubbleBytes, dictResp] = await Promise.all([
+      fetchValidOnnxBytes('/models/ch_PP-OCRv4_rec_infer.onnx', 2_000_000, 2),
+      fetchValidOnnxBytes('/models/comic_bubble_det.onnx', 2_000_000, 2),
       fetch('/models/ppocr_keys_v1.txt'),
     ]);
+
+    if (!recBytes) {
+      throw new Error('Failed to load /models/ch_PP-OCRv4_rec_infer.onnx');
+    }
+    if (!dictResp.ok) {
+      throw new Error('Failed to load /models/ppocr_keys_v1.txt');
+    }
+
+    onProgress?.(9);
+    await yieldToUi();
+    const rec = await ort.InferenceSession.create(recBytes, ORT_SESSION_OPTIONS);
+
+    let bubbleDet: ort.InferenceSession | null = null;
+    if (bubbleBytes) {
+      onProgress?.(14);
+      await yieldToUi();
+      try {
+        bubbleDet = await ort.InferenceSession.create(bubbleBytes, ORT_SESSION_OPTIONS);
+      } catch (err) {
+        console.warn('Comic bubble ONNX detector failed to initialize, falling back to DBNet:', err);
+        bubbleDet = null;
+      }
+    } else {
+      console.warn('Comic bubble ONNX bytes unavailable, falling back to DBNet');
+    }
 
     const dictText = await dictResp.text();
     const dict = [...dictText.split(/\r?\n/), ' '];
@@ -167,9 +227,13 @@ async function getOrCreatePpOcrPipeline(): Promise<{
     cachedBubbleDetSession = bubbleDet;
     cachedDictionary = dict;
     initPromise = null;
+    onProgress?.(18);
 
     return { rec, bubbleDet, dict };
-  })();
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
+  });
 
   return initPromise;
 }
@@ -557,47 +621,54 @@ async function recognizeLinesBatchWithPpOcr(
   fullCanvas: HTMLCanvasElement,
   lines: TextLineBox[],
   onProgress?: (done: number, total: number) => void,
-  shouldCancel?: () => boolean
+  shouldCancel?: () => boolean,
+  options?: { preserveAllLines?: boolean; maxRecW?: number }
 ): Promise<void> {
   if (lines.length === 0 || shouldCancel?.()) return;
 
-  // Group very long bubbles (>6 lines) so we keep accurate OCR text for up to 6 lines per bubble
-  // while keeping all tight `lineBoxes` intact for Auto-Clean & Layout!
+  const preserveAllLines = Boolean(options?.preserveAllLines);
   const linesByBubbleGroup = new Map<string, TextLineBox[]>();
   const deferredFollowerLines = new Map<string, TextLineBox[]>();
   const linesToRecognize: TextLineBox[] = [];
 
-  for (const ln of lines) {
-    const gKey =
-      ln.bubbleOwnerId !== undefined
-        ? `b_${ln.bubbleOwnerId}`
-        : ln.freeOwnerId !== undefined
-        ? `f_${ln.freeOwnerId}`
-        : '';
-    if (gKey) {
-      const list = linesByBubbleGroup.get(gKey) || [];
-      list.push(ln);
-      linesByBubbleGroup.set(gKey, list);
-    } else {
-      linesToRecognize.push(ln);
+  if (preserveAllLines) {
+    // Manual-marker OCR: recognize EVERY line in exact reading order (never drop lines 7+!)
+    linesToRecognize.push(...lines);
+  } else {
+    // Group very long bubbles (>6 lines) so we keep accurate OCR text for up to 6 lines per bubble
+    // while keeping all tight `lineBoxes` intact for Auto-Clean & Layout!
+    for (const ln of lines) {
+      const gKey =
+        ln.bubbleOwnerId !== undefined
+          ? `b_${ln.bubbleOwnerId}`
+          : ln.freeOwnerId !== undefined
+          ? `f_${ln.freeOwnerId}`
+          : '';
+      if (gKey) {
+        const list = linesByBubbleGroup.get(gKey) || [];
+        list.push(ln);
+        linesByBubbleGroup.set(gKey, list);
+      } else {
+        linesToRecognize.push(ln);
+      }
     }
-  }
 
-  for (const [gKey, grp] of linesByBubbleGroup.entries()) {
-    if (grp.length <= 6) {
-      linesToRecognize.push(...grp);
-    } else {
-      const ranked = [...grp].sort((a, b) => b.w - a.w);
-      linesToRecognize.push(...ranked.slice(0, 6));
-      deferredFollowerLines.set(gKey, ranked.slice(6));
+    for (const [gKey, grp] of linesByBubbleGroup.entries()) {
+      if (grp.length <= 6) {
+        linesToRecognize.push(...grp);
+      } else {
+        const ranked = [...grp].sort((a, b) => b.w - a.w);
+        linesToRecognize.push(...ranked.slice(0, 6));
+        deferredFollowerLines.set(gKey, ranked.slice(6));
+      }
     }
   }
 
   const targetH = 48;
-  const maxRecW = 480;
+  const maxRecW = options?.maxRecW ?? 480;
   const prepared = linesToRecognize.map((line, origIdx) => {
-    const padX = Math.max(4, Math.round(line.h * 0.22));
-    const padY = Math.max(2, Math.round(line.h * 0.14));
+    const padX = Math.max(preserveAllLines ? 6 : 4, Math.round(line.h * (preserveAllLines ? 0.30 : 0.22)));
+    const padY = Math.max(preserveAllLines ? 3 : 2, Math.round(line.h * (preserveAllLines ? 0.20 : 0.14)));
     const sx = Math.max(0, Math.floor(line.x0 - padX));
     const sy = Math.max(0, Math.floor(line.y0 - padY));
     const sw = Math.min(fullCanvas.width - sx, Math.ceil(line.w + padX * 2));
@@ -858,13 +929,16 @@ function extractLineBoxesFromDbNetMap(
   lum: Uint8Array,
   sat: Uint8Array,
   fullW: number,
-  fullH: number
+  fullH: number,
+  options?: { relaxed?: boolean; tileLeftOffset?: number }
 ): TextLineBox[] {
+  const relaxed = Boolean(options?.relaxed);
+  const tileLeftOffset = options?.tileLeftOffset ?? 0;
   const numPixels = netW * netH;
   const visited = new Uint8Array(numPixels);
   const queue = new Int32Array(numPixels);
-  const thresh = 0.28;
-  const minBoxThresh = 0.42;
+  const thresh = relaxed ? 0.16 : 0.28;
+  const minBoxThresh = relaxed ? 0.25 : 0.42;
 
   const boxes: TextLineBox[] = [];
 
@@ -940,20 +1014,20 @@ function extractLineBoxesFromDbNetMap(
       const perimeter = 2 * (coreW + coreH);
       const expandDist = (pixelCount * unclipRatio) / Math.max(1, perimeter);
 
-      const ux0 = Math.max(0, (minX - expandDist) * scaleX);
+      const ux0 = Math.max(0, (minX - expandDist) * scaleX + tileLeftOffset);
       const uy0 = Math.max(0, (minY - expandDist) * scaleY + tileTopOffset);
-      const ux1 = Math.min(fullW - 1, (maxX + expandDist) * scaleX);
+      const ux1 = Math.min(fullW - 1, (maxX + expandDist) * scaleX + tileLeftOffset);
       const uy1 = Math.min(fullH - 1, (maxY + expandDist) * scaleY + tileTopOffset);
 
       const bw = ux1 - ux0;
       const bh = uy1 - uy0;
 
-      if (bw < 6 || bh < 5) continue;
-      if (bh > fullW * 0.16) continue; // Reject oversized drawn SFX
-      if (bh > bw * 2.4) continue; // Reject vertical SFX / strokes
+      if (bw < (relaxed ? 4 : 6) || bh < (relaxed ? 4 : 5)) continue;
+      if (bh > fullW * (relaxed ? 0.24 : 0.16)) continue; // Reject oversized drawn SFX
+      if (bh > bw * (relaxed ? 3.2 : 2.4)) continue; // Reject vertical SFX / strokes
 
       const bgInfo = analyzeLineBackground(lum, sat, fullW, fullH, ux0, uy0, ux1, uy1);
-      if (!bgInfo.valid) continue;
+      if (!relaxed && !bgInfo.valid) continue;
 
       const bubbleCheck = checkIsInsideSpeechBubble(
         lum,
@@ -1779,7 +1853,8 @@ async function runComicBubbleDetector(
   targetH: number,
   lum: Uint8Array,
   sat: Uint8Array,
-  shouldCancel?: () => boolean
+  shouldCancel?: () => boolean,
+  onSliceProgress?: (done: number, total: number) => void
 ): Promise<ComicDetection[]> {
   const netSize = 640;
   const maxSliceH = Math.round(targetW * 1.32);
@@ -1818,7 +1893,8 @@ async function runComicBubbleDetector(
   const origTargetSizes = new ort.Tensor('int64', BigInt64Array.from([640n, 640n]), [1, 2]);
   const rawDetections: ComicDetection[] = [];
 
-  for (const slice of slices) {
+  for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+    const slice = slices[sIdx];
     if (shouldCancel?.()) return [];
 
     // Fast blank/solid Webtoon gutter check: fine grid so small bubbles in white gutters are never skipped!
@@ -1836,6 +1912,7 @@ async function runComicBubbleDetector(
       }
     }
     if (maxL - minL < 9 && maxS < 14) {
+      onSliceProgress?.(sIdx + 1, slices.length);
       continue;
     }
 
@@ -1850,6 +1927,9 @@ async function runComicBubbleDetector(
       floatData[2 * area + p] = imgData[i + 2] / 255.0;
     }
 
+    await yieldToUi();
+    if (shouldCancel?.()) return [];
+
     const imageTensor = new ort.Tensor('float32', floatData, [1, 3, netSize, netSize]);
     const outputs = await bubbleSession.run({
       images: imageTensor,
@@ -1860,7 +1940,10 @@ async function runComicBubbleDetector(
     const labelsData = outputs.labels?.data as BigInt64Array | Int32Array | undefined;
     const boxesData = outputs.boxes?.data as Float32Array | undefined;
     const scoresData = outputs.scores?.data as Float32Array | undefined;
-    if (!labelsData || !boxesData || !scoresData) continue;
+    if (!labelsData || !boxesData || !scoresData) {
+      onSliceProgress?.(sIdx + 1, slices.length);
+      continue;
+    }
 
     const scaleX = targetW / netSize;
     const scaleY = slice.height / netSize;
@@ -1895,6 +1978,8 @@ async function runComicBubbleDetector(
         h: bh,
       });
     }
+
+    onSliceProgress?.(sIdx + 1, slices.length);
   }
 
   // Class-wise IoU NMS across overlapping slices
@@ -2191,12 +2276,15 @@ export async function detectDialoguesOnPageWithTesseract(
     if (shouldCancel?.()) return [];
     const img = await loadImageElement(imageSrc);
     if (shouldCancel?.()) return [];
+    onTileProgress?.(2);
     const natW = img.naturalWidth || img.width || 800;
     const natH = img.naturalHeight || img.height || 1200;
 
     const { rec: recSession, bubbleDet: bubbleDetSession, dict } =
-      await getOrCreatePpOcrPipeline();
+      await getOrCreatePpOcrPipeline((pct) => onTileProgress?.(pct));
     if (shouldCancel?.()) return [];
+    onTileProgress?.(18);
+    await yieldToUi();
 
     const targetW = bubbleDetSession ? 832 : 800;
     const scaleToTarget = targetW / natW;
@@ -2228,14 +2316,25 @@ export async function detectDialoguesOnPageWithTesseract(
     let comicDetections: ComicDetection[] = [];
     if (bubbleDetSession) {
       try {
-        comicDetections = await runComicBubbleDetector(bubbleDetSession, fullCanvas, targetW, targetH, lum, sat, shouldCancel);
+        comicDetections = await runComicBubbleDetector(
+          bubbleDetSession,
+          fullCanvas,
+          targetW,
+          targetH,
+          lum,
+          sat,
+          shouldCancel,
+          (done, total) => {
+            onTileProgress?.(18 + Math.round((done / Math.max(1, total)) * 27));
+          }
+        );
         if (shouldCancel?.()) return [];
       } catch (bubbleErr) {
         console.warn('Comic bubble ONNX inference failed, falling back to DBNet:', bubbleErr);
         comicDetections = [];
       }
     }
-    onTileProgress?.(40);
+    onTileProgress?.(45);
 
     const comicBubbles = comicDetections.filter((d) => d.label === 0);
     const comicTextBubbles = comicDetections.filter((d) => d.label === 1);
@@ -2551,5 +2650,449 @@ export async function detectDialoguesOnPageWithTesseract(
     });
 
     return finalBoxes;
+  });
+}
+
+export interface ManualMarkerOcrResult {
+  markerId: string;
+  text: string;
+  x: number;
+  y: number;
+  textCenterX?: number;
+  textCenterY?: number;
+  width: number;
+  height: number;
+  lineBoxes: Array<{ x: number; y: number; width: number; height: number }>;
+  origFontSizePct: number;
+  origLineCount: number;
+}
+
+/**
+ * Fast OCR strictly around manually placed circle markers (`bubbleSelections`).
+ * Skips the full-page Comic Bubble detector and runs DBNet ONLY on small vertical bands
+ * around the placed markers, then assigns contiguous lines per marker and runs batched PP-OCRv4.
+ */
+export async function ocrTextAtManualMarkersOnPage(
+  imageSrc: string,
+  markers: Array<{ id: string; x: number; y: number; width?: number; height?: number }>,
+  onProgress?: (pct: number) => void,
+  shouldCancel?: () => boolean
+): Promise<ManualMarkerOcrResult[]> {
+  if (!markers.length || shouldCancel?.()) return [];
+  return runWithOcrInferenceLock(async () => {
+    if (shouldCancel?.()) return [];
+    const img = await loadImageElement(imageSrc);
+    if (shouldCancel?.()) return [];
+    onProgress?.(5);
+
+    const natW = img.naturalWidth || img.width || 800;
+    const natH = img.naturalHeight || img.height || 1200;
+
+    const { rec: recSession, dict } = await getOrCreatePpOcrPipeline((pct) =>
+      onProgress?.(Math.min(28, Math.round(pct * 1.4)))
+    );
+    if (shouldCancel?.()) return [];
+    const detSession = await getOrCreateDetFallbackSession();
+    if (shouldCancel?.()) return [];
+    onProgress?.(34);
+    await yieldToUi();
+
+    const targetW = 800;
+    const targetH = Math.max(32, Math.round(natH * (targetW / natW)));
+
+    const fullCanvas = document.createElement('canvas');
+    fullCanvas.width = targetW;
+    fullCanvas.height = targetH;
+    const fullCtx = fullCanvas.getContext('2d', { willReadFrequently: true });
+    if (!fullCtx) return [];
+    fullCtx.drawImage(img, 0, 0, targetW, targetH);
+
+    const imgData = fullCtx.getImageData(0, 0, targetW, targetH).data;
+    const numPixels = targetW * targetH;
+    const lum = new Uint8Array(numPixels);
+    const sat = new Uint8Array(numPixels);
+    for (let i = 0, p = 0; i < imgData.length; i += 4, p++) {
+      const r = imgData[i];
+      const g = imgData[i + 1];
+      const b = imgData[i + 2];
+      lum[p] = (r * 77 + g * 150 + b * 29) >> 8;
+      const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+      sat[p] = maxC - minC;
+    }
+
+    const markerPts = markers.map((m, idx) => ({
+      idx,
+      marker: m,
+      mx: Math.max(0, Math.min(targetW - 1, (m.x / 100) * targetW)),
+      my: Math.max(0, Math.min(targetH - 1, (m.y / 100) * targetH)),
+    }));
+
+    // Build generous merged vertical bands covering user-placed markers (even when placed above/below/around text)
+    const bandPadY = Math.max(185, Math.min(340, Math.round(targetW * 0.34)));
+    const rawBands = markerPts
+      .map((mp) => ({
+        start: Math.max(0, Math.floor(mp.my - bandPadY)),
+        end: Math.min(targetH, Math.ceil(mp.my + bandPadY)),
+      }))
+      .sort((a, b) => a.start - b.start);
+
+    const mergedBands: Array<{ start: number; end: number }> = [];
+    for (const b of rawBands) {
+      const prev = mergedBands[mergedBands.length - 1];
+      if (prev && b.start <= prev.end + 24) {
+        prev.end = Math.max(prev.end, b.end);
+      } else {
+        mergedBands.push({ ...b });
+      }
+    }
+
+    const tileRanges: Array<{ top: number; height: number }> = [];
+    const maxTileH = 1120;
+    const tileStep = 940;
+    for (const band of mergedBands) {
+      const bh = band.end - band.start;
+      if (bh < 24) continue;
+      if (bh <= maxTileH + 80) {
+        tileRanges.push({ top: band.start, height: Math.min(bh, targetH - band.start) });
+      } else {
+        for (let y = band.start; y < band.end; y += tileStep) {
+          const h = Math.min(maxTileH, band.end - y, targetH - y);
+          if (h < 24) break;
+          tileRanges.push({ top: y, height: h });
+          if (y + h >= band.end) break;
+        }
+      }
+    }
+
+    const detInputName = detSession.inputNames[0];
+    const detOutputName = detSession.outputNames[0];
+    const tileCanvas = document.createElement('canvas');
+    tileCanvas.width = targetW;
+
+    const dedupeAppend = (target: TextLineBox[], incoming: TextLineBox[]) => {
+      for (const ln of incoming) {
+        const dup = target.some((ex) => {
+          const ix = Math.max(0, Math.min(ex.x1, ln.x1) - Math.max(ex.x0, ln.x0));
+          const iy = Math.max(0, Math.min(ex.y1, ln.y1) - Math.max(ex.y0, ln.y0));
+          const inter = ix * iy;
+          const minArea = Math.max(1, Math.min(ex.w * ex.h, ln.w * ln.h));
+          return inter / minArea > 0.55;
+        });
+        if (!dup) target.push(ln);
+      }
+    };
+
+    const allDetectedLines: TextLineBox[] = [];
+    for (let tIdx = 0; tIdx < tileRanges.length; tIdx++) {
+      if (shouldCancel?.()) return [];
+      const tile = tileRanges[tIdx];
+      tileCanvas.height = tile.height;
+      const tileCtx = tileCanvas.getContext('2d', { willReadFrequently: true });
+      if (tileCtx) {
+        tileCtx.drawImage(fullCanvas, 0, tile.top, targetW, tile.height, 0, 0, targetW, tile.height);
+        const { tensor, netW, netH, scaleX, scaleY } = canvasToDbNetTensor(tileCanvas);
+        const results = await detSession.run({ [detInputName]: tensor });
+        if (shouldCancel?.()) return [];
+        const outputTensor = results[detOutputName];
+        if (outputTensor && outputTensor.data) {
+          const tileLines = extractLineBoxesFromDbNetMap(
+            outputTensor.data as Float32Array,
+            netW,
+            netH,
+            scaleX,
+            scaleY,
+            tile.top,
+            lum,
+            sat,
+            targetW,
+            targetH
+          );
+          dedupeAppend(allDetectedLines, tileLines);
+        }
+      }
+      onProgress?.(34 + Math.round(((tIdx + 1) / Math.max(1, tileRanges.length)) * 24));
+    }
+
+    const sortReadingOrder = (list: TextLineBox[]) =>
+      list.sort((a, b) => {
+        const rowThresh = Math.max(8, Math.min(a.h, b.h) * 0.55);
+        if (Math.abs(a.cy - b.cy) > rowThresh) return a.cy - b.cy;
+        return a.cx - b.cx;
+      });
+
+    const clusterLinesForMarkers = (
+      pool: TextLineBox[],
+      targetMarkers: typeof markerPts,
+      relaxedAssign: boolean
+    ) => {
+      const consolidated = consolidateHorizontalLines(pool, lum, targetW, targetH);
+      const maxAssignDx = relaxedAssign ? targetW * 0.48 : targetW * 0.40;
+      const maxAssignDy = relaxedAssign
+        ? Math.max(230, targetW * 0.36)
+        : Math.max(185, targetW * 0.30);
+      const maxSeedDist = relaxedAssign
+        ? Math.max(235, targetW * 0.34)
+        : Math.max(205, targetW * 0.29);
+
+      const assignedByMarker = new Map<number, TextLineBox[]>();
+      for (const ln of consolidated) {
+        let bestIdx = -1;
+        let bestDist = Infinity;
+        for (const mp of targetMarkers) {
+          const insideX = mp.mx >= ln.x0 - 16 && mp.mx <= ln.x1 + 16;
+          const insideY = mp.my >= ln.y0 - 16 && mp.my <= ln.y1 + 16;
+          const dxEdge = mp.mx < ln.x0 ? ln.x0 - mp.mx : mp.mx > ln.x1 ? mp.mx - ln.x1 : 0;
+          const dyEdge = mp.my < ln.y0 ? ln.y0 - mp.my : mp.my > ln.y1 ? mp.my - ln.y1 : 0;
+          if (!insideX && dxEdge > maxAssignDx) continue;
+          if (!insideY && dyEdge > maxAssignDy) continue;
+          // Prefer edge distance so taps anywhere above/below/around a bubble attach cleanly to the closest dialogue
+          const dist = insideX && insideY ? 0 : Math.hypot(dxEdge * 0.9, dyEdge * 1.05);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = mp.idx;
+          }
+        }
+        if (bestIdx !== -1) {
+          const list = assignedByMarker.get(bestIdx) || [];
+          list.push(ln);
+          assignedByMarker.set(bestIdx, list);
+        }
+      }
+
+      const selected = new Map<number, TextLineBox[]>();
+      for (const mp of targetMarkers) {
+        const cands = assignedByMarker.get(mp.idx);
+        if (!cands || cands.length === 0) continue;
+
+        let seed = cands[0];
+        let seedDist = Infinity;
+        for (const ln of cands) {
+          const dx = mp.mx < ln.x0 ? ln.x0 - mp.mx : mp.mx > ln.x1 ? mp.mx - ln.x1 : 0;
+          const dy = mp.my < ln.y0 ? ln.y0 - mp.my : mp.my > ln.y1 ? mp.my - ln.y1 : 0;
+          const d = Math.hypot(dx, dy);
+          if (d < seedDist) {
+            seedDist = d;
+            seed = ln;
+          }
+        }
+        if (seedDist > maxSeedDist) continue;
+
+        const keptSet = new Set<TextLineBox>([seed]);
+        const queue: TextLineBox[] = [seed];
+        while (queue.length > 0) {
+          const cur = queue.pop()!;
+          for (const other of cands) {
+            if (keptSet.has(other)) continue;
+            const refH = Math.max(12, cur.h, other.h);
+            const gapY = Math.max(0, Math.max(other.y0 - cur.y1, cur.y0 - other.y1));
+            const gapX = Math.max(0, Math.max(other.x0 - cur.x1, cur.x0 - other.x1));
+            const overlapX = Math.min(cur.x1, other.x1) - Math.max(cur.x0, other.x0);
+            const maxGapY = Math.max(36, refH * 2.35);
+            const maxGapX = Math.max(48, refH * 2.8);
+            if (gapY > maxGapY || (overlapX <= -maxGapX && gapX > maxGapX)) continue;
+
+            // Avoid spilling across a real bubble wall into a separate unmarked bubble
+            const topL = cur.cy <= other.cy ? cur : other;
+            const botL = cur.cy <= other.cy ? other : cur;
+            if (gapY > refH * 0.5 && cur.isDarkBg === other.isDarkBg && hasBubbleBorderOrPinchBetweenLines(lum, targetW, targetH, topL, botL, cur.isDarkBg)) {
+              continue;
+            }
+            if (gapX > refH * 0.7 && gapY < refH * 0.5 && cur.isDarkBg === other.isDarkBg && hasHorizontalBubbleWallOrPinch(lum, targetW, targetH, cur, other, cur.isDarkBg)) {
+              continue;
+            }
+
+            keptSet.add(other);
+            queue.push(other);
+          }
+        }
+
+        const keptLines = sortReadingOrder(Array.from(keptSet));
+        for (const kl of keptLines) kl.freeOwnerId = mp.idx;
+        selected.set(mp.idx, keptLines);
+      }
+      return selected;
+    };
+
+    const selectedLinesByMarker = clusterLinesForMarkers(allDetectedLines, markerPts, false);
+
+    // Pass 2 (Rescue): Any marker with 0 detected lines gets a focused, upscaled, relaxed DBNet scan (+ inverted scan on dark bg)
+    const missingMarkers = markerPts.filter((mp) => (selectedLinesByMarker.get(mp.idx)?.length || 0) === 0);
+    if (missingMarkers.length > 0 && !shouldCancel?.()) {
+      const rescueLines: TextLineBox[] = [];
+      const rescueCanvas = document.createElement('canvas');
+      const upscale = 1.35;
+
+      for (const mp of missingMarkers) {
+        if (shouldCancel?.()) return [];
+        const cropW = Math.min(targetW, Math.max(480, Math.round(targetW * 0.72)));
+        const cropH = Math.min(targetH, 460);
+        const sx = Math.max(0, Math.min(targetW - cropW, Math.round(mp.mx - cropW / 2)));
+        const sy = Math.max(0, Math.min(targetH - cropH, Math.round(mp.my - cropH / 2)));
+        if (cropW < 32 || cropH < 32) continue;
+
+        rescueCanvas.width = Math.max(32, Math.round((cropW * upscale) / 32) * 32);
+        rescueCanvas.height = Math.max(32, Math.round((cropH * upscale) / 32) * 32);
+        const rCtx = rescueCanvas.getContext('2d', { willReadFrequently: true });
+        if (!rCtx) continue;
+        rCtx.drawImage(fullCanvas, sx, sy, cropW, cropH, 0, 0, rescueCanvas.width, rescueCanvas.height);
+
+        const runRescueDb = async (canvasEl: HTMLCanvasElement) => {
+          const { tensor, netW, netH, scaleX, scaleY } = canvasToDbNetTensor(canvasEl);
+          const results = await detSession.run({ [detInputName]: tensor });
+          const outTensor = results[detOutputName];
+          if (!outTensor || !outTensor.data) return [];
+          return extractLineBoxesFromDbNetMap(
+            outTensor.data as Float32Array,
+            netW,
+            netH,
+            scaleX * (cropW / canvasEl.width),
+            scaleY * (cropH / canvasEl.height),
+            sy,
+            lum,
+            sat,
+            targetW,
+            targetH,
+            { relaxed: true, tileLeftOffset: sx }
+          );
+        };
+
+        let found = await runRescueDb(rescueCanvas);
+        if (shouldCancel?.()) return [];
+
+        // If dark region or faint white text yielded 0 lines, retry on an inverted copy
+        if (found.length === 0) {
+          const rImg = rCtx.getImageData(0, 0, rescueCanvas.width, rescueCanvas.height);
+          const d = rImg.data;
+          let sumLum = 0;
+          const step = 16;
+          let samples = 0;
+          for (let i = 0; i < d.length; i += 4 * step) {
+            sumLum += (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+            samples++;
+          }
+          const avgLum = samples > 0 ? sumLum / samples : 180;
+          if (avgLum < 155) {
+            for (let i = 0; i < d.length; i += 4) {
+              d[i] = 255 - d[i];
+              d[i + 1] = 255 - d[i + 1];
+              d[i + 2] = 255 - d[i + 2];
+            }
+            rCtx.putImageData(rImg, 0, 0);
+            found = await runRescueDb(rescueCanvas);
+            if (shouldCancel?.()) return [];
+            for (const f of found) f.isDarkBg = true;
+          }
+        }
+
+        dedupeAppend(rescueLines, found);
+      }
+
+      if (rescueLines.length > 0) {
+        const rescuedMap = clusterLinesForMarkers(rescueLines, missingMarkers, true);
+        for (const [mIdx, lines] of rescuedMap.entries()) {
+          if (lines.length > 0) selectedLinesByMarker.set(mIdx, lines);
+        }
+      }
+    }
+
+    onProgress?.(64);
+    const linesToRecognize: TextLineBox[] = [];
+    for (const mp of markerPts) {
+      const kept = selectedLinesByMarker.get(mp.idx);
+      if (kept && kept.length > 0) linesToRecognize.push(...kept);
+    }
+
+    if (linesToRecognize.length === 0 || shouldCancel?.()) return [];
+
+    await recognizeLinesBatchWithPpOcr(
+      recSession,
+      dict,
+      fullCanvas,
+      linesToRecognize,
+      (done, total) => onProgress?.(64 + Math.round((done / Math.max(1, total)) * 28)),
+      shouldCancel,
+      { preserveAllLines: true, maxRecW: 640 }
+    );
+    if (shouldCancel?.()) return [];
+
+    // Dual-polarity rescue: retry any low-confidence / empty line with flipped dark-bg polarity
+    const lowConfLines = linesToRecognize.filter((ln) => {
+      const txt = (ln.recognizedText || '').trim();
+      const alphaCount = (txt.match(/[a-zA-Z0-9]/g) || []).length;
+      return alphaCount === 0 || ln.recConfidence < 0.72;
+    });
+    if (lowConfLines.length > 0 && !shouldCancel?.()) {
+      for (const ln of lowConfLines) {
+        if (shouldCancel?.()) return [];
+        const flippedLine: TextLineBox = { ...ln, isDarkBg: !ln.isDarkBg };
+        const alt = await recognizeLineWithPpOcr(recSession, dict, fullCanvas, flippedLine);
+        const origTxt = (ln.recognizedText || '').trim();
+        const altTxt = (alt.text || '').trim();
+        const origAlpha = (origTxt.match(/[a-zA-Z]/g) || []).length;
+        const altAlpha = (altTxt.match(/[a-zA-Z]/g) || []).length;
+        const origScore = ln.recConfidence + Math.min(0.12, origAlpha * 0.015);
+        const altScore = alt.confidence + Math.min(0.12, altAlpha * 0.015);
+        if (altAlpha > 0 && (origAlpha === 0 || altScore > origScore + 0.04)) {
+          ln.recognizedText = altTxt;
+          ln.recConfidence = alt.confidence;
+          ln.isDarkBg = flippedLine.isDarkBg;
+        }
+      }
+    }
+    onProgress?.(98);
+
+    const results: ManualMarkerOcrResult[] = [];
+    for (const mp of markerPts) {
+      const lines = selectedLinesByMarker.get(mp.idx);
+      if (!lines || lines.length === 0) continue;
+      const text = lines
+        .map((l) => (l.recognizedText || '').trim())
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+      if (!text) continue;
+
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const l of lines) {
+        if (l.x0 < x0) x0 = l.x0;
+        if (l.y0 < y0) y0 = l.y0;
+        if (l.x1 > x1) x1 = l.x1;
+        if (l.y1 > y1) y1 = l.y1;
+      }
+
+      const lineBoxes = lines.map((l) => ({
+        x: Math.max(1, Math.min(99, (l.cx / targetW) * 100)),
+        y: Math.max(1, Math.min(99, (l.cy / targetH) * 100)),
+        width: Math.max(2, Math.min(95, (l.w / targetW) * 100)),
+        height: Math.max(1, Math.min(95, (l.h / targetH) * 100)),
+      }));
+      const sortedH = lines.map((l) => l.h).sort((a, b) => a - b);
+      const medH = sortedH[Math.floor(sortedH.length / 2)] || 20;
+      const origFontSizePct = Number(
+        Math.max(1.2, Math.min(3.6, ((medH / 1.32) / targetW) * 100)).toFixed(2)
+      );
+
+      const boxW = Math.min(94, Math.max(6, ((x1 - x0) / targetW) * 100 * 1.18 + 1.5));
+      const boxH = Math.min(94, Math.max(1.2, ((y1 - y0) / targetH) * 100 * 1.18 + 0.3));
+      const textCenterX = Math.max(1, Math.min(99, (((x0 + x1) / 2) / targetW) * 100));
+      const textCenterY = Math.max(1, Math.min(99, (((y0 + y1) / 2) / targetH) * 100));
+
+      results.push({
+        markerId: mp.marker.id,
+        text,
+        x: mp.marker.x,
+        y: mp.marker.y,
+        textCenterX,
+        textCenterY,
+        width: boxW,
+        height: boxH,
+        lineBoxes,
+        origFontSizePct,
+        origLineCount: lines.length,
+      });
+    }
+
+    return results;
   });
 }

@@ -623,6 +623,13 @@ export const startAutoMarkAllChapters = async ({
                 try {
                   cleanedPatch = await cleanBubbleAtPoint(tempBlobUrl, marker.x, marker.y, knownRegion);
                   if (cleanedPatch && cleanedPatch.patchDataUrl) {
+                    const mHalfW = Math.max(2.5, marker.width * 0.5 + 1.5);
+                    const mHalfH = Math.max(1.2, marker.height * 0.5 + 1.0);
+                    const coversMarker =
+                      cleanedPatch.rect.x <= marker.x + mHalfW &&
+                      cleanedPatch.rect.x + cleanedPatch.rect.w >= marker.x - mHalfW &&
+                      cleanedPatch.rect.y <= marker.y + mHalfH &&
+                      cleanedPatch.rect.y + cleanedPatch.rect.h >= marker.y - mHalfH;
                     const alreadyCleaned = currentPageDrawings.some(
                       (s) =>
                         s.isImagePatch &&
@@ -632,7 +639,7 @@ export const startAutoMarkAllChapters = async ({
                         Math.abs(s.rect.w - cleanedPatch!.rect.w) < 0.6 &&
                         Math.abs(s.rect.h - cleanedPatch!.rect.h) < 0.6
                     );
-                    if (!alreadyCleaned) {
+                    if (coversMarker && !alreadyCleaned) {
                       await preloadPatchImage(cleanedPatch.patchDataUrl);
                       currentPageDrawings.push({
                         points: [],
@@ -644,61 +651,12 @@ export const startAutoMarkAllChapters = async ({
                         rect: cleanedPatch.rect,
                       });
                       cleanedCount++;
+                    } else if (!coversMarker) {
+                      cleanedPatch = null;
                     }
                   }
                 } catch (cleanErr) {
                   console.warn(`Auto-clean failed on ${pageName} marker #${marker.number}:`, cleanErr);
-                }
-
-                // Also clean leftover text on the adjacent page half of a split seam bubble
-                if (markerMeta?.seamMate && runToken === activeRunToken) {
-                  const mate = markerMeta.seamMate;
-                  let mateBlobUrl: string | null = null;
-                  try {
-                    mateBlobUrl = await getImageBlob(latestChapter.file, mate.pageName);
-                    if (mateBlobUrl && runToken === activeRunToken) {
-                      const matePatch = await cleanBubbleAtPoint(mateBlobUrl, mate.x, mate.y, {
-                        x: mate.x,
-                        y: mate.y,
-                        width: mate.width,
-                        height: mate.height,
-                        isInsideBubble: mate.isInsideBubble,
-                        lineBoxes: mate.lineBoxes,
-                      });
-                      if (matePatch && matePatch.patchDataUrl && runToken === activeRunToken) {
-                        const mateDrawings = [...(baseDrawings[mate.pageName] || [])];
-                        const mateExists = mateDrawings.some(
-                          (s) =>
-                            s.isImagePatch &&
-                            s.rect &&
-                            Math.abs(s.rect.x - matePatch.rect.x) < 0.4 &&
-                            Math.abs(s.rect.y - matePatch.rect.y) < 0.4 &&
-                            Math.abs(s.rect.w - matePatch.rect.w) < 0.6 &&
-                            Math.abs(s.rect.h - matePatch.rect.h) < 0.6
-                        );
-                        if (!mateExists) {
-                          await preloadPatchImage(matePatch.patchDataUrl);
-                          mateDrawings.push({
-                            points: [],
-                            color: matePatch.sampledColor,
-                            size: 1,
-                            isEraser: false,
-                            isImagePatch: true,
-                            patchDataUrl: matePatch.patchDataUrl,
-                            rect: matePatch.rect,
-                          });
-                          baseDrawings[mate.pageName] = mateDrawings;
-                          cleanedCount++;
-                        }
-                      }
-                    }
-                  } catch (mateErr) {
-                    console.warn(`Seam mate clean failed on ${mate.pageName}:`, mateErr);
-                  } finally {
-                    if (mateBlobUrl && mateBlobUrl.startsWith('blob:')) {
-                      URL.revokeObjectURL(mateBlobUrl);
-                    }
-                  }
                 }
               }
 
@@ -714,19 +672,24 @@ export const startAutoMarkAllChapters = async ({
                 const isOpenBg = cleanedPatch
                   ? cleanedPatch.cleanType === 'text-cluster'
                   : markerMeta?.isInsideBubble === false;
-                let posX = marker.x;
-                const posY = marker.y;
+                const bi = cleanedPatch?.bubbleInterior;
                 const interiorNearMarker =
-                  cleanedPatch?.bubbleInterior &&
-                  Math.abs(cleanedPatch.bubbleInterior.centerX - marker.x) <= 6.5 &&
-                  Math.abs(cleanedPatch.bubbleInterior.centerY - marker.y) <= 4.5
-                    ? cleanedPatch.bubbleInterior
+                  bi &&
+                  Math.abs(bi.centerX - marker.x) <= Math.max(14, bi.widthPct * 0.72) &&
+                  Math.abs(bi.centerY - marker.y) <= Math.max(12, bi.heightPct * 0.72)
+                    ? bi
                     : null;
+                let posX = interiorNearMarker ? interiorNearMarker.centerX : marker.x;
+                const posY = interiorNearMarker ? interiorNearMarker.centerY : marker.y;
                 const targetW = interiorNearMarker
-                  ? interiorNearMarker.widthPct
+                  ? (!isOpenBg
+                    ? Math.max(8, Math.min(84, interiorNearMarker.widthPct))
+                    : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : 0))
                   : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
                 const targetH = interiorNearMarker
-                  ? interiorNearMarker.heightPct
+                  ? (!isOpenBg
+                    ? Math.max(4.5, Math.min(72, interiorNearMarker.heightPct))
+                    : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : 0))
                   : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
 
                 const alreadyHasDialogue = currentPageTexts.some(
@@ -746,8 +709,8 @@ export const startAutoMarkAllChapters = async ({
                     fontStyle: baseFontStyle,
                     lineHeightOffset: baseLineHeight,
                     origFontSizePct: markerMeta?.origFontSizePct,
-                    origWidthPct: Math.max(marker.width, cleanedPatch?.rect?.w || 0),
-                    origHeightPct: Math.max(marker.height, cleanedPatch?.rect?.h || 0),
+                    origWidthPct: interiorNearMarker ? targetW : Math.max(marker.width, cleanedPatch?.rect?.w || 0),
+                    origHeightPct: interiorNearMarker ? targetH : Math.max(marker.height, cleanedPatch?.rect?.h || 0),
                     origLineCount: markerMeta?.origLineCount,
                     isOpenBackground: isOpenBg,
                     centerX: posX,

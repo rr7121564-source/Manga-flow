@@ -9,6 +9,7 @@ export default defineConfig(() => {
       server: {
         port: 3000,
         host: '0.0.0.0',
+        hmr: false,
       },
       optimizeDeps: {
         exclude: ['onnxruntime-web'],
@@ -63,7 +64,7 @@ export default defineConfig(() => {
             globIgnores: ['**/models/**'],
             maximumFileSizeToCacheInBytes: 4000000, // 4MB - Strictly blocks heavy ONNX AI models from cache
             navigateFallback: '/index.html',
-            navigateFallbackDenylist: [/^\/api\//],
+            navigateFallbackDenylist: [/^\/api\//, /^\/models\//],
             runtimeCaching: [
               {
                 urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
