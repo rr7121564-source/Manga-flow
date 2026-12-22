@@ -4,7 +4,7 @@ import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, Pe
 import { getImageBlob, getZipFileNames, getCachedPatchImage, preloadPatchImage } from '../services/zipService';
 import { detectBubbleArea, cleanBubbleAtPoint, CleanKnownRegion } from '../services/magicWand';
 import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap, clearWordWidthCache, computePerfectBubbleTextLayout, formatDialogueTextCase } from '../utils';
-import { getAiSettings, saveAiSettings, hasTranslationApiKeyConfigured, matchOcrDialoguesWithScriptAI } from '../services/geminiService';
+import { getAiSettings, saveAiSettings, hasTranslationApiKeyConfigured, matchOcrDialoguesWithScriptAI, resolveMergedScriptDialoguesAI } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
 import { saveFont, saveWebFont, parseFontLinkInput, PREDEFINED_FONTS, isPredefinedFont, isOnlineCatalogFont, dedupeFontNames, loadCustomFontsFromDB, loadCachedOfflineFontsFromDB, preloadCatalogFontPreview, getCachedOfflineFonts, subscribeCachedOfflineFonts, deleteFontFromDB, formatFontFamilyCSS, ensureFontLoaded } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
@@ -61,6 +61,9 @@ const PageItem = React.memo(({
     bubbleSelections = [],
     isMarkerModeOn = false,
     onMarkerClick,
+    isMarkRectMode = false,
+    onUpdateMarkerRect,
+    onMoveMarker,
     hideCleanOverlays = false
 }: any) => {
     
@@ -69,6 +72,232 @@ const PageItem = React.memo(({
     const imageWrapperRef = useRef<HTMLDivElement>(null);
     const [pageWidth, setPageWidth] = useState<number>(0);
     const [pageHeight, setPageHeight] = useState<number>(0);
+    const [draggingRect, setDraggingRect] = useState<{ markerId: string; rect: { x: number; y: number; w: number; h: number } } | null>(null);
+    const [draggingMarker, setDraggingMarker] = useState<{
+        markerId: string;
+        x: number;
+        y: number;
+        rect?: { x: number; y: number; w: number; h: number };
+    } | null>(null);
+    const suppressMarkerClickIdRef = useRef<string | null>(null);
+    const markerHoldRef = useRef<{
+        timer: number | null;
+        markerId: string;
+        startClientX: number;
+        startClientY: number;
+        startX: number;
+        startY: number;
+        startRect?: { x: number; y: number; w: number; h: number };
+        containerW: number;
+        containerH: number;
+        isDragging: boolean;
+        currentX: number;
+        currentY: number;
+        currentRect?: { x: number; y: number; w: number; h: number };
+    } | null>(null);
+    const rectDragRef = useRef<{
+        markerId: string;
+        edge: 'top' | 'bottom' | 'left' | 'right';
+        startClientX: number;
+        startClientY: number;
+        startRect: { x: number; y: number; w: number; h: number };
+        containerW: number;
+        containerH: number;
+        currentRect: { x: number; y: number; w: number; h: number };
+    } | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (markerHoldRef.current?.timer) {
+                window.clearTimeout(markerHoldRef.current.timer);
+                markerHoldRef.current.timer = null;
+            }
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!draggingRect) return;
+        const onPointerMove = (ev: PointerEvent) => {
+            const drag = rectDragRef.current;
+            if (!drag || drag.containerW <= 0 || drag.containerH <= 0) return;
+            ev.preventDefault();
+            const dxPct = ((ev.clientX - drag.startClientX) / drag.containerW) * 100;
+            const dyPct = ((ev.clientY - drag.startClientY) / drag.containerH) * 100;
+            const minWPct = Math.max(4, Math.min(20, (36 / drag.containerW) * 100));
+            const minHPct = Math.max(0.8, Math.min(18, (28 / drag.containerH) * 100));
+
+            let x0 = drag.startRect.x;
+            let y0 = drag.startRect.y;
+            let x1 = drag.startRect.x + drag.startRect.w;
+            let y1 = drag.startRect.y + drag.startRect.h;
+
+            if (drag.edge === 'left') {
+                x0 = Math.max(0, Math.min(x1 - minWPct, x0 + dxPct));
+            } else if (drag.edge === 'right') {
+                x1 = Math.min(100, Math.max(x0 + minWPct, x1 + dxPct));
+            } else if (drag.edge === 'top') {
+                y0 = Math.max(0, Math.min(y1 - minHPct, y0 + dyPct));
+            } else if (drag.edge === 'bottom') {
+                y1 = Math.min(100, Math.max(y0 + minHPct, y1 + dyPct));
+            }
+
+            const nextRect = {
+                x: Number(x0.toFixed(3)),
+                y: Number(y0.toFixed(3)),
+                w: Number((x1 - x0).toFixed(3)),
+                h: Number((y1 - y0).toFixed(3)),
+            };
+            drag.currentRect = nextRect;
+            setDraggingRect({ markerId: drag.markerId, rect: nextRect });
+        };
+
+        const finishDrag = () => {
+            const drag = rectDragRef.current;
+            rectDragRef.current = null;
+            setDraggingRect(null);
+            if (drag && onUpdateMarkerRect) {
+                onUpdateMarkerRect(pageName, drag.markerId, drag.currentRect);
+            }
+        };
+
+        window.addEventListener('pointermove', onPointerMove, { passive: false });
+        window.addEventListener('pointerup', finishDrag);
+        window.addEventListener('pointercancel', finishDrag);
+        return () => {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', finishDrag);
+            window.removeEventListener('pointercancel', finishDrag);
+        };
+    }, [draggingRect !== null, pageName, onUpdateMarkerRect]);
+
+    const beginMarkerHold = React.useCallback((
+        e: React.PointerEvent,
+        marker: BubbleSelection,
+        currentRect?: { x: number; y: number; w: number; h: number }
+    ) => {
+        if (!isMarkerModeOn) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.stopPropagation();
+
+        if (markerHoldRef.current?.timer) {
+            window.clearTimeout(markerHoldRef.current.timer);
+        }
+
+        const wrapperRect = imageWrapperRef.current?.getBoundingClientRect();
+        const cw = wrapperRect?.width || pageWidth || imgRef.current?.clientWidth || containerRef.current?.clientWidth || 1;
+        const ch = wrapperRect?.height || pageHeight || imgRef.current?.clientHeight || containerRef.current?.clientHeight || 1;
+        const startRect = isMarkRectMode && currentRect ? { ...currentRect } : undefined;
+        const startX = startRect ? startRect.x + startRect.w / 2 : marker.x;
+        const startY = startRect ? startRect.y + startRect.h / 2 : marker.y;
+
+        const state = {
+            timer: null as number | null,
+            markerId: marker.id,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startX,
+            startY,
+            startRect,
+            containerW: cw,
+            containerH: ch,
+            isDragging: false,
+            currentX: startX,
+            currentY: startY,
+            currentRect: startRect ? { ...startRect } : undefined,
+        };
+        markerHoldRef.current = state;
+
+        const cleanupListeners = () => {
+            if (state.timer) {
+                window.clearTimeout(state.timer);
+                state.timer = null;
+            }
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onEnd);
+            window.removeEventListener('pointercancel', onEnd);
+        };
+
+        const onMove = (ev: PointerEvent) => {
+            if (markerHoldRef.current !== state) return;
+            const rawDx = ev.clientX - state.startClientX;
+            const rawDy = ev.clientY - state.startClientY;
+            if (!state.isDragging) {
+                if (Math.hypot(rawDx, rawDy) > 10) {
+                    cleanupListeners();
+                    markerHoldRef.current = null;
+                }
+                return;
+            }
+            ev.preventDefault();
+            const dxPct = (rawDx / Math.max(1, state.containerW)) * 100;
+            const dyPct = (rawDy / Math.max(1, state.containerH)) * 100;
+
+            if (state.startRect) {
+                const nextRect = {
+                    x: Number(Math.max(0, Math.min(100 - state.startRect.w, state.startRect.x + dxPct)).toFixed(3)),
+                    y: Number(Math.max(0, Math.min(100 - state.startRect.h, state.startRect.y + dyPct)).toFixed(3)),
+                    w: state.startRect.w,
+                    h: state.startRect.h,
+                };
+                state.currentRect = nextRect;
+                state.currentX = Number((nextRect.x + nextRect.w / 2).toFixed(3));
+                state.currentY = Number((nextRect.y + nextRect.h / 2).toFixed(3));
+                setDraggingMarker({
+                    markerId: state.markerId,
+                    x: state.currentX,
+                    y: state.currentY,
+                    rect: nextRect,
+                });
+            } else {
+                state.currentX = Number(Math.max(1, Math.min(99, state.startX + dxPct)).toFixed(3));
+                state.currentY = Number(Math.max(0.5, Math.min(99.5, state.startY + dyPct)).toFixed(3));
+                setDraggingMarker({
+                    markerId: state.markerId,
+                    x: state.currentX,
+                    y: state.currentY,
+                });
+            }
+        };
+
+        const onEnd = () => {
+            cleanupListeners();
+            if (markerHoldRef.current !== state) return;
+            markerHoldRef.current = null;
+            if (state.isDragging) {
+                suppressMarkerClickIdRef.current = state.markerId;
+                window.setTimeout(() => {
+                    if (suppressMarkerClickIdRef.current === state.markerId) {
+                        suppressMarkerClickIdRef.current = null;
+                    }
+                }, 260);
+                setDraggingMarker(null);
+                if (onMoveMarker) {
+                    onMoveMarker(pageName, state.markerId, state.currentX, state.currentY, state.currentRect);
+                }
+            }
+        };
+
+        state.timer = window.setTimeout(() => {
+            if (markerHoldRef.current !== state) return;
+            state.timer = null;
+            state.isDragging = true;
+            try {
+                if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+                    navigator.vibrate(18);
+                }
+            } catch {}
+            setDraggingMarker({
+                markerId: state.markerId,
+                x: state.currentX,
+                y: state.currentY,
+                rect: state.currentRect,
+            });
+        }, 260);
+
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onEnd);
+        window.addEventListener('pointercancel', onEnd);
+    }, [isMarkerModeOn, isMarkRectMode, pageName, onMoveMarker, pageWidth, pageHeight]);
 
     // Keep ref callbacks stable across renders so React never tears down and re-initializes canvases on unrelated updates
     const setPageRefLatest = useRef(setPageRef);
@@ -359,28 +588,127 @@ const PageItem = React.memo(({
                     ))}
                     </div>
 
-                    {/* Numbered Circle Markers (Below dialogues at zIndex: 8) */}
+                    {/* Numbered Circle Markers & Optional Adjustable Rectangles (Below dialogues at zIndex: 8) */}
                     {bubbleSelections?.map((marker: BubbleSelection) => {
                         const invScale = scale && scale > 0.25 ? Math.min(2.2, Math.max(0.65, 1 / Math.sqrt(scale))) : 1;
+                        const activeDefaultRect = (() => {
+                            if (marker.cropRect && marker.cropRect.w > 0.5 && marker.cropRect.h > 0.2) {
+                                return marker.cropRect;
+                            }
+                            const wPx = Math.max(84, Math.min(220, effectiveWidth * 0.42));
+                            const hPx = Math.max(56, Math.min(130, effectiveWidth * 0.24));
+                            const wPct = effectiveWidth > 0 ? Math.min(80, Math.max(10, (wPx / effectiveWidth) * 100)) : 32;
+                            const hPct = effectiveHeight > 0 ? Math.min(40, Math.max(2, (hPx / effectiveHeight) * 100)) : 8;
+                            const rx = Math.max(0, Math.min(100 - wPct, marker.x - wPct / 2));
+                            const ry = Math.max(0, Math.min(100 - hPct, marker.y - hPct / 2));
+                            return { x: rx, y: ry, w: wPct, h: hPct };
+                        })();
+                        const isDraggingThisMarker = draggingMarker?.markerId === marker.id;
+                        const displayRect =
+                            draggingRect && draggingRect.markerId === marker.id
+                                ? draggingRect.rect
+                                : isDraggingThisMarker && draggingMarker?.rect
+                                    ? draggingMarker.rect
+                                    : activeDefaultRect;
+                        const displayMarkerX = isMarkRectMode
+                            ? displayRect.x + displayRect.w / 2
+                            : isDraggingThisMarker
+                                ? draggingMarker!.x
+                                : marker.x;
+                        const displayMarkerY = isMarkRectMode
+                            ? displayRect.y + displayRect.h / 2
+                            : isDraggingThisMarker
+                                ? draggingMarker!.y
+                                : marker.y;
+
+                        const startEdgeDrag = (
+                            e: React.PointerEvent,
+                            edge: 'top' | 'bottom' | 'left' | 'right'
+                        ) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            const wrapperRect = imageWrapperRef.current?.getBoundingClientRect();
+                            const cw = wrapperRect?.width || effectiveWidth || 1;
+                            const ch = wrapperRect?.height || effectiveHeight || 1;
+                            rectDragRef.current = {
+                                markerId: marker.id,
+                                edge,
+                                startClientX: e.clientX,
+                                startClientY: e.clientY,
+                                startRect: { ...displayRect },
+                                containerW: cw,
+                                containerH: ch,
+                                currentRect: { ...displayRect },
+                            };
+                            setDraggingRect({ markerId: marker.id, rect: { ...displayRect } });
+                        };
+
                         return (
-                            <div
-                                key={marker.id}
-                                onClick={(e) => {
-                                    if (isMarkerModeOn && onMarkerClick) {
-                                        e.stopPropagation();
-                                        onMarkerClick(pageName, marker.id);
-                                    }
-                                }}
-                                style={{
-                                    left: `${marker.x}%`,
-                                    top: `${marker.y}%`,
-                                    transform: `translate(-50%, -50%) scale(${invScale})`,
-                                    zIndex: 8,
-                                }}
-                                className={`absolute select-none w-6 h-6 rounded-full bg-[#6366F1] border-2 border-white text-white font-extrabold text-[11px] font-mono flex items-center justify-center shadow-lg shadow-black/50 ${isMarkerModeOn ? 'pointer-events-auto cursor-pointer active:scale-90 transition-transform' : 'pointer-events-none'}`}
-                            >
-                                {marker.number}
-                            </div>
+                            <React.Fragment key={marker.id}>
+                                {isMarkRectMode && (
+                                    <div
+                                        style={{
+                                            left: `${displayRect.x}%`,
+                                            top: `${displayRect.y}%`,
+                                            width: `${displayRect.w}%`,
+                                            height: `${displayRect.h}%`,
+                                            zIndex: 7,
+                                        }}
+                                        className="absolute pointer-events-none border-2 border-[#6366F1] bg-[#6366F1]/10"
+                                    >
+                                        {/* Full-Length Draggable Border Lines (press anywhere along any line) */}
+                                        <div
+                                            onPointerDown={(e) => startEdgeDrag(e, 'top')}
+                                            onClick={(e) => e.stopPropagation()}
+                                            style={{ touchAction: 'none' }}
+                                            className="pointer-events-auto absolute left-0 right-0 -top-[11px] h-[22px] cursor-ns-resize"
+                                        />
+                                        <div
+                                            onPointerDown={(e) => startEdgeDrag(e, 'bottom')}
+                                            onClick={(e) => e.stopPropagation()}
+                                            style={{ touchAction: 'none' }}
+                                            className="pointer-events-auto absolute left-0 right-0 -bottom-[11px] h-[22px] cursor-ns-resize"
+                                        />
+                                        <div
+                                            onPointerDown={(e) => startEdgeDrag(e, 'left')}
+                                            onClick={(e) => e.stopPropagation()}
+                                            style={{ touchAction: 'none' }}
+                                            className="pointer-events-auto absolute top-0 bottom-0 -left-[11px] w-[22px] cursor-ew-resize"
+                                        />
+                                        <div
+                                            onPointerDown={(e) => startEdgeDrag(e, 'right')}
+                                            onClick={(e) => e.stopPropagation()}
+                                            style={{ touchAction: 'none' }}
+                                            className="pointer-events-auto absolute top-0 bottom-0 -right-[11px] w-[22px] cursor-ew-resize"
+                                        />
+                                    </div>
+                                )}
+                                <div
+                                    onPointerDown={(e) => beginMarkerHold(e, marker, isMarkRectMode ? displayRect : undefined)}
+                                    onContextMenu={(e) => e.preventDefault()}
+                                    onClick={(e) => {
+                                        if (suppressMarkerClickIdRef.current === marker.id) {
+                                            e.stopPropagation();
+                                            suppressMarkerClickIdRef.current = null;
+                                            return;
+                                        }
+                                        if (isMarkerModeOn && onMarkerClick) {
+                                            e.stopPropagation();
+                                            onMarkerClick(pageName, marker.id);
+                                        }
+                                    }}
+                                    style={{
+                                        left: `${displayMarkerX}%`,
+                                        top: `${displayMarkerY}%`,
+                                        transform: `translate(-50%, -50%) scale(${invScale * (isDraggingThisMarker ? 1.18 : 1)})`,
+                                        zIndex: isDraggingThisMarker ? 12 : 8,
+                                        touchAction: isMarkerModeOn ? 'none' : 'auto',
+                                    }}
+                                    className={`absolute select-none w-6 h-6 rounded-full bg-[#6366F1] border-2 border-white text-white font-extrabold text-[11px] font-mono flex items-center justify-center shadow-lg shadow-black/50 before:content-[''] before:absolute before:-inset-3 ${isDraggingThisMarker ? 'ring-4 ring-white/60 shadow-2xl cursor-grabbing' : ''} ${isMarkerModeOn ? 'pointer-events-auto cursor-grab active:scale-95 transition-transform' : 'pointer-events-none'}`}
+                                >
+                                    {marker.number}
+                                </div>
+                            </React.Fragment>
                         );
                     })}
                 </div>
@@ -408,6 +736,7 @@ const PageItem = React.memo(({
         prev.isScrambleModeOn !== next.isScrambleModeOn ||
         prev.bubbleSelections !== next.bubbleSelections ||
         prev.isMarkerModeOn !== next.isMarkerModeOn ||
+        prev.isMarkRectMode !== next.isMarkRectMode ||
         prev.hideCleanOverlays !== next.hideCleanOverlays
     ) {
         return false;
@@ -1540,6 +1869,38 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       localStorage.setItem('mangaFlow_autoPasteOnAutoMark', String(autoPasteOnAutoMark));
     } catch {}
   }, [autoPasteOnAutoMark]);
+  const [markRectMode, setMarkRectMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mangaFlow_markRectMode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const markRectModeRef = useRef<boolean>(markRectMode);
+  useEffect(() => {
+    markRectModeRef.current = markRectMode;
+    try {
+      localStorage.setItem('mangaFlow_markRectMode', String(markRectMode));
+    } catch {}
+  }, [markRectMode]);
+  const [autoPasteOnCleanMode, setAutoPasteOnCleanMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('mangaFlow_autoPasteOnCleanMode');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const autoPasteOnCleanModeRef = useRef<boolean>(autoPasteOnCleanMode);
+  useEffect(() => {
+    autoPasteOnCleanModeRef.current = autoPasteOnCleanMode;
+    try {
+      localStorage.setItem('mangaFlow_autoPasteOnCleanMode', String(autoPasteOnCleanMode));
+    } catch {}
+  }, [autoPasteOnCleanMode]);
+  const [showCleanModeOptions, setShowCleanModeOptions] = useState<boolean>(false);
+  const cleanLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cleanLongPressHandledRef = useRef<boolean>(false);
   const markerLongPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const markerLongPressHandledRef = useRef<boolean>(false);
   const [isAutoMarking, setIsAutoMarking] = useState<boolean>(false);
@@ -3769,6 +4130,68 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
   }, [addToHistory]);
 
+  const handleUpdateMarkerRect = React.useCallback((
+      pageName: string,
+      markerId: string,
+      nextRect: { x: number; y: number; w: number; h: number }
+  ) => {
+      const currentMap = bubbleSelectionsRef.current || {};
+      const pageList = currentMap[pageName];
+      if (!Array.isArray(pageList) || pageList.length === 0) return;
+
+      const updatedList = pageList.map((m) =>
+          m.id === markerId
+              ? {
+                    ...m,
+                    x: Number((nextRect.x + nextRect.w / 2).toFixed(3)),
+                    y: Number((nextRect.y + nextRect.h / 2).toFixed(3)),
+                    width: Number(nextRect.w.toFixed(3)),
+                    height: Number(nextRect.h.toFixed(3)),
+                    cropRect: { ...nextRect },
+                }
+              : m
+      );
+
+      const updatedMap: Record<string, BubbleSelection[]> = {
+          ...currentMap,
+          [pageName]: updatedList,
+      };
+      bubbleSelectionsRef.current = updatedMap;
+      setBubbleSelections(updatedMap);
+      addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
+  }, [addToHistory]);
+
+  const handleMoveMarker = React.useCallback((
+      pageName: string,
+      markerId: string,
+      nextX: number,
+      nextY: number,
+      nextRect?: { x: number; y: number; w: number; h: number }
+  ) => {
+      const currentMap = bubbleSelectionsRef.current || {};
+      const pageList = currentMap[pageName];
+      if (!Array.isArray(pageList) || pageList.length === 0) return;
+
+      const updatedList = pageList.map((m) =>
+          m.id === markerId
+              ? {
+                    ...m,
+                    x: Number(Math.max(0, Math.min(100, nextX)).toFixed(3)),
+                    y: Number(Math.max(0, Math.min(100, nextY)).toFixed(3)),
+                    ...(nextRect ? { cropRect: { ...nextRect } } : {}),
+                }
+              : m
+      );
+
+      const updatedMap: Record<string, BubbleSelection[]> = {
+          ...currentMap,
+          [pageName]: updatedList,
+      };
+      bubbleSelectionsRef.current = updatedMap;
+      setBubbleSelections(updatedMap);
+      addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
+  }, [addToHistory]);
+
   const handleClearAllMarkers = () => {
       const emptyMap: Record<string, BubbleSelection[]> = {};
       bubbleSelectionsRef.current = emptyMap;
@@ -4116,6 +4539,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   if (doAutoClean && !imgSrc) continue;
                   const currentPageDrawings = [...(nextDrawings[entry.pageName] || [])];
                   const currentPageTexts = [...(nextPlacedTexts[entry.pageName] || [])];
+                  const preExistingTextIds = new Set(currentPageTexts.map((t) => t.id));
                   const remainingMarkers: BubbleSelection[] = [];
                   let pageDrawingsModified = false;
                   let pageTextsModified = false;
@@ -4205,27 +4629,50 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               ? cleanedPatch.cleanType === 'text-cluster'
                               : markerMeta?.isInsideBubble === false;
                           const bi = cleanedPatch?.bubbleInterior;
+                          const pageAspect = cleanedPatch?.pageAspectRatio || 1.4;
+                          const siblingMarkers = entry.markers.filter((m) => m.id !== marker.id);
+                          const biDriftedToSibling =
+                              bi &&
+                              siblingMarkers.some((other) => {
+                                  const dSelf = Math.hypot(bi.centerX - marker.x, (bi.centerY - marker.y) * pageAspect);
+                                  const dOther = Math.hypot(bi.centerX - other.x, (bi.centerY - other.y) * pageAspect);
+                                  return dOther < dSelf * 1.08;
+                              });
                           const interiorNearMarker =
                               bi &&
+                              !biDriftedToSibling &&
                               Math.abs(bi.centerX - marker.x) <= Math.max(14, bi.widthPct * 0.72) &&
                               Math.abs(bi.centerY - marker.y) <= Math.max(12, bi.heightPct * 0.72)
                                   ? bi
                                   : null;
                           let posX = interiorNearMarker ? interiorNearMarker.centerX : marker.x;
                           const posY = interiorNearMarker ? interiorNearMarker.centerY : marker.y;
-                          const targetW = interiorNearMarker
+                          let targetW = interiorNearMarker
                               ? (!isOpenBg
                                   ? Math.max(8, Math.min(84, interiorNearMarker.widthPct))
                                   : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : 0))
                               : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
-                          const targetH = interiorNearMarker
+                          let targetH = interiorNearMarker
                               ? (!isOpenBg
                                   ? Math.max(4.5, Math.min(72, interiorNearMarker.heightPct))
                                   : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : 0))
                               : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
 
+                          // Bound width/height so closely connected sibling bubbles don't overlap each other
+                          for (const other of siblingMarkers) {
+                              const dxPair = Math.abs(other.x - posX);
+                              const dyPair = Math.abs(other.y - posY);
+                              if (dyPair * pageAspect < 16 && dxPair > 4 && dxPair < targetW * 1.1) {
+                                  targetW = Math.max(7, Math.min(targetW, dxPair * 0.92));
+                              }
+                              if (dxPair < 16 && dyPair > 2 && dyPair < targetH * 1.1) {
+                                  targetH = Math.max(4, Math.min(targetH, dyPair * 0.92));
+                              }
+                          }
+
+                          // Only skip if a PRE-EXISTING dialogue already occupies this exact spot — never let two distinct markers in the same batch block each other!
                           const alreadyHasDialogue = currentPageTexts.some(
-                              (t) => !t.isShape && Math.hypot(t.x - posX, t.y - posY) < 4.2
+                              (t) => !t.isShape && preExistingTextIds.has(t.id) && Math.hypot(t.x - posX, t.y - posY) < 2.8
                           );
 
                           if (!alreadyHasDialogue) {
@@ -4464,18 +4911,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               origLineCount: number;
           };
 
-          type ManualSeamPartner = {
-              pageName: string;
-              marker: BubbleSelection;
-              meta: ManualMeta;
-          };
-
           type ManualOcrEntry = {
               pageName: string;
               marker: BubbleSelection;
               ocrText: string;
               meta: ManualMeta;
-              seamPartner?: ManualSeamPartner;
           };
 
           const rawOcrEntries: ManualOcrEntry[] = [];
@@ -4503,9 +4943,26 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       : `Reading ${pageMarkers.length} mark${pageMarkers.length > 1 ? 's' : ''} (Page ${i + 1}/${markedPages.length})...`
               });
 
+              const useRectMode = markRectModeRef.current;
+              const ocrInputMarkers = useRectMode
+                  ? pageMarkers.map((m) => {
+                        if (m.cropRect && m.cropRect.w > 0.5 && m.cropRect.h > 0.2) {
+                            return m;
+                        }
+                        const pageEl = pageRefs.current[pageName];
+                        const pw = pageEl?.clientWidth || 800;
+                        const ph = pageEl?.clientHeight || 1200;
+                        const wPct = Math.min(80, Math.max(10, (Math.max(84, Math.min(220, pw * 0.42)) / pw) * 100));
+                        const hPct = Math.min(40, Math.max(2, (Math.max(56, Math.min(130, pw * 0.24)) / ph) * 100));
+                        const rx = Math.max(0, Math.min(100 - wPct, m.x - wPct / 2));
+                        const ry = Math.max(0, Math.min(100 - hPct, m.y - hPct / 2));
+                        return { ...m, cropRect: { x: rx, y: ry, w: wPct, h: hPct } };
+                    })
+                  : pageMarkers.map(({ cropRect: _ignored, ...rest }) => rest);
+
               const ocrResults = await ocrTextAtManualMarkersOnPage(
                   imgSrc,
-                  pageMarkers,
+                  ocrInputMarkers,
                   (pct) => {
                       if (isCancelled()) return;
                       setAutoMarkProgress({
@@ -4539,7 +4996,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   metaByMarkerId.set(m.id, meta);
                   rawOcrEntries.push({
                       pageName,
-                      marker: { ...m, width: Math.max(m.width, res.width), height: Math.max(m.height, res.height) },
+                      marker: { ...m },
                       ocrText: res.text,
                       meta,
                   });
@@ -4548,107 +5005,88 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
           if (isCancelled()) return;
 
-          if (rawOcrEntries.length === 0) {
+          const doAutoClean = autoCleanOnAutoMarkRef.current;
+          const doAutoPaste = autoPasteOnAutoMarkRef.current;
+
+          if (rawOcrEntries.length === 0 && !doAutoClean) {
               setShowImportToast("Marked circles ke paas koi readable text nahi mila");
               setTimeout(() => setShowImportToast(null), 3200);
               return;
           }
 
-          // Option 1: Auto-merge split-bubble manual marks across adjacent page seams (bottom of page N + top of page N+1)
-          const isBottomSeamEntry = (e: ManualOcrEntry) =>
-              e.marker.y >= 88 || (e.marker.y + e.meta.height * 0.5) >= 96;
-          const isTopSeamEntry = (e: ManualOcrEntry) =>
-              e.marker.y <= 12 || (e.marker.y - e.meta.height * 0.5) <= 4;
+          // Every manual mark stays independent (split-bubble 2-mark auto-merge removed)
+          const ocrEntries = rawOcrEntries;
 
-          const droppedSeamEntryIds = new Set<string>();
-          const seamPartnerByPrimaryId = new Map<string, ManualSeamPartner>();
-          let mergedSeamCount = 0;
+          let matchedMap: Map<number, number> | null = null;
+          const overrideTextByMarkerId = new Map<string, string>();
+          let splitBubbleCount = 0;
+          if (ocrEntries.length > 0) {
+              setAutoMarkProgress({
+                  currentPage: markedPages.length,
+                  totalPages: markedPages.length,
+                  pageName: markedPages[markedPages.length - 1] || '',
+                  pageProgress: 100,
+                  statusText: `Matching ${ocrEntries.length} marked OCR dialogue${ocrEntries.length > 1 ? 's' : ''} with script...`
+              });
 
-          const pageIdxMap = new Map<string, number>();
-          allPages.forEach((p, idx) => pageIdxMap.set(p, idx));
+              const isSinglePage = markedPages.length === 1;
+              const singlePageRatio =
+                  isSinglePage && allPages.length > 0
+                      ? (Math.max(0, allPages.indexOf(markedPages[0])) + 0.5) / allPages.length
+                      : 0.5;
+              const ocrPayload = ocrEntries.map((entry, idx) => ({ id: idx, page: entry.pageName, text: entry.ocrText }));
 
-          for (let i = 0; i < markedPages.length - 1; i++) {
-              const pA = markedPages[i];
-              const pB = markedPages[i + 1];
-              const idxA = pageIdxMap.get(pA);
-              const idxB = pageIdxMap.get(pB);
-              if (idxA === undefined || idxB === undefined || idxB !== idxA + 1) continue;
-
-              const bottomCands = rawOcrEntries.filter(
-                  (e) => e.pageName === pA && !droppedSeamEntryIds.has(e.marker.id) && !seamPartnerByPrimaryId.has(e.marker.id) && isBottomSeamEntry(e)
-              );
-              const topCands = rawOcrEntries.filter(
-                  (e) => e.pageName === pB && !droppedSeamEntryIds.has(e.marker.id) && !seamPartnerByPrimaryId.has(e.marker.id) && isTopSeamEntry(e)
-              );
-              if (bottomCands.length === 0 || topCands.length === 0) continue;
-
-              const pairs: Array<{ a: ManualOcrEntry; b: ManualOcrEntry; dx: number }> = [];
-              for (const a of bottomCands) {
-                  for (const b of topCands) {
-                      const dx = Math.abs(a.marker.x - b.marker.x);
-                      if (dx <= 22) pairs.push({ a, b, dx });
-                  }
+              try {
+                  matchedMap = await matchOcrDialoguesWithScriptAI({
+                      ocrDialogues: ocrPayload,
+                      scriptLines: activeScriptLines,
+                      isSinglePage,
+                      pageOrderHint: singlePageRatio,
+                      manualMode: true,
+                  });
+              } catch (matchErr) {
+                  if (!doAutoClean) throw matchErr;
+                  console.warn('Manual mark AI script match failed, continuing to clean all marked bubbles:', matchErr);
+                  matchedMap = null;
               }
-              pairs.sort((p1, p2) => p1.dx - p2.dx);
+              if (isCancelled()) return;
 
-              const usedIds = new Set<string>();
-              for (const { a, b } of pairs) {
-                  if (usedIds.has(a.marker.id) || usedIds.has(b.marker.id)) continue;
-                  usedIds.add(a.marker.id);
-                  usedIds.add(b.marker.id);
-
-                  const areaA = a.meta.width * a.meta.height;
-                  const areaB = b.meta.width * b.meta.height;
-                  const keepA =
-                      a.meta.origLineCount > b.meta.origLineCount
-                          ? true
-                          : b.meta.origLineCount > a.meta.origLineCount
-                              ? false
-                              : areaA >= areaB;
-
-                  const primary = keepA ? a : b;
-                  const secondary = keepA ? b : a;
-                  const combinedText = `${a.ocrText} ${b.ocrText}`.replace(/\s+/g, ' ').trim();
-
-                  primary.ocrText = combinedText;
-                  primary.meta.origLineCount = a.meta.origLineCount + b.meta.origLineCount;
-                  primary.seamPartner = {
-                      pageName: secondary.pageName,
-                      marker: secondary.marker,
-                      meta: secondary.meta,
-                  };
-                  seamPartnerByPrimaryId.set(primary.marker.id, primary.seamPartner);
-                  droppedSeamEntryIds.add(secondary.marker.id);
-                  mergedSeamCount++;
+              // Detect 2+ separately marked connected bubbles whose dialogues were mistakenly merged into ONE script line
+              if (ocrPayload.length >= 2 && activeScriptLines.length > 0) {
+                  const hasAnyUnmatched = ocrPayload.some((item) => !matchedMap?.has(item.id));
+                  if (hasAnyUnmatched) {
+                      try {
+                          setAutoMarkProgress({
+                              currentPage: markedPages.length,
+                              totalPages: markedPages.length,
+                              pageName: markedPages[markedPages.length - 1] || '',
+                              pageProgress: 100,
+                              statusText: 'Checking merged script dialogues...'
+                          });
+                          const mergedResolved = await resolveMergedScriptDialoguesAI({
+                              ocrDialogues: ocrPayload,
+                              scriptLines: activeScriptLines,
+                              matchedMap,
+                          });
+                          if (isCancelled()) return;
+                          if (mergedResolved.splitBubbleCount > 0) {
+                              matchedMap = mergedResolved.updatedMatches;
+                              splitBubbleCount = mergedResolved.splitBubbleCount;
+                              for (const [ocrIdx, splitText] of mergedResolved.overrideTextByOcrId.entries()) {
+                                  const entry = ocrEntries[ocrIdx];
+                                  if (entry && splitText) {
+                                      overrideTextByMarkerId.set(entry.marker.id, splitText);
+                                  }
+                              }
+                          }
+                      } catch (splitErr) {
+                          console.warn('Merged script dialogue split skipped:', splitErr);
+                      }
+                  }
               }
           }
 
-          const ocrEntries = rawOcrEntries.filter((e) => !droppedSeamEntryIds.has(e.marker.id));
-
-          setAutoMarkProgress({
-              currentPage: markedPages.length,
-              totalPages: markedPages.length,
-              pageName: markedPages[markedPages.length - 1] || '',
-              pageProgress: 100,
-              statusText: `Matching ${ocrEntries.length} marked OCR dialogue${ocrEntries.length > 1 ? 's' : ''} with script${mergedSeamCount > 0 ? ` (${mergedSeamCount} split merged)` : ''}...`
-          });
-
-          const isSinglePage = markedPages.length === 1;
-          const singlePageRatio =
-              isSinglePage && allPages.length > 0
-                  ? (Math.max(0, allPages.indexOf(markedPages[0])) + 0.5) / allPages.length
-                  : 0.5;
-
-          const matchedMap = await matchOcrDialoguesWithScriptAI({
-              ocrDialogues: ocrEntries.map((entry, idx) => ({ id: idx, page: entry.pageName, text: entry.ocrText })),
-              scriptLines: activeScriptLines,
-              isSinglePage,
-              pageOrderHint: singlePageRatio,
-              manualMode: true,
-          });
-          if (isCancelled()) return;
-
-          if (!matchedMap || matchedMap.size === 0) {
+          if ((!matchedMap || matchedMap.size === 0) && !doAutoClean) {
               setShowImportToast("OCR text script ki kisi line se match nahi hua");
               setTimeout(() => setShowImportToast(null), 3200);
               return;
@@ -4665,27 +5103,23 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               }
           }
 
-          // Update matched markers with script numbers; remove merged duplicate half only when primary matched
+          // Update matched markers with script numbers; keep unmatched markers untouched
           const matchedById = new Map<string, BubbleSelection>();
-          const removedMergedDuplicateIds = new Set<string>();
-          for (let idx = 0; idx < ocrEntries.length; idx++) {
-              const scriptPos = matchedMap.get(idx);
-              if (scriptPos === undefined) continue;
-              const entry = ocrEntries[idx];
-              matchedById.set(entry.marker.id, { ...entry.marker, number: scriptPos });
-              matchedMarkerIds.add(entry.marker.id);
-              matchedCount++;
-              if (entry.seamPartner) {
-                  removedMergedDuplicateIds.add(entry.seamPartner.marker.id);
+          if (matchedMap) {
+              for (let idx = 0; idx < ocrEntries.length; idx++) {
+                  const scriptPos = matchedMap.get(idx);
+                  if (scriptPos === undefined) continue;
+                  const entry = ocrEntries[idx];
+                  matchedById.set(entry.marker.id, { ...entry.marker, number: scriptPos });
+                  matchedMarkerIds.add(entry.marker.id);
+                  matchedCount++;
               }
           }
 
           for (const pName of markedPages) {
               const pageMarkers = currentMap[pName] || [];
               if (pageMarkers.length === 0) continue;
-              const nextList = pageMarkers
-                  .filter((m) => !removedMergedDuplicateIds.has(m.id))
-                  .map((m) => matchedById.get(m.id) || { ...m });
+              const nextList = pageMarkers.map((m) => matchedById.get(m.id) || { ...m });
               if (nextList.length > 0) {
                   finalMap[pName] = nextList;
               }
@@ -4697,10 +5131,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           let latestDrawings = drawingsRef.current;
           let latestPlacedTexts = placedTextsRef.current;
 
-          const doAutoClean = autoCleanOnAutoMarkRef.current;
-          const doAutoPaste = autoPasteOnAutoMarkRef.current;
-
-          if ((doAutoClean || doAutoPaste) && matchedCount > 0) {
+          if (doAutoClean || (doAutoPaste && matchedCount > 0)) {
               const activePreset = activePresetId ? presets.find(p => p.id === activePresetId) : (presets.length > 0 ? presets[0] : null);
               const baseSettings = {
                   fontSize: activePreset ? activePreset.fontSize : defaultFontSize,
@@ -4714,7 +5145,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   textCase: activePreset?.textCase || defaultTextCase,
               };
 
-              if (doAutoPaste && baseSettings.fontFamily) {
+              if (doAutoPaste && matchedCount > 0 && baseSettings.fontFamily) {
                   try {
                       const fontLoaded = await ensureFontLoaded(baseSettings.fontFamily, { cacheOffline: true });
                       if (fontLoaded) clearWordWidthCache();
@@ -4724,55 +5155,125 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               const nextDrawings: Record<string, PenStroke[]> = { ...(drawingsRef.current || {}) };
               const nextPlacedTexts: Record<string, PlacedDialogue[]> = { ...(placedTextsRef.current || {}) };
               const cleanedPages: string[] = [];
+              const totalWorkCount = doAutoClean ? totalMarkerCount : matchedCount;
               let processedClean = 0;
 
               for (const pName of markedPages) {
                   if (isCancelled()) return;
                   const pageMarkers = finalMap[pName] || [];
-                  const matchedMarkers = pageMarkers.filter((m) => matchedMarkerIds.has(m.id));
-                  if (matchedMarkers.length === 0) continue;
+                  // When Auto Clean is ON, process EVERY marked spot (matched OR unmatched OR no OCR).
+                  // When Auto Clean is OFF, only paste matched markers.
+                  const targetMarkers = doAutoClean
+                      ? pageMarkers
+                      : pageMarkers.filter((m) => matchedMarkerIds.has(m.id));
+                  if (targetMarkers.length === 0) continue;
 
                   const imgSrc = imagesRef.current[pName];
                   const currentPageDrawings = [...(nextDrawings[pName] || [])];
                   const currentPageTexts = [...(nextPlacedTexts[pName] || [])];
+                  const preExistingTextIds = new Set(currentPageTexts.map((t) => t.id));
                   const pastedIds = new Set<string>();
                   let pageDrawingsModified = false;
                   let pageTextsModified = false;
 
-                  for (const marker of matchedMarkers) {
+                  for (const marker of targetMarkers) {
                       if (isCancelled()) return;
                       processedClean++;
                       setAutoMarkProgress({
                           currentPage: markedPages.length,
                           totalPages: markedPages.length,
                           pageName: pName,
-                          pageProgress: Math.round((processedClean / Math.max(1, matchedCount)) * 100),
-                          statusText: `${doAutoClean && doAutoPaste ? 'Cleaning & pasting' : doAutoClean ? 'Cleaning bubbles' : 'Pasting dialogues'} (${processedClean}/${matchedCount})...`
+                          pageProgress: Math.round((processedClean / Math.max(1, totalWorkCount)) * 100),
+                          statusText: `${doAutoClean && doAutoPaste ? 'Cleaning & pasting' : doAutoClean ? 'Cleaning bubbles' : 'Pasting dialogues'} (${processedClean}/${totalWorkCount})...`
                       });
 
+                      const isMatched = matchedMarkerIds.has(marker.id);
                       const meta = metaByMarkerId.get(marker.id);
-                      const targetAnchorX = meta?.textCenterX ?? marker.x;
-                      const targetAnchorY = meta?.textCenterY ?? marker.y;
+                      // Only trust detected textCenter if it's genuinely near the user's actual mark
+                      // so cleaning/pasting NEVER drifts onto unrelated artwork or another bubble!
+                      const metaNearMarker =
+                          meta &&
+                          typeof meta.textCenterX === 'number' &&
+                          typeof meta.textCenterY === 'number' &&
+                          Math.abs(meta.textCenterX - marker.x) <= 10 &&
+                          Math.abs(meta.textCenterY - marker.y) <= 7;
+                      const safeAnchorX = metaNearMarker ? meta!.textCenterX! : marker.x;
+                      const safeAnchorY = metaNearMarker ? meta!.textCenterY! : marker.y;
                       let cleanedPatch: Awaited<ReturnType<typeof cleanBubbleAtPoint>> = null;
 
+                      const activeCropRect = markRectModeRef.current
+                          ? (marker.cropRect && marker.cropRect.w > 0.5 && marker.cropRect.h > 0.2
+                              ? marker.cropRect
+                              : (() => {
+                                    const pageEl = pageRefs.current[pName];
+                                    const pw = pageEl?.clientWidth || 800;
+                                    const ph = pageEl?.clientHeight || 1200;
+                                    const wPct = Math.min(80, Math.max(10, (Math.max(84, Math.min(220, pw * 0.42)) / pw) * 100));
+                                    const hPct = Math.min(40, Math.max(2, (Math.max(56, Math.min(130, pw * 0.24)) / ph) * 100));
+                                    return {
+                                        x: Math.max(0, Math.min(100 - wPct, marker.x - wPct / 2)),
+                                        y: Math.max(0, Math.min(100 - hPct, marker.y - hPct / 2)),
+                                        w: wPct,
+                                        h: hPct,
+                                    };
+                                })())
+                          : undefined;
+
                       if (doAutoClean && imgSrc) {
+                          const coversUserMarker = (patch: NonNullable<Awaited<ReturnType<typeof cleanBubbleAtPoint>>>) => {
+                              const mHalfW = Math.max(4.5, (metaNearMarker ? meta!.width : marker.width) * 0.55 + 2.0);
+                              const mHalfH = Math.max(2.5, (metaNearMarker ? meta!.height : marker.height) * 0.55 + 1.5);
+                              return (
+                                  patch.rect.x <= marker.x + mHalfW &&
+                                  patch.rect.x + patch.rect.w >= marker.x - mHalfW &&
+                                  patch.rect.y <= marker.y + mHalfH &&
+                                  patch.rect.y + patch.rect.h >= marker.y - mHalfH
+                              );
+                          };
+
                           try {
-                              cleanedPatch = await cleanBubbleAtPoint(imgSrc, targetAnchorX, targetAnchorY, {
-                                  x: targetAnchorX,
-                                  y: targetAnchorY,
-                                  width: meta?.width ?? marker.width,
-                                  height: meta?.height ?? marker.height,
-                                  lineBoxes: meta?.lineBoxes,
-                              });
-                              if (isCancelled()) return;
+                              if (activeCropRect) {
+                                  // Strict Rectangle Mode: NEVER restrict cleaning to partial OCR lineBoxes —
+                                  // always clean 100% of dialogue pixels inside activeCropRect and 0px outside!
+                                  const rectCx = activeCropRect.x + activeCropRect.w / 2;
+                                  const rectCy = activeCropRect.y + activeCropRect.h / 2;
+                                  const rectPatch = await cleanBubbleAtPoint(imgSrc, rectCx, rectCy, {
+                                      x: rectCx,
+                                      y: rectCy,
+                                      width: activeCropRect.w,
+                                      height: activeCropRect.h,
+                                      clipRect: activeCropRect,
+                                  });
+                                  if (isCancelled()) return;
+                                  if (rectPatch?.patchDataUrl) {
+                                      cleanedPatch = rectPatch;
+                                  }
+                              } else {
+                                  if (metaNearMarker && meta!.lineBoxes && meta!.lineBoxes.length > 0) {
+                                      cleanedPatch = await cleanBubbleAtPoint(imgSrc, marker.x, marker.y, {
+                                          x: safeAnchorX,
+                                          y: safeAnchorY,
+                                          width: meta!.width,
+                                          height: meta!.height,
+                                          lineBoxes: meta!.lineBoxes,
+                                      });
+                                      if (isCancelled()) return;
+                                      if (cleanedPatch?.patchDataUrl && !coversUserMarker(cleanedPatch)) {
+                                          cleanedPatch = null;
+                                      }
+                                  }
+
+                                  // Fallback / guaranteed clean right where the user placed the mark
+                                  if (!cleanedPatch?.patchDataUrl) {
+                                      const directPatch = await cleanBubbleAtPoint(imgSrc, marker.x, marker.y);
+                                      if (isCancelled()) return;
+                                      if (directPatch?.patchDataUrl) {
+                                          cleanedPatch = directPatch;
+                                      }
+                                  }
+                              }
+
                               if (cleanedPatch?.patchDataUrl) {
-                                  const mHalfW = Math.max(2.5, (meta?.width ?? marker.width) * 0.5 + 1.5);
-                                  const mHalfH = Math.max(1.2, (meta?.height ?? marker.height) * 0.5 + 1.0);
-                                  const coversMarker =
-                                      cleanedPatch.rect.x <= targetAnchorX + mHalfW &&
-                                      cleanedPatch.rect.x + cleanedPatch.rect.w >= targetAnchorX - mHalfW &&
-                                      cleanedPatch.rect.y <= targetAnchorY + mHalfH &&
-                                      cleanedPatch.rect.y + cleanedPatch.rect.h >= targetAnchorY - mHalfH;
                                   const alreadyCleaned = currentPageDrawings.some(
                                       (s) =>
                                           s.isImagePatch &&
@@ -4782,7 +5283,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           Math.abs(s.rect.w - cleanedPatch!.rect.w) < 0.6 &&
                                           Math.abs(s.rect.h - cleanedPatch!.rect.h) < 0.6
                                   );
-                                  if (coversMarker && !alreadyCleaned) {
+                                  if (!alreadyCleaned) {
                                       await preloadPatchImage(cleanedPatch.patchDataUrl);
                                       currentPageDrawings.push({
                                           points: [],
@@ -4795,105 +5296,105 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                       });
                                       cleanedCount++;
                                       pageDrawingsModified = true;
-                                  } else if (!coversMarker) {
-                                      cleanedPatch = null;
                                   }
                               }
                           } catch (cleanErr) {
                               console.warn(`Manual-mark clean failed on ${pName} #${marker.number}:`, cleanErr);
                           }
-
-                          // Also clean the explicitly user-marked secondary half of a merged split bubble
-                          const partner = seamPartnerByPrimaryId.get(marker.id);
-                          if (partner) {
-                              const partnerImgSrc = imagesRef.current[partner.pageName];
-                              if (partnerImgSrc && !isCancelled()) {
-                                  const pAnchorX = partner.meta.textCenterX ?? partner.marker.x;
-                                  const pAnchorY = partner.meta.textCenterY ?? partner.marker.y;
-                                  try {
-                                      const partnerPatch = await cleanBubbleAtPoint(
-                                          partnerImgSrc,
-                                          pAnchorX,
-                                          pAnchorY,
-                                          {
-                                              x: pAnchorX,
-                                              y: pAnchorY,
-                                              width: partner.meta.width,
-                                              height: partner.meta.height,
-                                              lineBoxes: partner.meta.lineBoxes,
-                                          }
-                                      );
-                                      if (partnerPatch?.patchDataUrl && !isCancelled()) {
-                                          const pHalfW = Math.max(2.5, partner.meta.width * 0.5 + 1.5);
-                                          const pHalfH = Math.max(1.2, partner.meta.height * 0.5 + 1.0);
-                                          const partnerCovers =
-                                              partnerPatch.rect.x <= pAnchorX + pHalfW &&
-                                              partnerPatch.rect.x + partnerPatch.rect.w >= pAnchorX - pHalfW &&
-                                              partnerPatch.rect.y <= pAnchorY + pHalfH &&
-                                              partnerPatch.rect.y + partnerPatch.rect.h >= pAnchorY - pHalfH;
-                                          const partnerDrawings = [...(nextDrawings[partner.pageName] || [])];
-                                          const partnerExists = partnerDrawings.some(
-                                              (s) =>
-                                                  s.isImagePatch &&
-                                                  s.rect &&
-                                                  Math.abs(s.rect.x - partnerPatch.rect.x) < 0.4 &&
-                                                  Math.abs(s.rect.y - partnerPatch.rect.y) < 0.4 &&
-                                                  Math.abs(s.rect.w - partnerPatch.rect.w) < 0.6 &&
-                                                  Math.abs(s.rect.h - partnerPatch.rect.h) < 0.6
-                                          );
-                                          if (partnerCovers && !partnerExists) {
-                                              await preloadPatchImage(partnerPatch.patchDataUrl);
-                                              partnerDrawings.push({
-                                                  points: [],
-                                                  color: partnerPatch.sampledColor,
-                                                  size: 1,
-                                                  isEraser: false,
-                                                  isImagePatch: true,
-                                                  patchDataUrl: partnerPatch.patchDataUrl,
-                                                  rect: partnerPatch.rect,
-                                              });
-                                              nextDrawings[partner.pageName] = partnerDrawings;
-                                              if (!cleanedPages.includes(partner.pageName)) {
-                                                  cleanedPages.push(partner.pageName);
-                                              }
-                                              cleanedCount++;
-                                          }
-                                      }
-                                  } catch (partnerErr) {
-                                      console.warn(`Split-bubble marked partner clean failed on ${partner.pageName}:`, partnerErr);
-                                  }
-                              }
-                          }
                       }
 
-                      if (!doAutoPaste) continue;
+                      // Only paste if Auto Paste is ON AND this marker matched a line in the script.
+                      // If NOT pasted, marker stays on the page!
+                      if (!doAutoPaste || !isMatched) continue;
 
                       const scriptLine = marker.number >= 1 ? activeScriptLines[marker.number - 1] : undefined;
-                      const rawDialogue = cleanSfxText(scriptLine?.text || '');
+                      const overrideSplit = overrideTextByMarkerId.get(marker.id);
+                      const rawDialogue = cleanSfxText(overrideSplit || scriptLine?.text || '');
                       if (rawDialogue && !isSfxText(rawDialogue)) {
                           const isOpenBg = cleanedPatch ? cleanedPatch.cleanType === 'text-cluster' : false;
                           const bi = cleanedPatch?.bubbleInterior;
+                          const pageAspect = cleanedPatch?.pageAspectRatio || 1.4;
+                          const siblingMarkers = pageMarkers.filter((m) => m.id !== marker.id);
+                          const biDriftedToSibling =
+                              bi &&
+                              siblingMarkers.some((other) => {
+                                  const dSelf = Math.hypot(bi.centerX - marker.x, (bi.centerY - marker.y) * pageAspect);
+                                  const dOther = Math.hypot(bi.centerX - other.x, (bi.centerY - other.y) * pageAspect);
+                                  return dOther < dSelf * 1.08;
+                              });
                           const interiorNearMarker =
                               bi &&
-                              Math.abs(bi.centerX - targetAnchorX) <= Math.max(14, bi.widthPct * 0.72) &&
-                              Math.abs(bi.centerY - targetAnchorY) <= Math.max(12, bi.heightPct * 0.72)
+                              !biDriftedToSibling &&
+                              Math.abs(bi.centerX - marker.x) <= Math.max(14, bi.widthPct * 0.72) &&
+                              Math.abs(bi.centerY - marker.y) <= Math.max(12, bi.heightPct * 0.72)
                                   ? bi
                                   : null;
-                          let posX = interiorNearMarker ? interiorNearMarker.centerX : targetAnchorX;
-                          const posY = interiorNearMarker ? interiorNearMarker.centerY : targetAnchorY;
-                          const targetW = interiorNearMarker
-                              ? (!isOpenBg
-                                  ? Math.max(8, Math.min(84, interiorNearMarker.widthPct))
-                                  : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : 0))
-                              : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
-                          const targetH = interiorNearMarker
-                              ? (!isOpenBg
-                                  ? Math.max(4.5, Math.min(72, interiorNearMarker.heightPct))
-                                  : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : 0))
-                              : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
 
+                          let posX: number;
+                          let posY: number;
+                          let targetW: number;
+                          let targetH: number;
+
+                          if (activeCropRect) {
+                              // Always leave a visible breathing gap inside the rectangle & detected bubble outline
+                              const rectCx = activeCropRect.x + activeCropRect.w / 2;
+                              const rectCy = activeCropRect.y + activeCropRect.h / 2;
+                              const rectSafeW = Math.max(5, activeCropRect.w * 0.80);
+                              const rectSafeH = Math.max(2.5, activeCropRect.h * 0.76);
+                              const hasBubbleWallBounds = Boolean(
+                                  cleanedPatch?.cleanType === 'bubble' &&
+                                  cleanedPatch.bubbleInterior &&
+                                  cleanedPatch.bubbleInterior.widthPct > 2 &&
+                                  cleanedPatch.bubbleInterior.heightPct > 1
+                              );
+                              if (hasBubbleWallBounds) {
+                                  const wallBi = cleanedPatch!.bubbleInterior!;
+                                  targetW = Math.max(5, Math.min(rectSafeW, wallBi.widthPct));
+                                  targetH = Math.max(2.5, Math.min(rectSafeH, wallBi.heightPct));
+                                  const minPosX = activeCropRect.x + targetW * 0.5 + 0.6;
+                                  const maxPosX = activeCropRect.x + activeCropRect.w - targetW * 0.5 - 0.6;
+                                  const minPosY = activeCropRect.y + targetH * 0.5 + 0.4;
+                                  const maxPosY = activeCropRect.y + activeCropRect.h - targetH * 0.5 - 0.4;
+                                  posX = minPosX <= maxPosX ? Math.max(minPosX, Math.min(maxPosX, wallBi.centerX)) : rectCx;
+                                  posY = minPosY <= maxPosY ? Math.max(minPosY, Math.min(maxPosY, wallBi.centerY)) : rectCy;
+                                  if (!Number.isFinite(posX)) posX = rectCx;
+                                  if (!Number.isFinite(posY)) posY = rectCy;
+                              } else {
+                                  posX = rectCx;
+                                  posY = rectCy;
+                                  targetW = rectSafeW;
+                                  targetH = rectSafeH;
+                              }
+                          } else {
+                              posX = interiorNearMarker ? interiorNearMarker.centerX : safeAnchorX;
+                              posY = interiorNearMarker ? interiorNearMarker.centerY : safeAnchorY;
+                              targetW = interiorNearMarker
+                                  ? (!isOpenBg
+                                      ? Math.max(8, Math.min(84, interiorNearMarker.widthPct))
+                                      : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : 0))
+                                  : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
+                              targetH = interiorNearMarker
+                                  ? (!isOpenBg
+                                      ? Math.max(4.5, Math.min(72, interiorNearMarker.heightPct))
+                                      : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : 0))
+                                  : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
+
+                              // Bound width/height so closely connected sibling bubbles don't overlap each other
+                              for (const other of siblingMarkers) {
+                                  const dxPair = Math.abs(other.x - posX);
+                                  const dyPair = Math.abs(other.y - posY);
+                                  if (dyPair * pageAspect < 16 && dxPair > 4 && dxPair < targetW * 1.1) {
+                                      targetW = Math.max(7, Math.min(targetW, dxPair * 0.92));
+                                  }
+                                  if (dxPair < 16 && dyPair > 2 && dyPair < targetH * 1.1) {
+                                      targetH = Math.max(4, Math.min(targetH, dyPair * 0.92));
+                                  }
+                              }
+                          }
+
+                          // Only skip if a PRE-EXISTING dialogue already occupies this exact spot — never let two distinct markers in the same batch block each other!
                           const alreadyHasDialogue = currentPageTexts.some(
-                              (t) => !t.isShape && Math.hypot(t.x - posX, t.y - posY) < 4.2
+                              (t) => !t.isShape && preExistingTextIds.has(t.id) && Math.hypot(t.x - posX, t.y - posY) < 2.2
                           );
 
                           if (!alreadyHasDialogue) {
@@ -4908,15 +5409,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   fontWeight: baseSettings.fontWeight,
                                   fontStyle: baseSettings.fontStyle,
                                   lineHeightOffset: baseSettings.lineHeight,
-                                  origFontSizePct: meta?.origFontSizePct,
-                                  origWidthPct: interiorNearMarker ? targetW : Math.max(marker.width, cleanedPatch?.rect?.w || 0),
-                                  origHeightPct: interiorNearMarker ? targetH : Math.max(marker.height, cleanedPatch?.rect?.h || 0),
-                                  origLineCount: meta?.origLineCount,
-                                  isOpenBackground: isOpenBg,
+                                  origFontSizePct: activeCropRect ? undefined : meta?.origFontSizePct,
+                                  origWidthPct: activeCropRect ? targetW : (interiorNearMarker ? targetW : Math.max(marker.width, cleanedPatch?.rect?.w || 0)),
+                                  origHeightPct: activeCropRect ? targetH : (interiorNearMarker ? targetH : Math.max(marker.height, cleanedPatch?.rect?.h || 0)),
+                                  origLineCount: activeCropRect ? undefined : meta?.origLineCount,
+                                  isOpenBackground: activeCropRect ? false : isOpenBg,
                                   centerX: posX,
                               });
 
-                              if (isOpenBg) {
+                              if (isOpenBg && !activeCropRect) {
                                   const minSafeX = Math.min(48, layout.width / 2 + 2.5);
                                   const maxSafeX = Math.max(52, 100 - layout.width / 2 - 2.5);
                                   posX = Math.max(minSafeX, Math.min(maxSafeX, posX));
@@ -4950,11 +5451,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   y: Number(posY.toFixed(3)),
                                   fontSize: layout.fontSize,
                                   scale: 1.0,
-                                  width: layout.width,
+                                  width: activeCropRect ? Math.min(layout.width, targetW) : layout.width,
                                   height: undefined,
                                   rotation: 0,
                                   shape: 'rectangle',
-                                  textAlign: baseSettings.textAlign || 'center',
+                                  textAlign: activeCropRect ? 'center' : (baseSettings.textAlign || 'center'),
                                   strokeWidth: finalStrokeWidth,
                                   backgroundColor: 'transparent',
                                   textColor: finalTextColor,
@@ -5024,11 +5525,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           }
 
           const unmatchedCount = Math.max(0, ocrEntries.length - matchedCount);
-          const mergedCountApplied = removedMergedDuplicateIds.size;
           const summaryParts = [
               cleanedCount > 0 ? `cleaned ${cleanedCount}` : '',
               pastedCount > 0 ? `pasted ${pastedCount}` : '',
-              mergedCountApplied > 0 ? `${mergedCountApplied} split merged` : '',
+              splitBubbleCount > 0 ? `${splitBubbleCount} split` : '',
           ].filter(Boolean).join(' & ');
           const missParts = [
               unmatchedCount > 0 ? `${unmatchedCount} unmatched` : '',
@@ -5257,14 +5757,28 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               }
           });
 
+          const defaultCropRect = markRectModeRef.current
+              ? (() => {
+                    const wPct = Math.min(80, Math.max(10, (Math.max(84, Math.min(220, rect.width * 0.42)) / Math.max(1, rect.width)) * 100));
+                    const hPct = Math.min(40, Math.max(2, (Math.max(56, Math.min(130, rect.width * 0.24)) / Math.max(1, rect.height)) * 100));
+                    return {
+                        x: Number(Math.max(0, Math.min(100 - wPct, xPercent - wPct / 2)).toFixed(3)),
+                        y: Number(Math.max(0, Math.min(100 - hPct, yPercent - hPct / 2)).toFixed(3)),
+                        w: Number(wPct.toFixed(3)),
+                        h: Number(hPct.toFixed(3)),
+                    };
+                })()
+              : undefined;
+
           const newMarker: BubbleSelection = {
               id: `marker_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
               number: maxNum + 1,
               x: xPercent,
               y: yPercent,
-              width: 6,
-              height: 6,
-              pageName
+              width: defaultCropRect ? defaultCropRect.w : 6,
+              height: defaultCropRect ? defaultCropRect.h : 6,
+              pageName,
+              ...(defaultCropRect ? { cropRect: defaultCropRect } : {}),
           };
 
           const updatedMap: Record<string, BubbleSelection[]> = {
@@ -5344,6 +5858,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               };
               drawingsRef.current = updatedDrawings;
               setDrawings(updatedDrawings);
+
+              // When Clean Mode auto-paste switch is OFF, only clean the tapped bubble/dialogue (no paste, no script advance)
+              if (!autoPasteOnCleanModeRef.current) {
+                  addToHistory(placedTextsRef.current, updatedDrawings);
+                  redrawCanvas(pageName);
+                  return;
+              }
 
               // Paste current script dialogue ONLY after bubble cleaning actually succeeded
               let updatedTexts = placedTextsRef.current;
@@ -7504,8 +8025,43 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           <PenTool className="w-5 h-5" />
                       </button>
                       <button 
+                          onPointerDown={(e) => {
+                              e.stopPropagation();
+                              cleanLongPressHandledRef.current = false;
+                              if (cleanLongPressTimerRef.current) clearTimeout(cleanLongPressTimerRef.current);
+                              cleanLongPressTimerRef.current = setTimeout(() => {
+                                  cleanLongPressHandledRef.current = true;
+                                  if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                                      try { navigator.vibrate(40); } catch {}
+                                  }
+                                  setShowCleanModeOptions(true);
+                              }, 450);
+                          }}
+                          onPointerUp={() => {
+                              if (cleanLongPressTimerRef.current) {
+                                  clearTimeout(cleanLongPressTimerRef.current);
+                                  cleanLongPressTimerRef.current = null;
+                              }
+                          }}
+                          onPointerLeave={() => {
+                              if (cleanLongPressTimerRef.current) {
+                                  clearTimeout(cleanLongPressTimerRef.current);
+                                  cleanLongPressTimerRef.current = null;
+                              }
+                          }}
+                          onPointerCancel={() => {
+                              if (cleanLongPressTimerRef.current) {
+                                  clearTimeout(cleanLongPressTimerRef.current);
+                                  cleanLongPressTimerRef.current = null;
+                              }
+                          }}
+                          onContextMenu={(e) => e.preventDefault()}
                           onClick={(e) => {
                               e.preventDefault();
+                              if (cleanLongPressHandledRef.current) {
+                                  cleanLongPressHandledRef.current = false;
+                                  return;
+                              }
                               const next = !isBubbleCleanModeOn;
                               setBubbleCleanMode(next);
                               if (next) {
@@ -7518,8 +8074,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   setSelectedPageName(null);
                               }
                           }} 
-                          className={`p-2 rounded-full transition-all active:scale-95 flex items-center justify-center ${isBubbleCleanModeOn ? 'bg-[#6366F1] text-white ring-1 ring-indigo-400' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
-                          title={isBubbleCleanModeOn ? "Clean Mode ON (Click to turn OFF)" : "Clean Mode OFF (Tap bubble or art dialogue to clean)"}
+                          className={`p-2 rounded-full transition-all active:scale-95 flex items-center justify-center relative ${isBubbleCleanModeOn ? 'bg-[#6366F1] text-white ring-1 ring-indigo-400' : 'text-white/80 hover:bg-white/20 hover:text-white'}`}
+                          title={isBubbleCleanModeOn ? "Clean Mode ON (Click to turn OFF • Hold for options)" : "Clean Mode OFF (Click to turn ON • Hold for options)"}
                       >
                           <span className="text-base leading-none select-none">🧼</span>
                       </button>
@@ -8527,6 +9083,9 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         bubbleSelections={bubbleSelections[pageName]}
                         isMarkerModeOn={isMarkerModeOn}
                         onMarkerClick={handleRemoveAndRenumberMarker}
+                        isMarkRectMode={markRectMode}
+                        onUpdateMarkerRect={handleUpdateMarkerRect}
+                        onMoveMarker={handleMoveMarker}
                         hideCleanOverlays={hideCleanOverlays}
                     />
                     );
@@ -9149,6 +9708,31 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               />
                           </span>
                       </button>
+                      <button
+                          type="button"
+                          role="switch"
+                          aria-checked={markRectMode}
+                          onClick={() => setMarkRectMode(prev => !prev)}
+                          className={`w-full min-h-[52px] bg-[#1E293B] hover:bg-slate-800 rounded-2xl px-4 py-3 border transition-all flex items-center justify-between gap-3 text-left ${markRectMode ? 'border-[#6366F1]' : 'border-white/10'}`}
+                      >
+                          <div className="flex items-center gap-3 min-w-0">
+                              <span className="text-lg leading-none shrink-0 select-none">📐</span>
+                              <div className="min-w-0">
+                                  <div className="text-white text-sm font-bold leading-tight">Mark Rectangle Mode</div>
+                                  <div className="text-[#94A3B8] text-[11px] leading-snug mt-0.5">
+                                      Mark ke charo taraf drag rectangle — OCR aur Auto Clean sirf usi ke andar
+                                  </div>
+                              </div>
+                          </div>
+                          <span
+                              aria-hidden="true"
+                              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${markRectMode ? 'bg-[#6366F1]' : 'bg-slate-600'}`}
+                          >
+                              <span
+                                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${markRectMode ? 'translate-x-6' : 'translate-x-1'}`}
+                              />
+                          </span>
+                      </button>
                       {((Object.values(bubbleSelections) as BubbleSelection[][]).reduce((sum: number, arr: BubbleSelection[]) => sum + (arr?.length || 0), 0)) > 0 && (
                           <button 
                               type="button"
@@ -9163,6 +9747,58 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   <button 
                       type="button"
                       onClick={() => setShowClearMarkersConfirm(false)} 
+                      className="w-full min-h-[48px] bg-[#1E293B] hover:bg-slate-700 text-white rounded-2xl py-3 font-bold transition-all border border-white/10 text-sm active:scale-95"
+                  >
+                      Close
+                  </button>
+              </div>
+          </div>
+      )}
+
+      {/* Clean Mode Options Modal (Long-press on Clean Mode button) */}
+      {showCleanModeOptions && (
+          <div className="fixed inset-0 z-[3200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md" onClick={() => setShowCleanModeOptions(false)}>
+              <div
+                  className="bg-[#111827] w-full max-w-sm rounded-3xl shadow-2xl border border-slate-700 overflow-hidden flex flex-col p-6 text-center"
+                  onClick={e => e.stopPropagation()}
+              >
+                  <div className="text-4xl mb-2 select-none">🧼</div>
+                  <h3 className="text-white text-lg font-bold mb-1">Clean Mode Settings</h3>
+                  <p className="text-[#94A3B8] text-xs mb-5 leading-relaxed">
+                      Clean Mode me bubble/text saaf hone ke baad dialogue auto paste control karein:
+                  </p>
+                  <div className="flex flex-col gap-2.5 mb-4">
+                      <button
+                          type="button"
+                          role="switch"
+                          aria-checked={autoPasteOnCleanMode}
+                          onClick={() => setAutoPasteOnCleanMode(prev => !prev)}
+                          className={`w-full min-h-[52px] bg-[#1E293B] hover:bg-slate-800 rounded-2xl px-4 py-3 border transition-all flex items-center justify-between gap-3 text-left ${autoPasteOnCleanMode ? 'border-[#6366F1]' : 'border-white/10'}`}
+                      >
+                          <div className="flex items-center gap-3 min-w-0">
+                              <span className="text-lg leading-none shrink-0 select-none">📋</span>
+                              <div className="min-w-0">
+                                  <div className="text-white text-sm font-bold leading-tight">Auto Paste Dialogue</div>
+                                  <div className="text-[#94A3B8] text-[11px] leading-snug mt-0.5">
+                                      {autoPasteOnCleanMode
+                                          ? 'ON: Clean hote hi next dialogue paste hoga'
+                                          : 'OFF: Sirf clean hoga, dialogue paste nahi hoga'}
+                                  </div>
+                              </div>
+                          </div>
+                          <span
+                              aria-hidden="true"
+                              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${autoPasteOnCleanMode ? 'bg-[#6366F1]' : 'bg-slate-600'}`}
+                          >
+                              <span
+                                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${autoPasteOnCleanMode ? 'translate-x-6' : 'translate-x-1'}`}
+                              />
+                          </span>
+                      </button>
+                  </div>
+                  <button
+                      type="button"
+                      onClick={() => setShowCleanModeOptions(false)}
                       className="w-full min-h-[48px] bg-[#1E293B] hover:bg-slate-700 text-white rounded-2xl py-3 font-bold transition-all border border-white/10 text-sm active:scale-95"
                   >
                       Close

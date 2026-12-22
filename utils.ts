@@ -2041,6 +2041,23 @@ export const calculateSmartDialogueWrap = (
   let bestWrap: SimulatedWrap | null = null;
   let bestScore = Infinity;
 
+  // Natural English + Hinglish short connector words that look awkward stranded at the end of a comic line
+  const TRAILING_WEAK_WORDS = new Set([
+    'a', 'an', 'the', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'is', 'am', 'are', 'be', 'as', 'or', 'if', 'so',
+    'my', 'me', 'he', 'she', 'we', 'it', 'no', 'do', 'and', 'but', 'not',
+    'ke', 'ki', 'ka', 'ko', 'se', 'pe', 'ye', 'wo', 'ho', 'hi', 'ya', 'ne', 'na', 'de', 'le', 'ha', 'par', 'aur', 'bhi', 'mai', 'mein', 'tu', 'us', 'is', 'kiya', 'jo',
+  ]);
+
+  const computeLineEndWords = (counts: number[]): string[] => {
+    const ends: string[] = [];
+    let cursor = 0;
+    for (let i = 0; i < counts.length; i++) {
+      cursor += counts[i];
+      ends.push(atomicWords[Math.min(wordCount - 1, cursor - 1)] || '');
+    }
+    return ends;
+  };
+
   for (const candW of candidateWidths) {
     const sim = simulateGreedyWrap(candW);
     if (evaluatedSignatures.has(sim.signature)) continue;
@@ -2061,47 +2078,80 @@ export const calculateSmartDialogueWrap = (
       score += (idealLines - m) * 160;
     }
 
-    // B. Orphan / short last line penalty
+    // B. Orphan / short last line & weak first line penalty
     if (m >= 2) {
       const lastW = sim.lineWidths[m - 1];
       const lastRatio = lastW / maxW;
       const lastWords = sim.lineWordCounts[m - 1];
+      const firstWords = sim.lineWordCounts[0];
+      const firstRatio = sim.lineWidths[0] / maxW;
 
-      if (lastWords === 1 && wordCount >= 4 && lastRatio < 0.62) {
-        score += 95 * (0.66 - lastRatio);
-      } else if (lastRatio < 0.48) {
-        score += 55 * (0.54 - lastRatio);
+      if (lastWords === 1 && wordCount >= 4 && lastRatio < 0.65) {
+        score += 155 * (0.70 - lastRatio);
+      } else if (lastRatio < 0.50) {
+        score += 72 * (0.56 - lastRatio);
+      }
+
+      if (firstWords === 1 && wordCount >= 4 && firstRatio < 0.45 && m >= 2) {
+        score += 48 * (0.52 - firstRatio);
       }
 
       // Avoid bottom-heavy pyramid where last line is much wider than second-to-last line
       const prevW = sim.lineWidths[m - 2];
-      if (lastW > prevW * 1.15) {
-        score += 42 * (lastW / Math.max(1, prevW) - 1.08);
+      if (lastW > prevW * 1.12) {
+        score += 54 * (lastW / Math.max(1, prevW) - 1.05);
+      }
+
+      // C. Natural comic phrase / punctuation line-break quality (looks hand-lettered!)
+      const lineEnds = computeLineEndWords(sim.lineWordCounts);
+      for (let i = 0; i < m - 1; i++) {
+        const rawEnd = lineEnds[i] || '';
+        if (/[,.!?…;:—–-]$/.test(rawEnd)) {
+          score -= 36;
+        } else {
+          const cleanEnd = rawEnd.toLowerCase().replace(/[^a-z']/g, '');
+          if (cleanEnd && TRAILING_WEAK_WORDS.has(cleanEnd)) {
+            score += 38;
+          }
+        }
       }
     }
 
-    // C. Line width balance across all lines
+    // D. Hand-lettered comic bubble contour (balanced 2-line, diamond 3-line, oval 4+ line!)
     if (m === 2) {
       const diffRatio = Math.abs(sim.lineWidths[0] - sim.lineWidths[1]) / maxW;
-      score += diffRatio * 82;
+      score += diffRatio * 96;
+      // Slight preference for balanced top-equal or gentle taper over awkward narrow-top/wide-bottom
+      if (sim.lineWidths[1] > sim.lineWidths[0] * 1.18) {
+        score += 24;
+      }
     } else if (m >= 3) {
       const ratios = sim.lineWidths.map(w => w / maxW);
       const avgR = ratios.reduce((acc, r) => acc + r, 0) / m;
       const variance = ratios.reduce((acc, r) => acc + Math.pow(r - avgR, 2), 0) / m;
       const stdDev = Math.sqrt(variance);
-      score += stdDev * 60;
+      score += stdDev * 42;
 
       for (let i = 0; i < m - 1; i++) {
-        if (ratios[i] < 0.65) {
-          score += (0.70 - ratios[i]) * 45;
+        if (ratios[i] < 0.56) {
+          score += (0.64 - ratios[i]) * 52;
         }
       }
 
-      // Prefer diamond/oval contour (middle lines slightly wider than or equal to outer lines)
-      for (let i = 1; i < m - 1; i++) {
-        const minNeighbor = Math.min(sim.lineWidths[i - 1], sim.lineWidths[i + 1]);
-        if (sim.lineWidths[i] < minNeighbor * 0.88) {
-          score += 30;
+      // Strongly prefer diamond/oval contour (middle line(s) widest, outer lines softly tapered!)
+      if (m === 3) {
+        const outerMax = Math.max(ratios[0], ratios[2]);
+        if (ratios[1] >= outerMax * 0.96 && ratios[0] >= 0.48 && ratios[2] >= 0.46) {
+          score -= 28;
+        } else if (ratios[1] < Math.min(ratios[0], ratios[2]) * 0.90) {
+          score += 58;
+        }
+      } else {
+        for (let i = 1; i < m - 1; i++) {
+          const minNeighbor = Math.min(sim.lineWidths[i - 1], sim.lineWidths[i + 1]);
+          if (sim.lineWidths[i] < minNeighbor * 0.90) {
+            score += 48;
+          }
         }
       }
     }
@@ -2318,15 +2368,16 @@ export const computePerfectBubbleTextLayout = (
     options.minFontSize ?? (origSize !== null ? Math.min(1.1, origSize * 0.72) : Math.max(1.0, baseSize * 0.52))
   );
   const isVeryShort = wordCount <= 2 && charCount <= 12;
+  const maxOrigCeiling = isVeryShort ? 3.35 : Math.min(3.0, Math.max(baseSize * 1.18, 2.35));
   const ceilingSize = origSize !== null
     ? Math.min(
-        options.maxFontSize ?? 3.6,
+        options.maxFontSize ?? maxOrigCeiling,
         isVeryShort
-          ? Math.max(preferredSize * 1.15, Math.min(baseSize * 1.06, 2.2))
-          : Math.max(preferredSize * 1.12, baseSize * 1.02)
+          ? Math.max(preferredSize * 1.10, Math.min(baseSize * 1.06, 2.2))
+          : Math.min(maxOrigCeiling, Math.max(preferredSize * 1.05, baseSize * 1.02))
       )
     : Math.min(
-        options.maxFontSize ?? 3.4,
+        options.maxFontSize ?? 3.1,
         isVeryShort ? Math.min(baseSize * 1.06, baseSize + 0.14) : baseSize
       );
 
@@ -2371,8 +2422,8 @@ export const computePerfectBubbleTextLayout = (
       const lines = Math.max(1, wrap.lineWrap || 1);
       const estHeightPx = lines * fontSizePx * cssLineHeight;
 
-      const widthAllowance = isOpenBg ? 1.04 : 0.96;
-      const heightAllowance = isOpenBg ? 1.12 : 0.95;
+      const widthAllowance = isOpenBg ? 1.02 : 0.90;
+      const heightAllowance = isOpenBg ? 1.10 : 0.88;
       const widthRatio = wrapWidthPx / (availWidthPx * widthAllowance);
       const heightRatio = estHeightPx / (availHeightPx * heightAllowance);
       const fits = widthRatio <= 1.0 && heightRatio <= 1.0;
@@ -2399,38 +2450,40 @@ export const computePerfectBubbleTextLayout = (
       const textAspect = visualContentW / Math.max(1, estHeightPx);
       const aspectMismatch = Math.abs(Math.log(Math.max(0.2, textAspect) / Math.max(0.2, targetAspect)));
       const fillBalance = Math.min(widthRatio, heightRatio);
-      const autoBonus = targetLines === 'auto' ? (isOpenBg ? 0.28 : 0.24) : 0;
+      const autoBonus = targetLines === 'auto' ? (isOpenBg ? 0.28 : 0.32) : 0;
 
       const sizeScore = origSize !== null
-        ? -Math.abs(fSize - preferredSize) * 1.65 + (fSize <= preferredSize ? 0.12 : 0.0)
+        ? -Math.abs(fSize - preferredSize) * 1.40 + (fSize <= preferredSize ? 0.14 : 0.0)
         : (fSize <= baseSize
-            ? fSize * 1.95
-            : baseSize * 1.95 - (fSize - baseSize) * 0.55);
+            ? fSize * 1.55
+            : baseSize * 1.55 - (fSize - baseSize) * 0.55);
 
       let skinnyPenalty = 0;
       if (isOpenBg && wordCount >= 4 && textAspect < 1.15) {
         skinnyPenalty = (1.15 - textAspect) * 0.95;
-      } else if (!isOpenBg && wordCount >= 3 && textAspect < 0.72) {
-        skinnyPenalty = (0.72 - textAspect) * 0.90;
+      } else if (!isOpenBg && wordCount >= 3 && textAspect < 0.78) {
+        skinnyPenalty = (0.78 - textAspect) * 1.05;
       }
 
       let wideSingleLinePenalty = 0;
-      if (!isOpenBg && lines === 1 && wordCount >= 3 && charCount > 13 && rawBubbleAspect < 1.85) {
-        wideSingleLinePenalty = 0.42;
+      if (!isOpenBg && lines === 1 && wordCount >= 3 && charCount > 14 && rawBubbleAspect < 2.25) {
+        wideSingleLinePenalty = 0.56;
       }
 
       let lineDiffPenalty = 0;
       if (idealLineAnchor !== null && lines > idealLineAnchor + 1) {
-        lineDiffPenalty = (lines - (idealLineAnchor + 1)) * 0.28;
+        lineDiffPenalty = (lines - (idealLineAnchor + 1)) * 0.32;
       } else if (origSize === null && !isOpenBg && lines >= 5 && wordCount <= 12) {
-        lineDiffPenalty = (lines - 4) * 0.35;
+        lineDiffPenalty = (lines - 4) * 0.40;
+      } else if (!isOpenBg && wordCount <= 5 && lines >= 4) {
+        lineDiffPenalty = (lines - 3) * 0.48;
       }
 
       const score =
         sizeScore +
-        fillBalance * 0.26 +
+        fillBalance * 0.24 +
         autoBonus -
-        aspectMismatch * (isOpenBg ? 0.48 : 0.54) -
+        aspectMismatch * (isOpenBg ? 0.48 : 0.72) -
         skinnyPenalty -
         wideSingleLinePenalty -
         lineDiffPenalty;

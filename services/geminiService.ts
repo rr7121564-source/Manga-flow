@@ -1604,11 +1604,13 @@ export const matchOcrDialoguesWithScriptAI = async ({
               metrics.tokenOverlap >= (manualMode ? 0.18 : 0.25));
         } else if (maxLen >= 5) {
           isValidMatch =
-            metrics.simScore >= (manualMode ? 0.40 : 0.46) ||
-            (minLen >= 4 && metrics.containment >= (manualMode ? 0.70 : 0.78));
+            metrics.simScore >= (manualMode ? 0.34 : 0.46) ||
+            (minLen >= (manualMode ? 3 : 4) && metrics.containment >= (manualMode ? 0.54 : 0.78));
         } else {
-          // Very short vocalizations ("AH", "OH", "NO", "WAIT") must match very closely
-          isValidMatch = metrics.simScore >= (manualMode ? 0.58 : 0.66);
+          // Very short vocalizations ("AH", "OH", "NO", "WAIT", "WHAT") must match closely, with OCR-drop tolerance in manualMode
+          isValidMatch =
+            metrics.simScore >= (manualMode ? 0.46 : 0.66) ||
+            (manualMode && minLen >= 2 && metrics.containment >= 0.65);
         }
 
         if (!isValidMatch) continue;
@@ -1694,8 +1696,18 @@ export const matchOcrDialoguesWithScriptAI = async ({
         for (let i = 0; i < allocated.length; i++) {
           const m = allocated[i];
           const dupShort = isDuplicateShortLine(m.scriptPos);
-          const strongKeepThreshold = manualMode ? 0.68 : 0.84;
+          const strongKeepThreshold = manualMode ? 0.46 : 0.84;
           if (keptAnchors.has(i) || (!dupShort && m.simScore >= strongKeepThreshold)) {
+            resultMap.set(m.ocrId, m.scriptPos);
+            continue;
+          }
+
+          // In manualMode, keep local side-by-side swaps (e.g. RTL connected bubbles sorted LTR)
+          const hasCloseLocalNeighbor =
+            manualMode &&
+            ((i > 0 && Math.abs(allocated[i - 1].scriptPos - m.scriptPos) <= 2 && Math.abs(allocated[i - 1].ocrId - m.ocrId) <= 2) ||
+              (i < allocated.length - 1 && Math.abs(allocated[i + 1].scriptPos - m.scriptPos) <= 2 && Math.abs(allocated[i + 1].ocrId - m.ocrId) <= 2));
+          if (hasCloseLocalNeighbor && m.simScore >= 0.34) {
             resultMap.set(m.ocrId, m.scriptPos);
             continue;
           }
@@ -1715,25 +1727,25 @@ export const matchOcrDialoguesWithScriptAI = async ({
             const tightBracket = nextPos - prevPos <= Math.max(4, (nextAIdx - prevAIdx) + 2);
             if (tightBracket) {
               if (m.scriptPos <= prevPos || m.scriptPos >= nextPos) {
-                outOfOrder = true;
+                outOfOrder = !manualMode || m.simScore < 0.38 || Math.abs(m.scriptPos - prevPos) > 4;
               }
             } else {
-              const slack = dupShort ? (manualMode ? 1 : 0) : (manualMode ? 4 : 2);
+              const slack = dupShort ? (manualMode ? 4 : 0) : (manualMode ? 10 : 2);
               if (m.scriptPos < prevPos - slack || m.scriptPos > nextPos + slack) {
                 outOfOrder = true;
               }
             }
           } else if (prevAIdx !== -1) {
-            const span = Math.max(manualMode ? 10 : 6, (i - prevAIdx) * 3 + 4);
+            const span = Math.max(manualMode ? 18 : 6, (i - prevAIdx) * 3 + 4);
             const prevPos = allocated[prevAIdx].scriptPos;
-            if (m.scriptPos < prevPos - (dupShort ? 0 : 2) || m.scriptPos > prevPos + span) {
-              if (dupShort || m.simScore < (manualMode ? 0.62 : 0.72)) outOfOrder = true;
+            if (m.scriptPos < prevPos - (dupShort ? (manualMode ? 3 : 0) : 4) || m.scriptPos > prevPos + span) {
+              if (dupShort || m.simScore < (manualMode ? 0.44 : 0.72)) outOfOrder = true;
             }
           } else if (nextAIdx !== -1) {
-            const span = Math.max(manualMode ? 10 : 6, (nextAIdx - i) * 3 + 4);
+            const span = Math.max(manualMode ? 18 : 6, (nextAIdx - i) * 3 + 4);
             const nextPos = allocated[nextAIdx].scriptPos;
-            if (m.scriptPos > nextPos + (dupShort ? 0 : 2) || m.scriptPos < nextPos - span) {
-              if (dupShort || m.simScore < (manualMode ? 0.62 : 0.72)) outOfOrder = true;
+            if (m.scriptPos > nextPos + (dupShort ? (manualMode ? 3 : 0) : 4) || m.scriptPos < nextPos - span) {
+              if (dupShort || m.simScore < (manualMode ? 0.44 : 0.72)) outOfOrder = true;
             }
           }
 
@@ -1779,21 +1791,30 @@ export const matchOcrDialoguesWithScriptAI = async ({
               const metrics = computeOcrMatchMetrics(o.text, s.en);
               const maxLen = Math.max(metrics.normOcrLen, metrics.normScriptLen);
               const minLen = Math.min(metrics.normOcrLen, metrics.normScriptLen);
-              const inBracket = s.pos >= bracket.minPos - 1 && s.pos <= bracket.maxPos + 1;
+              const inBracket = s.pos >= bracket.minPos - 2 && s.pos <= bracket.maxPos + 2;
+              const nearAnyAnchor =
+                resultMap.size === 0 ||
+                Array.from(resultMap.values()).some((mPos) => Math.abs(mPos - s.pos) <= 12);
 
               let ok = false;
               if (metrics.exactNorm) {
-                ok = inBracket || !isDuplicateShortLine(s.pos);
+                ok = inBracket || !isDuplicateShortLine(s.pos) || nearAnyAnchor;
               } else if (inBracket && maxLen >= 8) {
                 ok =
-                  metrics.simScore >= 0.44 ||
-                  (minLen >= 5 && metrics.containment >= 0.68);
+                  metrics.simScore >= 0.34 ||
+                  (minLen >= 4 && metrics.containment >= 0.56);
               } else if (inBracket && maxLen >= 4) {
-                ok = metrics.simScore >= 0.56;
-              } else if (!inBracket && !isDuplicateShortLine(s.pos) && maxLen >= 10) {
                 ok =
-                  metrics.simScore >= 0.68 ||
-                  (minLen >= 8 && metrics.containment >= 0.85 && metrics.tokenOverlap >= 0.42);
+                  metrics.simScore >= 0.42 ||
+                  (minLen >= 2 && metrics.containment >= 0.60);
+              } else if (!inBracket && !isDuplicateShortLine(s.pos) && maxLen >= 8) {
+                ok =
+                  metrics.simScore >= 0.48 ||
+                  (minLen >= 5 && metrics.containment >= 0.72 && metrics.tokenOverlap >= 0.28);
+              } else if (!inBracket && nearAnyAnchor && maxLen >= 4) {
+                ok =
+                  metrics.simScore >= 0.52 ||
+                  (minLen >= 4 && metrics.containment >= 0.76);
               }
               if (!ok) continue;
 
@@ -1877,9 +1898,9 @@ export const matchOcrDialoguesWithScriptAI = async ({
                 const maxLen = Math.max(metrics.normOcrLen, metrics.normScriptLen);
                 const ok =
                   metrics.exactNorm ||
-                  (maxLen >= 8 && (metrics.simScore >= 0.30 || (minLen >= 5 && metrics.containment >= 0.56))) ||
-                  (maxLen >= 4 && metrics.simScore >= 0.42) ||
-                  metrics.simScore >= 0.58;
+                  (maxLen >= 8 && (metrics.simScore >= 0.28 || (minLen >= 4 && metrics.containment >= 0.52))) ||
+                  (maxLen >= 4 && (metrics.simScore >= 0.36 || (minLen >= 2 && metrics.containment >= 0.62))) ||
+                  metrics.simScore >= 0.48;
                 if (ok) {
                   retryScored.push({ ocrId: rm.ocrId, scriptPos: rm.scriptPos, score: metrics.simScore + metrics.containment * 0.25 });
                 }
@@ -1911,4 +1932,523 @@ export const matchOcrDialoguesWithScriptAI = async ({
 
   throw lastError || new Error('Failed to match OCR dialogues with script');
 };
+
+export interface MergedScriptSplitGroup {
+  scriptPos: number;
+  en: string;
+  tl: string;
+  bubbles: Array<{ ocrId: number; text: string }>;
+}
+
+export interface MergedScriptSplitResult {
+  scriptPos: number;
+  splits: Array<{ ocrId: number; translatedText: string }>;
+}
+
+export interface ResolveMergedResult {
+  updatedMatches: Map<number, number>;
+  overrideTextByOcrId: Map<number, string>;
+  splitGroupCount: number;
+  splitBubbleCount: number;
+}
+
+function getPartContainmentInScript(partText: string, scriptEn: string): number {
+  const compactPart = normalizeForOcrMatch(partText).replace(/\s+/g, '');
+  const compactScript = normalizeForOcrMatch(scriptEn).replace(/\s+/g, '');
+  if (!compactPart || !compactScript) return 0;
+  if (compactPart.length > compactScript.length * 1.15) return 0;
+  if (compactScript.includes(compactPart)) return 1;
+  if (compactPart.length < 4) return 0;
+  const n = compactPart.length >= 6 ? 3 : 2;
+  return computeContainment(compactPart, compactScript, n);
+}
+
+function removeMatchOnceFromCompact(haystack: string, needle: string): string {
+  if (!haystack || !needle) return haystack;
+  const exactIdx = haystack.indexOf(needle);
+  if (exactIdx !== -1) {
+    return haystack.slice(0, exactIdx) + ' ' + haystack.slice(exactIdx + needle.length);
+  }
+  return haystack;
+}
+
+function computeResidualContainment(candText: string, existingTexts: string[], scriptEn: string): number {
+  const compactCand = normalizeForOcrMatch(candText).replace(/\s+/g, '');
+  let residual = normalizeForOcrMatch(scriptEn).replace(/\s+/g, '');
+  if (!compactCand || !residual) return 0;
+
+  for (const ex of existingTexts) {
+    const compactEx = normalizeForOcrMatch(ex).replace(/\s+/g, '');
+    if (!compactEx) continue;
+    const before = residual;
+    residual = removeMatchOnceFromCompact(residual, compactEx);
+    // If exact removal failed, remove shared word tokens once
+    if (residual === before) {
+      const exWords = normalizeForOcrMatch(ex).split(' ').filter((w) => w.length >= 2);
+      for (const w of exWords) {
+        residual = removeMatchOnceFromCompact(residual, w);
+      }
+    }
+  }
+
+  const residualCompact = residual.replace(/\s+/g, '');
+  if (residualCompact.length < 2) return 0;
+  if (residualCompact.includes(compactCand)) return 1;
+  if (compactCand.length < 4) return 0;
+  const n = compactCand.length >= 6 ? 3 : 2;
+  return computeContainment(compactCand, residualCompact, n);
+}
+
+function buildDirectSplitMergedPrompt(groups: MergedScriptSplitGroup[]): string {
+  return `You are an expert Manga/Manhwa Scanlation Script Un-Merger.
+
+PROBLEM:
+Two or more connected speech bubbles contain SEPARATE dialogues ("bubbles"), but the translation script mistakenly MERGED them into ONE single line ("en" = original English, "tl" = translated dialogue).
+
+TASK:
+For each group in "groups":
+1. Align every bubble's OCR "text" to its exact corresponding portion of "en" (OCR may contain minor typos or broken spaces).
+2. Split "tl" (the translated dialogue) into exact, clean, non-overlapping natural segments — ONE "translatedText" for EACH bubble's "ocrId".
+3. CRITICAL RULES:
+   - Keep the EXACT wording, tone, and language of "tl" (do NOT invent a new translation when "tl" already contains the translation for that part).
+   - Never duplicate a sentence or phrase across two bubbles.
+   - Do NOT drop any words from "tl" — every part of "tl" should belong to its matching bubble.
+   - Preserve natural punctuation ("...", "?", "!", etc.) on each split segment.
+   - Output must include every "ocrId" from that group.
+
+INPUT GROUPS:
+${JSON.stringify(groups)}
+
+OUTPUT FORMAT:
+Return ONLY a JSON array:
+[
+  {
+    "scriptPos": number,
+    "splits": [
+      { "ocrId": number, "translatedText": string }
+    ]
+  }
+]
+No markdown, no explanation.`;
+}
+
+function parseSplitResultsFromText(rawText: string): MergedScriptSplitResult[] {
+  const cleaned = (rawText || '[]')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  let parsed: any[] = [];
+  try {
+    parsed = JSON.parse(cleaned || '[]');
+  } catch {
+    const arrMatch = cleaned.match(/\[[\s\S]*\]/);
+    if (arrMatch) {
+      try {
+        parsed = JSON.parse(arrMatch[0]);
+      } catch {
+        parsed = [];
+      }
+    }
+  }
+
+  return Array.isArray(parsed)
+    ? parsed
+        .filter((item) => item && typeof item.scriptPos === 'number' && Number.isInteger(item.scriptPos) && Array.isArray(item.splits))
+        .map((item) => ({
+          scriptPos: item.scriptPos,
+          splits: item.splits
+            .filter((s: any) => s && typeof s.ocrId === 'number' && Number.isInteger(s.ocrId) && typeof s.translatedText === 'string' && s.translatedText.trim().length > 0)
+            .map((s: any) => ({
+              ocrId: s.ocrId,
+              translatedText: s.translatedText.trim(),
+            })),
+        }))
+        .filter((item) => item.splits.length >= 2)
+    : [];
+}
+
+async function callDirectGeminiSplitMergedApi(
+  apiKey: string,
+  model: string,
+  groups: MergedScriptSplitGroup[]
+): Promise<MergedScriptSplitResult[]> {
+  const prompt = buildDirectSplitMergedPrompt(groups);
+  const candidateModels = Array.from(
+    new Set([model || PRIMARY_GEMINI_MODEL, PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL])
+  );
+
+  const runDirectFetch = async (targetModel: string, withJsonConfig: boolean) => {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const body: any = {
+      contents: [{ parts: [{ text: prompt }] }],
+      safetySettings: [
+        { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+        { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+      ],
+      ...(withJsonConfig
+        ? { generationConfig: { responseMimeType: 'application/json', temperature: 0 } }
+        : { generationConfig: { temperature: 0 } }),
+    };
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    const rawText = await res.text();
+    let json: any = {};
+    try {
+      json = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      const err = new Error(rawText || `HTTP ${res.status}`);
+      (err as any).status = res.status;
+      throw err;
+    }
+
+    if (!res.ok || json?.error) {
+      const err = new Error(json?.error?.message || `HTTP ${res.status}`);
+      (err as any).status = res.status;
+      throw err;
+    }
+
+    const outText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+    return parseSplitResultsFromText(outText);
+  };
+
+  let lastErr: any = null;
+  for (let mi = 0; mi < candidateModels.length; mi++) {
+    const candidateModel = candidateModels[mi];
+    try {
+      return await runDirectFetch(candidateModel, true);
+    } catch (err: any) {
+      lastErr = err;
+      if (isInvalidKeyError(err) || isRateLimitError(err)) {
+        throw err;
+      }
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('invalid') || msg.includes('400') || msg.includes('mime') || msg.includes('safety')) {
+        try {
+          return await runDirectFetch(candidateModel, false);
+        } catch (retryErr: any) {
+          lastErr = retryErr;
+          if (isInvalidKeyError(retryErr) || isRateLimitError(retryErr)) {
+            throw retryErr;
+          }
+        }
+      }
+      if (mi < candidateModels.length - 1 || isHighDemandOrOverloadError(lastErr)) {
+        console.warn(`Direct Gemini split-merged failed on ${candidateModel}, trying fallback:`, lastErr?.message || lastErr);
+      }
+    }
+  }
+  throw lastErr;
+}
+
+/**
+ * Detects cases where 2+ separately marked connected bubbles on the same page
+ * belong to ONE mistakenly merged line in the script, then asks Gemini to split
+ * the translated (TL) line cleanly into exact non-overlapping bubble segments.
+ */
+export const resolveMergedScriptDialoguesAI = async ({
+  ocrDialogues,
+  scriptLines,
+  matchedMap,
+}: {
+  ocrDialogues: OcrMatchInputItem[];
+  scriptLines: ScriptLine[];
+  matchedMap: Map<number, number> | null;
+}): Promise<ResolveMergedResult> => {
+  const updatedMatches = new Map<number, number>(matchedMap ? matchedMap.entries() : []);
+  const overrideTextByOcrId = new Map<number, string>();
+
+  const emptyResult: ResolveMergedResult = {
+    updatedMatches,
+    overrideTextByOcrId,
+    splitGroupCount: 0,
+    splitBubbleCount: 0,
+  };
+
+  const validKeys = getRotatedApiKeys(0);
+  const nonEmptyKeys = validKeys.filter(Boolean);
+  if (nonEmptyKeys.length === 0) return emptyResult;
+  if (!ocrDialogues || ocrDialogues.length < 2 || !scriptLines || scriptLines.length === 0) {
+    return emptyResult;
+  }
+
+  const hasAnyLText = scriptLines.some((line) => Boolean(line.lText && line.lText.trim()));
+  const lStartRegex = /^(?:(?:L|O)\s*(?:_?\d+\s*[:._=-]?|[:._=-])|(?:RAW|ORIGINAL|ORIG|SRC|SOURCE|ENG|EN|LITERAL)\s*(?:_?\d*)?\s*[:._=-])/i;
+
+  const scriptByPos = new Map<number, { pos: number; en: string; tl: string; compactEn: string }>();
+  scriptLines.forEach((line, idx) => {
+    const pos = idx + 1;
+    const rawL = line.lText ? line.lText.trim() : '';
+    const rawMain = line.text ? line.text.trim() : '';
+    let en = '';
+    if (rawL) {
+      en = cleanEnglishLOnly(rawL);
+    } else if (rawMain && lStartRegex.test(rawMain)) {
+      en = cleanEnglishLOnly(rawMain);
+    } else if (!hasAnyLText && rawMain) {
+      en = cleanEnglishLOnly(rawMain);
+    }
+    const tl = rawMain || en;
+    const compactEn = normalizeForOcrMatch(en).replace(/\s+/g, '');
+    if (en && tl && compactEn.length >= 6) {
+      scriptByPos.set(pos, { pos, en, tl, compactEn });
+    }
+  });
+
+  if (scriptByPos.size === 0) return emptyResult;
+
+  const ocrById = new Map(ocrDialogues.map((o) => [o.id, o]));
+  const unmatchedIds = ocrDialogues
+    .filter((o) => !updatedMatches.has(o.id) && (o.text || '').trim().length > 0)
+    .map((o) => o.id);
+
+  if (unmatchedIds.length === 0) return emptyResult;
+
+  // Build candidate merged groups strictly on the same page
+  const groupMembersByScriptPos = new Map<number, number[]>();
+  const usedScriptPositions = new Set<number>(updatedMatches.values());
+  const assignedUnmatched = new Set<number>();
+
+  // Case A: An already-matched bubble on the same page + 1 or more unmatched bubbles belonging to the SAME merged script line
+  const matchedByScriptPos = new Map<number, number[]>();
+  for (const [oId, sPos] of updatedMatches.entries()) {
+    const arr = matchedByScriptPos.get(sPos) || [];
+    arr.push(oId);
+    matchedByScriptPos.set(sPos, arr);
+  }
+
+  for (const uId of unmatchedIds) {
+    const uItem = ocrById.get(uId);
+    if (!uItem) continue;
+    const compactU = normalizeForOcrMatch(uItem.text).replace(/\s+/g, '');
+    if (compactU.length < 2) continue;
+
+    let bestCandidate: { scriptPos: number; score: number } | null = null;
+
+    for (const [sPos, mIds] of matchedByScriptPos.entries()) {
+      const sItem = scriptByPos.get(sPos);
+      if (!sItem) continue;
+
+      const samePageIds = mIds.filter((id) => ocrById.get(id)?.page === uItem.page);
+      if (samePageIds.length === 0) continue;
+
+      // Require nearby reading order on the same page
+      const minDist = Math.min(...samePageIds.map((id) => Math.abs(id - uId)));
+      if (minDist > 5) continue;
+
+      // Don't attach if script line is too short to realistically hold multiple bubbles
+      const existingGroupIds = Array.from(new Set([...samePageIds, ...(groupMembersByScriptPos.get(sPos) || [])]));
+      const existingTexts = existingGroupIds.map((id) => ocrById.get(id)?.text || '').filter(Boolean);
+      const existingCompactLen = existingTexts.reduce(
+        (sum, t) => sum + normalizeForOcrMatch(t).replace(/\s+/g, '').length,
+        0
+      );
+      if (sItem.compactEn.length < existingCompactLen + Math.max(2, Math.floor(compactU.length * 0.45))) {
+        continue;
+      }
+
+      // Check containment of U in the full script line AND in the residual uncovered part
+      const fullContain = getPartContainmentInScript(uItem.text, sItem.en);
+      const minFullContain = compactU.length >= 4 ? 0.56 : 1;
+      if (fullContain < minFullContain) continue;
+
+      const residualContain = computeResidualContainment(uItem.text, existingTexts, sItem.en);
+      const minResidualContain = compactU.length >= 4 ? 0.54 : 1;
+      if (residualContain < minResidualContain) continue;
+
+      const sortedCombined = [...existingGroupIds, uId].sort((a, b) => a - b);
+      const combinedText = sortedCombined.map((id) => ocrById.get(id)?.text || '').join(' ');
+      const existingCombinedText = [...existingGroupIds].sort((a, b) => a - b).map((id) => ocrById.get(id)?.text || '').join(' ');
+      const baseMetrics = computeOcrMatchMetrics(existingCombinedText, sItem.en);
+      const newMetrics = computeOcrMatchMetrics(combinedText, sItem.en);
+
+      // Must genuinely improve match against the merged script line
+      if (newMetrics.simScore < baseMetrics.simScore + 0.03 && newMetrics.containment < baseMetrics.containment + 0.04 && newMetrics.simScore < 0.72) {
+        continue;
+      }
+
+      const rankScore =
+        residualContain * 0.45 +
+        fullContain * 0.25 +
+        (newMetrics.simScore - baseMetrics.simScore) * 0.6 +
+        Math.max(0, 5 - minDist) * 0.04;
+
+      if (!bestCandidate || rankScore > bestCandidate.score) {
+        bestCandidate = { scriptPos: sPos, score: rankScore };
+      }
+    }
+
+    if (bestCandidate) {
+      const baseIds = matchedByScriptPos.get(bestCandidate.scriptPos) || [];
+      const existing = groupMembersByScriptPos.get(bestCandidate.scriptPos) || [...baseIds];
+      if (!existing.includes(uId)) existing.push(uId);
+      groupMembersByScriptPos.set(bestCandidate.scriptPos, existing);
+      assignedUnmatched.add(uId);
+    }
+  }
+
+  // Case B: 2+ unmatched bubbles on the same page sharing ONE unused script line
+  const remainingUnmatched = unmatchedIds.filter((id) => !assignedUnmatched.has(id));
+  if (remainingUnmatched.length >= 2) {
+    const byPage = new Map<string, number[]>();
+    for (const id of remainingUnmatched) {
+      const page = ocrById.get(id)?.page || '';
+      const arr = byPage.get(page) || [];
+      arr.push(id);
+      byPage.set(page, arr);
+    }
+
+    for (const [, pageIds] of byPage.entries()) {
+      pageIds.sort((a, b) => a - b);
+      if (pageIds.length < 2) continue;
+
+      for (const [sPos, sItem] of scriptByPos.entries()) {
+        if (usedScriptPositions.has(sPos) || groupMembersByScriptPos.has(sPos)) continue;
+        if (sItem.compactEn.length < 10) continue;
+
+        const matchingParts: number[] = [];
+        const pickedTexts: string[] = [];
+        for (const uId of pageIds) {
+          if (assignedUnmatched.has(uId)) continue;
+          const uItem = ocrById.get(uId);
+          if (!uItem) continue;
+          const compactU = normalizeForOcrMatch(uItem.text).replace(/\s+/g, '');
+          if (compactU.length < 2 || compactU.length >= sItem.compactEn.length * 0.92) continue;
+          if (matchingParts.length > 0 && uId - matchingParts[matchingParts.length - 1] > 5) continue;
+
+          const fullContain = getPartContainmentInScript(uItem.text, sItem.en);
+          if (fullContain < (compactU.length >= 4 ? 0.56 : 1)) continue;
+          const residualContain = computeResidualContainment(uItem.text, pickedTexts, sItem.en);
+          if (residualContain < (compactU.length >= 4 ? 0.54 : 1)) continue;
+
+          matchingParts.push(uId);
+          pickedTexts.push(uItem.text);
+        }
+
+        if (matchingParts.length >= 2) {
+          const combinedText = pickedTexts.join(' ');
+          const combinedMetrics = computeOcrMatchMetrics(combinedText, sItem.en);
+          if (combinedMetrics.simScore >= 0.55 || combinedMetrics.containment >= 0.74) {
+            groupMembersByScriptPos.set(sPos, matchingParts);
+            usedScriptPositions.add(sPos);
+            matchingParts.forEach((id) => assignedUnmatched.add(id));
+          }
+        }
+      }
+    }
+  }
+
+  const groups: MergedScriptSplitGroup[] = [];
+  for (const [sPos, ids] of groupMembersByScriptPos.entries()) {
+    const uniqueSortedIds = Array.from(new Set(ids)).sort((a, b) => a - b);
+    if (uniqueSortedIds.length < 2) continue;
+    const sItem = scriptByPos.get(sPos);
+    if (!sItem) continue;
+    const bubbles = uniqueSortedIds
+      .map((id) => ({ ocrId: id, text: (ocrById.get(id)?.text || '').trim() }))
+      .filter((b) => b.text.length > 0);
+    if (bubbles.length >= 2) {
+      groups.push({
+        scriptPos: sPos,
+        en: sItem.en,
+        tl: sItem.tl,
+        bubbles,
+      });
+    }
+  }
+
+  if (groups.length === 0) return emptyResult;
+
+  const selectedModel = PRIMARY_GEMINI_MODEL;
+  let splitResults: MergedScriptSplitResult[] = [];
+
+  for (let attempt = 0; attempt < Math.max(validKeys.length, 2); attempt++) {
+    const keyToUse = validKeys[attempt % validKeys.length];
+    try {
+      await waitForKeyDelay(keyToUse, 400);
+      try {
+        const res = await fetch('/api/gemini/split-merged-dialogues', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            groups,
+            model: selectedModel,
+            apiKey: keyToUse,
+            apiKeys: nonEmptyKeys,
+          }),
+        });
+        const rawResText = await res.text();
+        let data: any = {};
+        try {
+          data = rawResText ? JSON.parse(rawResText) : {};
+        } catch {
+          const err = new Error(rawResText || `HTTP ${res.status}`);
+          (err as any).status = res.status;
+          throw err;
+        }
+        if (!res.ok) {
+          const err = new Error(data?.error || `HTTP ${res.status}: Failed to split merged dialogues`);
+          (err as any).status = res.status;
+          throw err;
+        }
+        markApiKeySuccess(keyToUse);
+        splitResults = Array.isArray(data.results) ? data.results : [];
+      } catch (serverErr: any) {
+        markApiKeyFailure(keyToUse, serverErr);
+        console.warn('Backend /api/gemini/split-merged-dialogues failed, trying direct Gemini fallback:', serverErr);
+        splitResults = await callDirectGeminiSplitMergedApi(keyToUse, selectedModel, groups);
+        markApiKeySuccess(keyToUse);
+      }
+      break;
+    } catch (err) {
+      markApiKeyFailure(keyToUse, err);
+      if (attempt < Math.max(validKeys.length, 2) - 1) {
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+  }
+
+  let splitGroupCount = 0;
+  let splitBubbleCount = 0;
+  const groupByScriptPos = new Map(groups.map((g) => [g.scriptPos, g]));
+
+  for (const res of splitResults) {
+    const group = groupByScriptPos.get(res.scriptPos);
+    if (!group) continue;
+    const validIds = new Set(group.bubbles.map((b) => b.ocrId));
+    const seenIds = new Set<number>();
+    const cleanSplits = res.splits.filter((s) => {
+      if (!validIds.has(s.ocrId) || seenIds.has(s.ocrId)) return false;
+      const text = (s.translatedText || '').trim();
+      if (!text) return false;
+      seenIds.add(s.ocrId);
+      return true;
+    });
+
+    if (cleanSplits.length < 2) continue;
+
+    for (const s of cleanSplits) {
+      updatedMatches.set(s.ocrId, group.scriptPos);
+      overrideTextByOcrId.set(s.ocrId, s.translatedText.trim());
+    }
+    splitGroupCount++;
+    splitBubbleCount += cleanSplits.length;
+  }
+
+  return {
+    updatedMatches,
+    overrideTextByOcrId,
+    splitGroupCount,
+    splitBubbleCount,
+  };
+};
+
 

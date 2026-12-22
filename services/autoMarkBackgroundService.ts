@@ -581,6 +581,7 @@ export const startAutoMarkAllChapters = async ({
             }
             const currentPageDrawings = [...(baseDrawings[pageName] || [])];
             const currentPageTexts = [...(basePlacedTexts[pageName] || [])];
+            const preExistingTextIds = new Set(currentPageTexts.map((t) => t.id));
             const remainingMarkers: BubbleSelection[] = [];
             let pageTextsModified = false;
 
@@ -673,27 +674,48 @@ export const startAutoMarkAllChapters = async ({
                   ? cleanedPatch.cleanType === 'text-cluster'
                   : markerMeta?.isInsideBubble === false;
                 const bi = cleanedPatch?.bubbleInterior;
+                const pageAspect = cleanedPatch?.pageAspectRatio || 1.4;
+                const siblingMarkers = markers.filter((m) => m.id !== marker.id);
+                const biDriftedToSibling =
+                  bi &&
+                  siblingMarkers.some((other) => {
+                    const dSelf = Math.hypot(bi.centerX - marker.x, (bi.centerY - marker.y) * pageAspect);
+                    const dOther = Math.hypot(bi.centerX - other.x, (bi.centerY - other.y) * pageAspect);
+                    return dOther < dSelf * 1.08;
+                  });
                 const interiorNearMarker =
                   bi &&
+                  !biDriftedToSibling &&
                   Math.abs(bi.centerX - marker.x) <= Math.max(14, bi.widthPct * 0.72) &&
                   Math.abs(bi.centerY - marker.y) <= Math.max(12, bi.heightPct * 0.72)
                     ? bi
                     : null;
                 let posX = interiorNearMarker ? interiorNearMarker.centerX : marker.x;
                 const posY = interiorNearMarker ? interiorNearMarker.centerY : marker.y;
-                const targetW = interiorNearMarker
+                let targetW = interiorNearMarker
                   ? (!isOpenBg
                     ? Math.max(8, Math.min(84, interiorNearMarker.widthPct))
                     : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : 0))
                   : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
-                const targetH = interiorNearMarker
+                let targetH = interiorNearMarker
                   ? (!isOpenBg
                     ? Math.max(4.5, Math.min(72, interiorNearMarker.heightPct))
                     : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : 0))
                   : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
 
+                for (const other of siblingMarkers) {
+                  const dxPair = Math.abs(other.x - posX);
+                  const dyPair = Math.abs(other.y - posY);
+                  if (dyPair * pageAspect < 16 && dxPair > 4 && dxPair < targetW * 1.1) {
+                    targetW = Math.max(7, Math.min(targetW, dxPair * 0.92));
+                  }
+                  if (dxPair < 16 && dyPair > 2 && dyPair < targetH * 1.1) {
+                    targetH = Math.max(4, Math.min(targetH, dyPair * 0.92));
+                  }
+                }
+
                 const alreadyHasDialogue = currentPageTexts.some(
-                  (t) => !t.isShape && Math.hypot(t.x - posX, t.y - posY) < 4.2
+                  (t) => !t.isShape && preExistingTextIds.has(t.id) && Math.hypot(t.x - posX, t.y - posY) < 2.8
                 );
 
                 if (!alreadyHasDialogue) {

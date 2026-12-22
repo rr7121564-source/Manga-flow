@@ -1489,8 +1489,17 @@ function consolidateHorizontalLines(
       const overlapX = Math.max(0, Math.min(ln.x1, u.x1) - Math.max(ln.x0, u.x0));
       const overlapY = Math.max(0, Math.min(ln.y1, u.y1) - Math.max(ln.y0, u.y0));
       const minArea = Math.min(ln.w * ln.h, u.w * u.h);
+      const overlapRatio = (overlapX * overlapY) / Math.max(1, minArea);
+      if (
+        ln.freeOwnerId !== undefined &&
+        u.freeOwnerId !== undefined &&
+        ln.freeOwnerId !== u.freeOwnerId &&
+        overlapRatio < 0.72
+      ) {
+        return false;
+      }
       return (
-        (overlapX * overlapY) / Math.max(1, minArea) > 0.4 ||
+        overlapRatio > 0.4 ||
         (Math.abs(ln.cx - u.cx) < Math.max(ln.h, u.h) * 0.9 &&
           Math.abs(ln.cy - u.cy) < Math.max(ln.h, u.h) * 0.65)
       );
@@ -1531,6 +1540,13 @@ function consolidateHorizontalLines(
         return false;
       }
       if ((row.bubbleOwnerId !== undefined) !== (seg.bubbleOwnerId !== undefined)) {
+        return false;
+      }
+      if (
+        row.freeOwnerId !== undefined &&
+        seg.freeOwnerId !== undefined &&
+        row.freeOwnerId !== seg.freeOwnerId
+      ) {
         return false;
       }
 
@@ -2674,7 +2690,14 @@ export interface ManualMarkerOcrResult {
  */
 export async function ocrTextAtManualMarkersOnPage(
   imageSrc: string,
-  markers: Array<{ id: string; x: number; y: number; width?: number; height?: number }>,
+  markers: Array<{
+    id: string;
+    x: number;
+    y: number;
+    width?: number;
+    height?: number;
+    cropRect?: { x: number; y: number; w: number; h: number };
+  }>,
   onProgress?: (pct: number) => void,
   shouldCancel?: () => boolean
 ): Promise<ManualMarkerOcrResult[]> {
@@ -2728,9 +2751,16 @@ export async function ocrTextAtManualMarkersOnPage(
       my: Math.max(0, Math.min(targetH - 1, (m.y / 100) * targetH)),
     }));
 
-    // Build generous merged vertical bands covering user-placed markers (even when placed above/below/around text)
+    const rectMarkers = markerPts.filter(
+      (mp) => mp.marker.cropRect && mp.marker.cropRect.w > 0.5 && mp.marker.cropRect.h > 0.2
+    );
+    const freeMarkers = markerPts.filter(
+      (mp) => !(mp.marker.cropRect && mp.marker.cropRect.w > 0.5 && mp.marker.cropRect.h > 0.2)
+    );
+
+    // Build generous merged vertical bands ONLY for non-rect markers
     const bandPadY = Math.max(185, Math.min(340, Math.round(targetW * 0.34)));
-    const rawBands = markerPts
+    const rawBands = freeMarkers
       .map((mp) => ({
         start: Math.max(0, Math.floor(mp.my - bandPadY)),
         end: Math.min(targetH, Math.ceil(mp.my + bandPadY)),
@@ -2826,7 +2856,6 @@ export async function ocrTextAtManualMarkersOnPage(
       targetMarkers: typeof markerPts,
       relaxedAssign: boolean
     ) => {
-      const consolidated = consolidateHorizontalLines(pool, lum, targetW, targetH);
       const maxAssignDx = relaxedAssign ? targetW * 0.48 : targetW * 0.40;
       const maxAssignDy = relaxedAssign
         ? Math.max(230, targetW * 0.36)
@@ -2834,6 +2863,31 @@ export async function ocrTextAtManualMarkersOnPage(
       const maxSeedDist = relaxedAssign
         ? Math.max(235, targetW * 0.34)
         : Math.max(205, targetW * 0.29);
+
+      // Pre-tag raw lines with their closest marker BEFORE horizontal consolidation so
+      // two side-by-side connected bubbles with 2 markers NEVER merge into ONE OCR line!
+      const preTaggedPool = targetMarkers.length >= 2
+        ? pool.map((ln) => {
+            let bestIdx = -1;
+            let bestDist = Infinity;
+            for (const mp of targetMarkers) {
+              const insideX = mp.mx >= ln.x0 - 16 && mp.mx <= ln.x1 + 16;
+              const insideY = mp.my >= ln.y0 - 16 && mp.my <= ln.y1 + 16;
+              const dxEdge = mp.mx < ln.x0 ? ln.x0 - mp.mx : mp.mx > ln.x1 ? mp.mx - ln.x1 : 0;
+              const dyEdge = mp.my < ln.y0 ? ln.y0 - mp.my : mp.my > ln.y1 ? mp.my - ln.y1 : 0;
+              if (!insideX && dxEdge > maxAssignDx) continue;
+              if (!insideY && dyEdge > maxAssignDy) continue;
+              const dist = insideX && insideY ? 0 : Math.hypot(dxEdge * 0.9, dyEdge * 1.05);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = mp.idx;
+              }
+            }
+            return bestIdx !== -1 ? { ...ln, freeOwnerId: bestIdx } : { ...ln };
+          })
+        : pool;
+
+      const consolidated = consolidateHorizontalLines(preTaggedPool, lum, targetW, targetH);
 
       const assignedByMarker = new Map<number, TextLineBox[]>();
       for (const ln of consolidated) {
@@ -2914,10 +2968,147 @@ export async function ocrTextAtManualMarkersOnPage(
       return selected;
     };
 
-    const selectedLinesByMarker = clusterLinesForMarkers(allDetectedLines, markerPts, false);
+    const selectedLinesByMarker =
+      freeMarkers.length > 0
+        ? clusterLinesForMarkers(allDetectedLines, freeMarkers, false)
+        : new Map<number, TextLineBox[]>();
 
-    // Pass 2 (Rescue): Any marker with 0 detected lines gets a focused, upscaled, relaxed DBNet scan (+ inverted scan on dark bg)
-    const missingMarkers = markerPts.filter((mp) => (selectedLinesByMarker.get(mp.idx)?.length || 0) === 0);
+    // Strict Rectangle OCR: for markers with cropRect, scan ONLY inside that exact rectangle!
+    if (rectMarkers.length > 0 && !shouldCancel?.()) {
+      const rectCanvas = document.createElement('canvas');
+      for (let rIdx = 0; rIdx < rectMarkers.length; rIdx++) {
+        if (shouldCancel?.()) return [];
+        const mp = rectMarkers[rIdx];
+        const cr = mp.marker.cropRect!;
+        const padPx = 3;
+        const rx0 = Math.max(0, Math.floor((cr.x / 100) * targetW) - padPx);
+        const ry0 = Math.max(0, Math.floor((cr.y / 100) * targetH) - padPx);
+        const rx1 = Math.min(targetW, Math.ceil(((cr.x + cr.w) / 100) * targetW) + padPx);
+        const ry1 = Math.min(targetH, Math.ceil(((cr.y + cr.h) / 100) * targetH) + padPx);
+        const cropW = rx1 - rx0;
+        const cropH = ry1 - ry0;
+        if (cropW < 12 || cropH < 10) continue;
+
+        const strictMinX = Math.max(0, (cr.x / 100) * targetW - 2);
+        const strictMaxX = Math.min(targetW, ((cr.x + cr.w) / 100) * targetW + 2);
+        const strictMinY = Math.max(0, (cr.y / 100) * targetH - 2);
+        const strictMaxY = Math.min(targetH, ((cr.y + cr.h) / 100) * targetH + 2);
+
+        // Upscale small tight rectangles so DBNet reads even single short words sharply
+        const maxSide = Math.max(cropW, cropH);
+        const upscale = maxSide < 220 ? 2.0 : maxSide < 420 ? 1.5 : 1.15;
+        rectCanvas.width = Math.max(32, Math.round((cropW * upscale) / 32) * 32);
+        rectCanvas.height = Math.max(32, Math.round((cropH * upscale) / 32) * 32);
+        const rCtx = rectCanvas.getContext('2d', { willReadFrequently: true });
+        if (!rCtx) continue;
+        rCtx.drawImage(fullCanvas, rx0, ry0, cropW, cropH, 0, 0, rectCanvas.width, rectCanvas.height);
+
+        const runRectDb = async (canvasEl: HTMLCanvasElement) => {
+          const { tensor, netW, netH, scaleX, scaleY } = canvasToDbNetTensor(canvasEl);
+          const results = await detSession.run({ [detInputName]: tensor });
+          const outTensor = results[detOutputName];
+          if (!outTensor || !outTensor.data) return [];
+          return extractLineBoxesFromDbNetMap(
+            outTensor.data as Float32Array,
+            netW,
+            netH,
+            scaleX * (cropW / canvasEl.width),
+            scaleY * (cropH / canvasEl.height),
+            ry0,
+            lum,
+            sat,
+            targetW,
+            targetH,
+            { relaxed: true, tileLeftOffset: rx0 }
+          );
+        };
+
+        let found = await runRectDb(rectCanvas);
+        if (shouldCancel?.()) return [];
+
+        if (found.length === 0) {
+          const rImg = rCtx.getImageData(0, 0, rectCanvas.width, rectCanvas.height);
+          const d = rImg.data;
+          let sumLum = 0;
+          let samples = 0;
+          for (let i = 0; i < d.length; i += 64) {
+            sumLum += (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+            samples++;
+          }
+          const avgLum = samples > 0 ? sumLum / samples : 180;
+          if (avgLum < 160) {
+            for (let i = 0; i < d.length; i += 4) {
+              d[i] = 255 - d[i];
+              d[i + 1] = 255 - d[i + 1];
+              d[i + 2] = 255 - d[i + 2];
+            }
+            rCtx.putImageData(rImg, 0, 0);
+            found = await runRectDb(rectCanvas);
+            if (shouldCancel?.()) return [];
+            for (const f of found) f.isDarkBg = true;
+          }
+        }
+
+        // Keep strictly lines centered inside this user-adjusted rectangle & clip box edges to it
+        const strictlyInside: TextLineBox[] = [];
+        for (const ln of found) {
+          if (ln.cx < strictMinX || ln.cx > strictMaxX || ln.cy < strictMinY || ln.cy > strictMaxY) {
+            continue;
+          }
+          const cx0 = Math.max(strictMinX, ln.x0);
+          const cy0 = Math.max(strictMinY, ln.y0);
+          const cx1 = Math.min(strictMaxX, ln.x1);
+          const cy1 = Math.min(strictMaxY, ln.y1);
+          if (cx1 - cx0 < 3 || cy1 - cy0 < 3) continue;
+          strictlyInside.push({
+            ...ln,
+            x0: cx0,
+            y0: cy0,
+            x1: cx1,
+            y1: cy1,
+            w: cx1 - cx0,
+            h: cy1 - cy0,
+            cx: (cx0 + cx1) / 2,
+            cy: (cy0 + cy1) / 2,
+            freeOwnerId: mp.idx,
+          });
+        }
+
+        if (strictlyInside.length > 0) {
+          const consolidated = consolidateHorizontalLines(strictlyInside, lum, targetW, targetH);
+          const ordered = sortReadingOrder(consolidated);
+          for (const ol of ordered) ol.freeOwnerId = mp.idx;
+          selectedLinesByMarker.set(mp.idx, ordered);
+        } else {
+          // Last-resort direct crop fallback: if DBNet found no boxes inside a tight single-word rect, pass the rect itself to PP-OCRv4
+          const rawCropBox: TextLineBox = {
+            x0: strictMinX,
+            y0: strictMinY,
+            x1: strictMaxX,
+            y1: strictMaxY,
+            w: strictMaxX - strictMinX,
+            h: strictMaxY - strictMinY,
+            cx: (strictMinX + strictMaxX) / 2,
+            cy: (strictMinY + strictMaxY) / 2,
+            score: 0.5,
+            isDarkBg: false,
+            isInsideBubble: true,
+            bgUniformity: 1,
+            colorRatio: 0,
+            recognizedText: '',
+            recConfidence: 0,
+            freeOwnerId: mp.idx,
+          };
+          if (rawCropBox.w >= 14 && rawCropBox.h >= 10 && rawCropBox.h <= 140) {
+            selectedLinesByMarker.set(mp.idx, [rawCropBox]);
+          }
+        }
+        onProgress?.(34 + Math.round(((rIdx + 1) / Math.max(1, rectMarkers.length)) * 28));
+      }
+    }
+
+    // Pass 2 (Rescue): Any non-rect marker with 0 detected lines gets a focused, upscaled, relaxed DBNet scan (+ inverted scan on dark bg)
+    const missingMarkers = freeMarkers.filter((mp) => (selectedLinesByMarker.get(mp.idx)?.length || 0) === 0);
     if (missingMarkers.length > 0 && !shouldCancel?.()) {
       const rescueLines: TextLineBox[] = [];
       const rescueCanvas = document.createElement('canvas');

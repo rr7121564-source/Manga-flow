@@ -1010,6 +1010,7 @@ export interface CleanKnownRegion {
   height?: number;
   isInsideBubble?: boolean;
   lineBoxes?: Array<{ x: number; y: number; width: number; height: number }>;
+  clipRect?: { x: number; y: number; w: number; h: number };
 }
 
 export interface CleanedBubblePatch {
@@ -1063,6 +1064,91 @@ function loadCleanSourceImage(imageUrl: string): Promise<HTMLImageElement | null
   });
 }
 
+const clipCleanedPatchToRect = async (
+  patch: CleanedBubblePatch | null,
+  clipRect?: { x: number; y: number; w: number; h: number }
+): Promise<CleanedBubblePatch | null> => {
+  if (!patch || !clipRect) return patch;
+  const cx0 = Math.max(0, Math.min(100, clipRect.x));
+  const cy0 = Math.max(0, Math.min(100, clipRect.y));
+  const cx1 = Math.max(cx0, Math.min(100, clipRect.x + clipRect.w));
+  const cy1 = Math.max(cy0, Math.min(100, clipRect.y + clipRect.h));
+  if (cx1 - cx0 < 0.2 || cy1 - cy0 < 0.1) return null;
+
+  const px0 = patch.rect.x;
+  const py0 = patch.rect.y;
+  const px1 = patch.rect.x + patch.rect.w;
+  const py1 = patch.rect.y + patch.rect.h;
+
+  const ix0 = Math.max(px0, cx0);
+  const iy0 = Math.max(py0, cy0);
+  const ix1 = Math.min(px1, cx1);
+  const iy1 = Math.min(py1, cy1);
+  if (ix1 <= ix0 || iy1 <= iy0) return null;
+
+  const clampInterior = (p: CleanedBubblePatch): CleanedBubblePatch => {
+    if (!p.bubbleInterior) return p;
+    const midX = (cx0 + cx1) * 0.5;
+    const midY = (cy0 + cy1) * 0.5;
+    const rw = cx1 - cx0;
+    const rh = cy1 - cy0;
+    const biX = Math.max(cx0 + rw * 0.12, Math.min(cx1 - rw * 0.12, p.bubbleInterior.centerX));
+    const biY = Math.max(cy0 + rh * 0.12, Math.min(cy1 - rh * 0.12, p.bubbleInterior.centerY));
+    return {
+      ...p,
+      bubbleInterior: {
+        centerX: Number((Number.isFinite(biX) ? biX : midX).toFixed(4)),
+        centerY: Number((Number.isFinite(biY) ? biY : midY).toFixed(4)),
+        widthPct: Number(Math.max(4, Math.min(rw * 0.94, p.bubbleInterior.widthPct)).toFixed(4)),
+        heightPct: Number(Math.max(2, Math.min(rh * 0.94, p.bubbleInterior.heightPct)).toFixed(4)),
+      },
+    };
+  };
+
+  // Already fully inside clipRect
+  if (px0 >= cx0 - 0.05 && py0 >= cy0 - 0.05 && px1 <= cx1 + 0.05 && py1 <= cy1 + 0.05) {
+    return clampInterior(patch);
+  }
+
+  const patchImg = await new Promise<HTMLImageElement | null>((resolve) => {
+    const pImg = new Image();
+    pImg.onload = () => resolve(pImg);
+    pImg.onerror = () => resolve(null);
+    pImg.src = patch.patchDataUrl;
+  });
+  if (!patchImg || !patchImg.naturalWidth || !patchImg.naturalHeight) {
+    return clampInterior(patch);
+  }
+
+  const iw = patchImg.naturalWidth;
+  const ih = patchImg.naturalHeight;
+  const sx = Math.max(0, Math.floor(((ix0 - px0) / Math.max(0.0001, patch.rect.w)) * iw));
+  const sy = Math.max(0, Math.floor(((iy0 - py0) / Math.max(0.0001, patch.rect.h)) * ih));
+  const sx1 = Math.min(iw, Math.ceil(((ix1 - px0) / Math.max(0.0001, patch.rect.w)) * iw));
+  const sy1 = Math.min(ih, Math.ceil(((iy1 - py0) / Math.max(0.0001, patch.rect.h)) * ih));
+  const sw = sx1 - sx;
+  const sh = sy1 - sy;
+  if (sw < 2 || sh < 2) return null;
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = sw;
+  outCanvas.height = sh;
+  const outCtx = outCanvas.getContext('2d');
+  if (!outCtx) return clampInterior(patch);
+  outCtx.drawImage(patchImg, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  return clampInterior({
+    ...patch,
+    patchDataUrl: outCanvas.toDataURL('image/png'),
+    rect: {
+      x: ix0,
+      y: iy0,
+      w: ix1 - ix0,
+      h: iy1 - iy0,
+    },
+  });
+};
+
 export const cleanBubbleAtPoint = async (
   imageUrl: string,
   clickXPercent: number,
@@ -1072,7 +1158,8 @@ export const cleanBubbleAtPoint = async (
   const img = await loadCleanSourceImage(imageUrl);
   if (!img) return null;
 
-  return new Promise((resolve) => {
+  const clipRect = knownRegion?.clipRect;
+  const rawResult = await new Promise<CleanedBubblePatch | null>((resolve) => {
     {
       try {
         const natW = img.naturalWidth || img.width;
@@ -1085,23 +1172,34 @@ export const cleanBubbleAtPoint = async (
         const tapNatX = Math.max(0, Math.min(natW - 1, (clickXPercent / 100) * natW));
         const tapNatY = Math.max(0, Math.min(natH - 1, (clickYPercent / 100) * natH));
 
-        const knownNatW = knownRegion?.width ? (knownRegion.width / 100) * natW : 0;
-        const knownNatH = knownRegion?.height ? (knownRegion.height / 100) * natH : 0;
+        const clipNatW = clipRect ? (clipRect.w / 100) * natW : 0;
+        const clipNatH = clipRect ? (clipRect.h / 100) * natH : 0;
+        const knownNatW = Math.max(knownRegion?.width ? (knownRegion.width / 100) * natW : 0, clipNatW);
+        const knownNatH = Math.max(knownRegion?.height ? (knownRegion.height / 100) * natH : 0, clipNatH);
 
-        const isManualTap = !knownRegion;
+        const isManualTap = !knownRegion || (Boolean(clipRect) && !knownRegion.lineBoxes?.length);
         // Tighter ROI for manual 1-tap makes cleaning ~10x faster with zero lag while still covering large bubbles;
         // keep generous ROI for auto-clean when wide OCR regions or seam bubbles are provided.
-        const roiHalfW = isManualTap
+        const roiHalfW = isManualTap && !clipRect
           ? Math.min(natW, Math.max(320, Math.round(natW * 0.42)))
           : Math.min(natW, Math.max(440, Math.round(natW * 0.46), Math.round(knownNatW * 0.68 + 120)));
-        const roiHalfH = isManualTap
+        const roiHalfH = isManualTap && !clipRect
           ? Math.min(natH, Math.max(340, Math.round(natW * 0.40)))
           : Math.min(natH, Math.max(380, Math.round(natW * 0.34), Math.round(knownNatH * 0.90 + 200)));
 
-        const patchX = Math.max(0, Math.floor(tapNatX - roiHalfW));
-        const patchY = Math.max(0, Math.floor(tapNatY - roiHalfH));
-        const patchW = Math.min(natW - patchX, roiHalfW * 2);
-        const patchH = Math.min(natH - patchY, roiHalfH * 2);
+        const rectPad = clipRect ? Math.max(48, Math.min(120, Math.round(natW * 0.10))) : 0;
+        const patchX = clipRect
+          ? Math.max(0, Math.floor((clipRect.x / 100) * natW) - rectPad)
+          : Math.max(0, Math.floor(tapNatX - roiHalfW));
+        const patchY = clipRect
+          ? Math.max(0, Math.floor((clipRect.y / 100) * natH) - rectPad)
+          : Math.max(0, Math.floor(tapNatY - roiHalfH));
+        const patchW = clipRect
+          ? Math.min(natW - patchX, Math.ceil(((clipRect.x + clipRect.w) / 100) * natW) + rectPad - patchX)
+          : Math.min(natW - patchX, roiHalfW * 2);
+        const patchH = clipRect
+          ? Math.min(natH - patchY, Math.ceil(((clipRect.y + clipRect.h) / 100) * natH) + rectPad - patchY)
+          : Math.min(natH - patchY, roiHalfH * 2);
 
         if (patchW < 16 || patchH < 16) {
           resolve(null);
@@ -1129,6 +1227,432 @@ export const cleanBubbleAtPoint = async (
         const localTapY = Math.max(0, Math.min(canvasH - 1, Math.round((tapNatY - patchY) * analysisScale)));
 
         const getLum = (r: number, g: number, b: number) => (r * 299 + g * 587 + b * 114) / 1000;
+
+        // Strict-Rectangle Full Cleaner (Mark Rectangle Mode):
+        // Erases EVERY non-border text/glyph pixel strictly inside clipRect (no reliance on partial OCR lineBoxes)
+        // while preserving bubble outlines, tails, panel borders, and overlapping artwork that extend outside clipRect.
+        if (clipRect && !knownRegion?.lineBoxes?.length) {
+          const cx0 = Math.max(0, Math.min(100, clipRect.x));
+          const cy0 = Math.max(0, Math.min(100, clipRect.y));
+          const cx1 = Math.max(cx0, Math.min(100, clipRect.x + clipRect.w));
+          const cy1 = Math.max(cy0, Math.min(100, clipRect.y + clipRect.h));
+          const rx0 = Math.max(0, Math.min(canvasW - 1, Math.floor((((cx0 / 100) * natW) - patchX) * analysisScale)));
+          const ry0 = Math.max(0, Math.min(canvasH - 1, Math.floor((((cy0 / 100) * natH) - patchY) * analysisScale)));
+          const rx1 = Math.max(rx0, Math.min(canvasW - 1, Math.ceil((((cx1 / 100) * natW) - patchX) * analysisScale) - 1));
+          const ry1 = Math.max(ry0, Math.min(canvasH - 1, Math.ceil((((cy1 / 100) * natH) - patchY) * analysisScale) - 1));
+          const rw = rx1 - rx0 + 1;
+          const rh = ry1 - ry0 + 1;
+          const rectArea = rw * rh;
+
+          if (rw >= 6 && rh >= 6 && rectArea >= 36) {
+            // Find dominant background color inside clipRect via 5-bit quantized RGB histogram
+            const hist = new Int32Array(32768);
+            const sampleStep = rectArea > 160000 ? 2 : 1;
+            let bestKey = 0;
+            let bestCount = 0;
+            for (let y = ry0; y <= ry1; y += sampleStep) {
+              const rowOff = y * canvasW;
+              for (let x = rx0; x <= rx1; x += sampleStep) {
+                const i = (rowOff + x) * 4;
+                const key = ((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3);
+                const c = hist[key] + 1;
+                hist[key] = c;
+                if (c > bestCount) {
+                  bestCount = c;
+                  bestKey = key;
+                }
+              }
+            }
+
+            const qR = ((bestKey >> 10) & 31) * 8 + 4;
+            const qG = ((bestKey >> 5) & 31) * 8 + 4;
+            const qB = (bestKey & 31) * 8 + 4;
+
+            let sumR = 0;
+            let sumG = 0;
+            let sumB = 0;
+            let meanCnt = 0;
+            for (let y = ry0; y <= ry1; y += sampleStep) {
+              const rowOff = y * canvasW;
+              for (let x = rx0; x <= rx1; x += sampleStep) {
+                const i = (rowOff + x) * 4;
+                const r = data[i];
+                const g = data[i + 1];
+                const b = data[i + 2];
+                if (Math.abs(r - qR) + Math.abs(g - qG) + Math.abs(b - qB) <= 28) {
+                  sumR += r;
+                  sumG += g;
+                  sumB += b;
+                  meanCnt++;
+                }
+              }
+            }
+
+            const bgR = meanCnt > 0 ? Math.round(sumR / meanCnt) : qR;
+            const bgG = meanCnt > 0 ? Math.round(sumG / meanCnt) : qG;
+            const bgB = meanCnt > 0 ? Math.round(sumB / meanCnt) : qB;
+            const bgLum = getLum(bgR, bgG, bgB);
+
+            // Check uniformity and verify top/bottom halves share the same flat color (let strong gradients use Case B)
+            const midY = (ry0 + ry1) >> 1;
+            let bgCount = 0;
+            let totalSampled = 0;
+            let topSumR = 0, topSumG = 0, topSumB = 0, topCnt = 0;
+            let botSumR = 0, botSumG = 0, botSumB = 0, botCnt = 0;
+            const topHist = new Int32Array(32768);
+            const botHist = new Int32Array(32768);
+            let topBestKey = bestKey, topBestCnt = 0;
+            let botBestKey = bestKey, botBestCnt = 0;
+
+            for (let y = ry0; y <= ry1; y += sampleStep) {
+              const rowOff = y * canvasW;
+              const isTop = y <= midY;
+              for (let x = rx0; x <= rx1; x += sampleStep) {
+                const i = (rowOff + x) * 4;
+                const r = data[i];
+                const g = data[i + 1];
+                const b = data[i + 2];
+                totalSampled++;
+                const dr = Math.abs(r - bgR);
+                const dg = Math.abs(g - bgG);
+                const db = Math.abs(b - bgB);
+                if (dr + dg + db <= 42 && Math.max(dr, dg, db) <= 22) {
+                  bgCount++;
+                }
+                const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+                if (isTop) {
+                  const tc = topHist[key] + 1;
+                  topHist[key] = tc;
+                  if (tc > topBestCnt) { topBestCnt = tc; topBestKey = key; }
+                  if (dr + dg + db <= 72) { topSumR += r; topSumG += g; topSumB += b; topCnt++; }
+                } else {
+                  const bc = botHist[key] + 1;
+                  botHist[key] = bc;
+                  if (bc > botBestCnt) { botBestCnt = bc; botBestKey = key; }
+                  if (dr + dg + db <= 72) { botSumR += r; botSumG += g; botSumB += b; botCnt++; }
+                }
+              }
+            }
+
+            const bgCoverage = totalSampled > 0 ? bgCount / totalSampled : 0;
+            const topDomR = ((topBestKey >> 10) & 31) * 8 + 4;
+            const topDomG = ((topBestKey >> 5) & 31) * 8 + 4;
+            const topDomB = (topBestKey & 31) * 8 + 4;
+            const botDomR = ((botBestKey >> 10) & 31) * 8 + 4;
+            const botDomG = ((botBestKey >> 5) & 31) * 8 + 4;
+            const botDomB = (botBestKey & 31) * 8 + 4;
+            const halfDomDiff = Math.abs(topDomR - botDomR) + Math.abs(topDomG - botDomG) + Math.abs(topDomB - botDomB);
+            const halfMeanDiff =
+              topCnt > 0 && botCnt > 0
+                ? Math.abs(topSumR / topCnt - botSumR / botCnt) +
+                  Math.abs(topSumG / topCnt - botSumG / botCnt) +
+                  Math.abs(topSumB / topCnt - botSumB / botCnt)
+                : 0;
+
+            const bgSat = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
+            const isLikelyFlatSolidBubble =
+              ((bgSat <= 28 && bgCoverage >= 0.54) || bgCoverage >= 0.72) &&
+              halfDomDiff <= 18 &&
+              halfMeanDiff <= 16;
+
+            if (isLikelyFlatSolidBubble) {
+              const extMargin = 24;
+              const mx0 = Math.max(0, rx0 - extMargin);
+              const my0 = Math.max(0, ry0 - extMargin);
+              const mx1 = Math.min(canvasW - 1, rx1 + extMargin);
+              const my1 = Math.min(canvasH - 1, ry1 + extMargin);
+              const mw = mx1 - mx0 + 1;
+              const mh = my1 - my0 + 1;
+              const mSize = mw * mh;
+
+              const isExtremeSolid = bgLum >= 230 || bgLum <= 25;
+              const coreThresh = isExtremeSolid ? 28 : 34;
+              const maxChThresh = isExtremeSolid ? 14 : 18;
+              const haloThresh = isExtremeSolid ? 16 : 22;
+              const haloChThresh = isExtremeSolid ? 8 : 11;
+
+              const nonBgMask = new Uint8Array(mSize);
+              for (let y = my0; y <= my1; y++) {
+                const cRowOff = y * canvasW;
+                const mRowOff = (y - my0) * mw;
+                for (let x = mx0; x <= mx1; x++) {
+                  const i = (cRowOff + x) * 4;
+                  const dr = Math.abs(data[i] - bgR);
+                  const dg = Math.abs(data[i + 1] - bgG);
+                  const db = Math.abs(data[i + 2] - bgB);
+                  if (dr + dg + db >= coreThresh || Math.max(dr, dg, db) >= maxChThresh) {
+                    nonBgMask[mRowOff + (x - mx0)] = 1;
+                  }
+                }
+              }
+
+              const visited = new Uint8Array(mSize);
+              const eraseMask = new Uint8Array(rectArea);
+              const protectedMask = new Uint8Array(rectArea);
+              const bfsQ = new Int32Array(mSize);
+              let eraseCoreCount = 0;
+
+              for (let my = ry0 - my0; my <= ry1 - my0; my++) {
+                const mRowOff = my * mw;
+                for (let mx = rx0 - mx0; mx <= rx1 - mx0; mx++) {
+                  const startIdx = mRowOff + mx;
+                  if (!nonBgMask[startIdx] || visited[startIdx]) continue;
+
+                  let head = 0;
+                  let tail = 0;
+                  visited[startIdx] = 1;
+                  bfsQ[tail++] = startIdx;
+
+                  let outsideCount = 0;
+                  let maxOutsideDist = 0;
+                  let touchesWindowEdge = false;
+                  const insideLocalIdxs: number[] = [];
+
+                  while (head < tail) {
+                    const cur = bfsQ[head++];
+                    const cyLocal = Math.floor(cur / mw);
+                    const cxLocal = cur - cyLocal * mw;
+                    const gx = mx0 + cxLocal;
+                    const gy = my0 + cyLocal;
+
+                    if (gx === mx0 || gx === mx1 || gy === my0 || gy === my1) {
+                      touchesWindowEdge = true;
+                    }
+                    if (gx >= rx0 && gx <= rx1 && gy >= ry0 && gy <= ry1) {
+                      insideLocalIdxs.push((gy - ry0) * rw + (gx - rx0));
+                    } else {
+                      outsideCount++;
+                      const dOut = Math.max(
+                        gx < rx0 ? rx0 - gx : gx > rx1 ? gx - rx1 : 0,
+                        gy < ry0 ? ry0 - gy : gy > ry1 ? gy - ry1 : 0
+                      );
+                      if (dOut > maxOutsideDist) maxOutsideDist = dOut;
+                    }
+
+                    for (let ny = Math.max(0, cyLocal - 1); ny <= Math.min(mh - 1, cyLocal + 1); ny++) {
+                      const nRowOff = ny * mw;
+                      for (let nx = Math.max(0, cxLocal - 1); nx <= Math.min(mw - 1, cxLocal + 1); nx++) {
+                        const nIdx = nRowOff + nx;
+                        if (nonBgMask[nIdx] && !visited[nIdx]) {
+                          visited[nIdx] = 1;
+                          bfsQ[tail++] = nIdx;
+                        }
+                      }
+                    }
+                  }
+
+                  // Components extending noticeably outside clipRect are bubble outlines, panel borders, or overlapping artwork
+                  const isBorderOrArt = touchesWindowEdge || maxOutsideDist >= 7 || outsideCount >= 35;
+                  if (isBorderOrArt) {
+                    for (let k = 0; k < insideLocalIdxs.length; k++) {
+                      protectedMask[insideLocalIdxs[k]] = 1;
+                    }
+                  } else {
+                    for (let k = 0; k < insideLocalIdxs.length; k++) {
+                      eraseMask[insideLocalIdxs[k]] = 1;
+                      eraseCoreCount++;
+                    }
+                  }
+                }
+              }
+
+              if (eraseCoreCount >= 6 && eraseCoreCount / rectArea <= 0.75) {
+                // Include subtle anti-aliased fringe pixels adjacent to erased text strokes (strictly inside clipRect & off borders)
+                const withHalo = new Uint8Array(eraseMask);
+                for (let ly = 0; ly < rh; ly++) {
+                  const gRowOff = (ry0 + ly) * canvasW;
+                  const lRowOff = ly * rw;
+                  for (let lx = 0; lx < rw; lx++) {
+                    const lIdx = lRowOff + lx;
+                    if (withHalo[lIdx] || protectedMask[lIdx]) continue;
+                    const i = (gRowOff + rx0 + lx) * 4;
+                    const dr = Math.abs(data[i] - bgR);
+                    const dg = Math.abs(data[i + 1] - bgG);
+                    const db = Math.abs(data[i + 2] - bgB);
+                    if (dr + dg + db < haloThresh && Math.max(dr, dg, db) < haloChThresh) continue;
+                    let touchesErase = false;
+                    for (let ny = Math.max(0, ly - 1); ny <= Math.min(rh - 1, ly + 1) && !touchesErase; ny++) {
+                      const nRow = ny * rw;
+                      for (let nx = Math.max(0, lx - 1); nx <= Math.min(rw - 1, lx + 1); nx++) {
+                        if (eraseMask[nRow + nx]) { touchesErase = true; break; }
+                      }
+                    }
+                    if (touchesErase) withHalo[lIdx] = 1;
+                  }
+                }
+
+                // Dilate cleanly inside clipRect without touching protected borders
+                const dilatePasses = Math.max(2, Math.min(4, Math.round(analysisScale * 3.0)));
+                let curMask = withHalo;
+                let outerRingMask = new Uint8Array(rectArea);
+                for (let pass = 0; pass < dilatePasses; pass++) {
+                  const nextMask = new Uint8Array(curMask);
+                  const nextOuter = new Uint8Array(rectArea);
+                  for (let ly = 0; ly < rh; ly++) {
+                    const lRowOff = ly * rw;
+                    for (let lx = 0; lx < rw; lx++) {
+                      const lIdx = lRowOff + lx;
+                      if (curMask[lIdx] || protectedMask[lIdx]) continue;
+                      let adj = false;
+                      for (let ny = Math.max(0, ly - 1); ny <= Math.min(rh - 1, ly + 1) && !adj; ny++) {
+                        const nRow = ny * rw;
+                        for (let nx = Math.max(0, lx - 1); nx <= Math.min(rw - 1, lx + 1); nx++) {
+                          if (curMask[nRow + nx]) { adj = true; break; }
+                        }
+                      }
+                      if (adj) {
+                        nextMask[lIdx] = 1;
+                        nextOuter[lIdx] = 1;
+                      }
+                    }
+                  }
+                  curMask = nextMask;
+                  outerRingMask = nextOuter;
+                }
+
+                const outCanvas = document.createElement('canvas');
+                outCanvas.width = rw;
+                outCanvas.height = rh;
+                const outCtx = outCanvas.getContext('2d');
+                if (outCtx) {
+                  const outImg = outCtx.createImageData(rw, rh);
+                  const od = outImg.data;
+                  for (let lIdx = 0; lIdx < rectArea; lIdx++) {
+                    if (!curMask[lIdx]) continue;
+                    const o = lIdx * 4;
+                    od[o] = bgR;
+                    od[o + 1] = bgG;
+                    od[o + 2] = bgB;
+                    od[o + 3] = outerRingMask[lIdx] ? 215 : 255;
+                  }
+                  outCtx.putImageData(outImg, 0, 0);
+
+                  const toHex = (n: number) => n.toString(16).padStart(2, '0');
+                  const sampledHex = `#${toHex(bgR)}${toHex(bgG)}${toHex(bgB)}`;
+                  const patchRectX = Math.max(cx0, Math.min(cx1, ((patchX + rx0 / analysisScale) / natW) * 100));
+                  const patchRectY = Math.max(cy0, Math.min(cy1, ((patchY + ry0 / analysisScale) / natH) * 100));
+                  const patchRectX1 = Math.max(patchRectX, Math.min(cx1, ((patchX + (rx1 + 1) / analysisScale) / natW) * 100));
+                  const patchRectY1 = Math.max(patchRectY, Math.min(cy1, ((patchY + (ry1 + 1) / analysisScale) / natH) * 100));
+
+                  // Measure real inner clearance from detected bubble outline (protectedMask) with a safe breathing gap
+                  // across the central band so oval/curved bubble outlines are NEVER touched or crossed.
+                  const padEdgeX = Math.max(6, Math.round(rw * 0.08));
+                  const padEdgeY = Math.max(5, Math.round(rh * 0.08));
+                  const midLx = rw >> 1;
+                  const midLy = rh >> 1;
+                  let safeLeft = padEdgeX;
+                  let safeRight = rw - 1 - padEdgeX;
+                  let safeTop = padEdgeY;
+                  let safeBot = rh - 1 - padEdgeY;
+
+                  // Scan central 56% height rows for left/right bubble wall pixels & pick conservative inner bounds
+                  const rowLefts: number[] = [];
+                  const rowRights: number[] = [];
+                  const yScan0 = Math.max(0, Math.floor(rh * 0.22));
+                  const yScan1 = Math.min(rh - 1, Math.ceil(rh * 0.78));
+                  const yScanStep = Math.max(1, Math.floor((yScan1 - yScan0) / 14));
+                  for (let ly = yScan0; ly <= yScan1; ly += yScanStep) {
+                    const rowOff = ly * rw;
+                    let lwBound = 0;
+                    for (let lx = midLx; lx >= 0; lx--) {
+                      if (protectedMask[rowOff + lx]) {
+                        lwBound = lx + 1;
+                        break;
+                      }
+                    }
+                    let rwBound = rw - 1;
+                    for (let lx = midLx; lx < rw; lx++) {
+                      if (protectedMask[rowOff + lx]) {
+                        rwBound = lx - 1;
+                        break;
+                      }
+                    }
+                    if (rwBound > lwBound + 8) {
+                      rowLefts.push(lwBound);
+                      rowRights.push(rwBound);
+                    }
+                  }
+                  if (rowLefts.length >= 3) {
+                    rowLefts.sort((a, b) => a - b);
+                    rowRights.sort((a, b) => a - b);
+                    const p80Idx = Math.min(rowLefts.length - 1, Math.floor(rowLefts.length * 0.75));
+                    const p20Idx = Math.max(0, Math.floor(rowRights.length * 0.25));
+                    safeLeft = Math.max(safeLeft, rowLefts[p80Idx] + Math.max(7, Math.round(rw * 0.04)));
+                    safeRight = Math.min(safeRight, rowRights[p20Idx] - Math.max(7, Math.round(rw * 0.04)));
+                  }
+
+                  // Scan central 56% width cols for top/bottom bubble wall pixels
+                  const colTops: number[] = [];
+                  const colBots: number[] = [];
+                  const xScan0 = Math.max(0, Math.floor(rw * 0.22));
+                  const xScan1 = Math.min(rw - 1, Math.ceil(rw * 0.78));
+                  const xScanStep = Math.max(1, Math.floor((xScan1 - xScan0) / 14));
+                  for (let lx = xScan0; lx <= xScan1; lx += xScanStep) {
+                    let twBound = 0;
+                    for (let ly = midLy; ly >= 0; ly--) {
+                      if (protectedMask[ly * rw + lx]) {
+                        twBound = ly + 1;
+                        break;
+                      }
+                    }
+                    let bwBound = rh - 1;
+                    for (let ly = midLy; ly < rh; ly++) {
+                      if (protectedMask[ly * rw + lx]) {
+                        bwBound = ly - 1;
+                        break;
+                      }
+                    }
+                    if (bwBound > twBound + 6) {
+                      colTops.push(twBound);
+                      colBots.push(bwBound);
+                    }
+                  }
+                  if (colTops.length >= 3) {
+                    colTops.sort((a, b) => a - b);
+                    colBots.sort((a, b) => a - b);
+                    const p80Idx = Math.min(colTops.length - 1, Math.floor(colTops.length * 0.75));
+                    const p20Idx = Math.max(0, Math.floor(colBots.length * 0.25));
+                    safeTop = Math.max(safeTop, colTops[p80Idx] + Math.max(5, Math.round(rh * 0.04)));
+                    safeBot = Math.min(safeBot, colBots[p20Idx] - Math.max(5, Math.round(rh * 0.04)));
+                  }
+
+                  const hasValidInner = safeRight > safeLeft + 8 && safeBot > safeTop + 6;
+                  const innerCxPx = hasValidInner ? (safeLeft + safeRight) * 0.5 : rw * 0.5;
+                  const innerCyPx = hasValidInner ? (safeTop + safeBot) * 0.5 : rh * 0.5;
+                  const innerWPx = hasValidInner ? safeRight - safeLeft + 1 : rw * 0.80;
+                  const innerHPx = hasValidInner ? safeBot - safeTop + 1 : rh * 0.76;
+
+                  const biCenterX = ((patchX + (rx0 + innerCxPx) / analysisScale) / natW) * 100;
+                  const biCenterY = ((patchY + (ry0 + innerCyPx) / analysisScale) / natH) * 100;
+                  const biWidthPct = Math.max(4, Math.min((cx1 - cx0) * 0.82, ((innerWPx / analysisScale) / natW) * 100));
+                  const biHeightPct = Math.max(2, Math.min((cy1 - cy0) * 0.78, ((innerHPx / analysisScale) / natH) * 100));
+
+                  resolve({
+                    patchDataUrl: outCanvas.toDataURL('image/png'),
+                    rect: {
+                      x: Number(patchRectX.toFixed(4)),
+                      y: Number(patchRectY.toFixed(4)),
+                      w: Number(Math.max(0.2, patchRectX1 - patchRectX).toFixed(4)),
+                      h: Number(Math.max(0.1, patchRectY1 - patchRectY).toFixed(4)),
+                    },
+                    sampledColor: sampledHex,
+                    isDark: bgLum < 128,
+                    cleanType: 'bubble',
+                    hasTexturedArtBg: false,
+                    pageAspectRatio: natH / natW,
+                    bubbleInterior: {
+                      centerX: Number(Math.max(cx0 + (cx1 - cx0) * 0.14, Math.min(cx1 - (cx1 - cx0) * 0.14, biCenterX)).toFixed(4)),
+                      centerY: Number(Math.max(cy0 + (cy1 - cy0) * 0.14, Math.min(cy1 - (cy1 - cy0) * 0.14, biCenterY)).toFixed(4)),
+                      widthPct: Number(biWidthPct.toFixed(4)),
+                      heightPct: Number(biHeightPct.toFixed(4)),
+                    },
+                  });
+                  return;
+                }
+              }
+            }
+          }
+        }
         const getPixelAt = (x: number, y: number) => {
           const i = (y * canvasW + x) * 4;
           return [data[i], data[i + 1], data[i + 2]] as const;
@@ -1789,8 +2313,8 @@ export const cleanBubbleAtPoint = async (
             isFilled[idx] = 1;
           }
 
-          // Pass 1B: 14-sweep Gauss-Seidel Harmonic Diffusion (produces C1-smooth gradients without seams)
-          for (let sweep = 0; sweep < 14; sweep++) {
+          // Pass 1B: 24-sweep Gauss-Seidel Harmonic Diffusion (produces silky C1-smooth skin/art gradients without blotches)
+          for (let sweep = 0; sweep < 24; sweep++) {
             for (let k = 0; k < orderedMasked.length; k++) {
               const idx = orderedMasked[k];
               const cx = idx % ctxW;
@@ -1911,13 +2435,92 @@ export const cleanBubbleAtPoint = async (
               return wTotal > 0 ? err / wTotal : 1e9;
             };
 
-            // Pass 2: Local high-frequency micro-texture transfer anchored to harmonic base + color range clamp
-            // (Preserves grain/skin/screentone texture WITHOUT ever adding random distant colors!)
+            // Measure dominant local artwork gradient orientation (detects vertical speedlines / horizontal bands!)
+            let gradXSum = 0;
+            let gradYSum = 0;
+            let gradSamples = 0;
+            for (let sy = 2; sy < ctxH - 2; sy += 2) {
+              const rOff = sy * ctxW;
+              for (let sx = 2; sx < ctxW - 2; sx += 2) {
+                const sIdx = rOff + sx;
+                if (!isRealPaper[sIdx] || !isRealPaper[sIdx + 1] || !isRealPaper[sIdx - 1] || !isRealPaper[sIdx + ctxW] || !isRealPaper[sIdx - ctxW]) continue;
+                const gx = Math.abs(ctxR[sIdx + 1] - ctxR[sIdx - 1]) + Math.abs(ctxG[sIdx + 1] - ctxG[sIdx - 1]) + Math.abs(ctxB[sIdx + 1] - ctxB[sIdx - 1]);
+                const gy = Math.abs(ctxR[sIdx + ctxW] - ctxR[sIdx - ctxW]) + Math.abs(ctxG[sIdx + ctxW] - ctxG[sIdx - ctxW]) + Math.abs(ctxB[sIdx + ctxW] - ctxB[sIdx - ctxW]);
+                gradXSum += gx;
+                gradYSum += gy;
+                gradSamples++;
+              }
+            }
+            const isVerticalStreaks = gradSamples > 24 && gradXSum > gradYSum * 1.45;
+            const isHorizontalStreaks = gradSamples > 24 && gradYSum > gradXSum * 1.45;
+
+            // Pass 2: Structure-aware exemplar texture reconstruction (continues vertical/horizontal speedlines & skin grain seamlessly!)
             for (let k = 0; k < orderedMasked.length; k++) {
               const idx = orderedMasked[k];
               const cx = idx % ctxW;
               const cy = (idx / ctxW) | 0;
               const d = Math.max(1, distField[idx]);
+
+              // Direct directional streak interpolation across tall/wide holes (preserves crisp 1-2px white speedlines!)
+              if (isVerticalStreaks || isHorizontalStreaks) {
+                let negIdx = -1;
+                let negDist = 0;
+                let posIdx = -1;
+                let posDist = 0;
+                const maxStreakSearch = Math.min(72, d + 48);
+                for (let step = 1; step <= maxStreakSearch; step++) {
+                  if (negIdx === -1) {
+                    const nx = isVerticalStreaks ? cx : cx - step;
+                    const ny = isVerticalStreaks ? cy - step : cy;
+                    if (nx >= 1 && nx < ctxW - 1 && ny >= 1 && ny < ctxH - 1) {
+                      const cand = ny * ctxW + nx;
+                      if (isRealPaper[cand]) {
+                        negIdx = cand;
+                        negDist = step;
+                      }
+                    }
+                  }
+                  if (posIdx === -1) {
+                    const px = isVerticalStreaks ? cx : cx + step;
+                    const py = isVerticalStreaks ? cy + step : cy;
+                    if (px >= 1 && px < ctxW - 1 && py >= 1 && py < ctxH - 1) {
+                      const cand = py * ctxW + px;
+                      if (isRealPaper[cand]) {
+                        posIdx = cand;
+                        posDist = step;
+                      }
+                    }
+                  }
+                  if (negIdx !== -1 && posIdx !== -1) break;
+                }
+                if (negIdx !== -1 && posIdx !== -1) {
+                  const t = negDist / Math.max(1, negDist + posDist);
+                  const agree =
+                    Math.abs(ctxR[negIdx] - ctxR[posIdx]) +
+                    Math.abs(ctxG[negIdx] - ctxG[posIdx]) +
+                    Math.abs(ctxB[negIdx] - ctxB[posIdx]);
+                  if (agree <= 110) {
+                    const interpR = ctxR[negIdx] * (1 - t) + ctxR[posIdx] * t;
+                    const interpG = ctxG[negIdx] * (1 - t) + ctxG[posIdx] * t;
+                    const interpB = ctxB[negIdx] * (1 - t) + ctxB[posIdx] * t;
+                    const blend = agree <= 54 ? 0.90 : 0.68;
+                    ctxR[idx] = Math.max(0, Math.min(255, Math.round(workR[idx] * (1 - blend) + interpR * blend)));
+                    ctxG[idx] = Math.max(0, Math.min(255, Math.round(workG[idx] * (1 - blend) + interpG * blend)));
+                    ctxB[idx] = Math.max(0, Math.min(255, Math.round(workB[idx] * (1 - blend) + interpB * blend)));
+                    continue;
+                  }
+                } else if (negIdx !== -1 || posIdx !== -1) {
+                  const sIdx = negIdx !== -1 ? negIdx : posIdx;
+                  const sDist = negIdx !== -1 ? negDist : posDist;
+                  if (sDist <= 42) {
+                    const blend = sDist <= 18 ? 0.80 : 0.56;
+                    ctxR[idx] = Math.max(0, Math.min(255, Math.round(workR[idx] * (1 - blend) + ctxR[sIdx] * blend)));
+                    ctxG[idx] = Math.max(0, Math.min(255, Math.round(workG[idx] * (1 - blend) + ctxG[sIdx] * blend)));
+                    ctxB[idx] = Math.max(0, Math.min(255, Math.round(workB[idx] * (1 - blend) + ctxB[sIdx] * blend)));
+                    continue;
+                  }
+                }
+              }
 
               let bestErr = Infinity;
               let winDx = 0;
@@ -1942,7 +2545,19 @@ export const cleanBubbleAtPoint = async (
               if (cx < ctxW - 1 && hasShift[idx + 1]) tryCandidate(bestDx[idx + 1], bestDy[idx + 1], 0.88);
               if (cy < ctxH - 1 && hasShift[idx + ctxW]) tryCandidate(bestDx[idx + ctxW], bestDy[idx + ctxW], 0.88);
 
-              const maxR = Math.min(20, d + 10);
+              if (isVerticalStreaks) {
+                for (let step = d + 1; step <= Math.min(68, d + 42); step += 2) {
+                  tryCandidate(0, -step, 0.88);
+                  tryCandidate(0, step, 0.88);
+                }
+              } else if (isHorizontalStreaks) {
+                for (let step = d + 1; step <= Math.min(68, d + 42); step += 2) {
+                  tryCandidate(-step, 0, 0.88);
+                  tryCandidate(step, 0, 0.88);
+                }
+              }
+
+              const maxR = Math.min(22, d + 12);
               const radii = [d + 1, d + 3, d + 6, d + 10, d + 15];
               for (let ri = 0; ri < radii.length; ri++) {
                 const r = radii[ri];
@@ -1954,8 +2569,8 @@ export const cleanBubbleAtPoint = async (
                 }
               }
 
-              // Only transfer high-frequency texture when match is tight (< 18 avg per channel)
-              if (foundMatch && bestErr < 54) {
+              // Transfer directional streak pixels directly when match is strong, else blend clean micro-texture onto harmonic base
+              if (foundMatch && bestErr < 60) {
                 bestDx[idx] = winDx;
                 bestDy[idx] = winDy;
                 hasShift[idx] = 1;
@@ -1963,31 +2578,40 @@ export const cleanBubbleAtPoint = async (
                 const sy = cy + winDy;
                 const sIdx = sy * ctxW + sx;
 
-                // Zero-mean local 3x3 detail from clean exemplar source
-                let mR = 0, mG = 0, mB = 0;
-                for (let dy = -1; dy <= 1; dy++) {
-                  const rOff = (sy + dy) * ctxW;
-                  for (let dx = -1; dx <= 1; dx++) {
-                    const n = rOff + sx + dx;
-                    mR += ctxR[n];
-                    mG += ctxG[n];
-                    mB += ctxB[n];
+                const isAlignedStreak =
+                  (isVerticalStreaks && Math.abs(winDx) <= 1) ||
+                  (isHorizontalStreaks && Math.abs(winDy) <= 1);
+                if (isAlignedStreak && bestErr < 48) {
+                  const blend = 0.88;
+                  ctxR[idx] = Math.max(0, Math.min(255, Math.round(workR[idx] * (1 - blend) + ctxR[sIdx] * blend)));
+                  ctxG[idx] = Math.max(0, Math.min(255, Math.round(workG[idx] * (1 - blend) + ctxG[sIdx] * blend)));
+                  ctxB[idx] = Math.max(0, Math.min(255, Math.round(workB[idx] * (1 - blend) + ctxB[sIdx] * blend)));
+                } else {
+                  const minR = Math.max(0, localMinR[idx] - 10);
+                  const maxR = Math.min(255, localMaxR[idx] + 10);
+                  const minG = Math.max(0, localMinG[idx] - 10);
+                  const maxG = Math.min(255, localMaxG[idx] + 10);
+                  const minB = Math.max(0, localMinB[idx] - 10);
+                  const maxB = Math.min(255, localMaxB[idx] + 10);
+
+                  let mR = 0, mG = 0, mB = 0;
+                  for (let dy = -1; dy <= 1; dy++) {
+                    const rOff = (sy + dy) * ctxW;
+                    for (let dx = -1; dx <= 1; dx++) {
+                      const n = rOff + sx + dx;
+                      mR += ctxR[n];
+                      mG += ctxG[n];
+                      mB += ctxB[n];
+                    }
                   }
+                  const hfR = Math.max(-22, Math.min(22, ctxR[sIdx] - mR / 9));
+                  const hfG = Math.max(-22, Math.min(22, ctxG[sIdx] - mG / 9));
+                  const hfB = Math.max(-22, Math.min(22, ctxB[sIdx] - mB / 9));
+
+                  ctxR[idx] = Math.max(minR, Math.min(maxR, Math.round(workR[idx] + hfR * 0.85)));
+                  ctxG[idx] = Math.max(minG, Math.min(maxG, Math.round(workG[idx] + hfG * 0.85)));
+                  ctxB[idx] = Math.max(minB, Math.min(maxB, Math.round(workB[idx] + hfB * 0.85)));
                 }
-                const hfR = Math.max(-16, Math.min(16, ctxR[sIdx] - mR / 9));
-                const hfG = Math.max(-16, Math.min(16, ctxG[sIdx] - mG / 9));
-                const hfB = Math.max(-16, Math.min(16, ctxB[sIdx] - mB / 9));
-
-                const minR = Math.max(0, localMinR[idx] - 8);
-                const maxR = Math.min(255, localMaxR[idx] + 8);
-                const minG = Math.max(0, localMinG[idx] - 8);
-                const maxG = Math.min(255, localMaxG[idx] + 8);
-                const minB = Math.max(0, localMinB[idx] - 8);
-                const maxB = Math.min(255, localMaxB[idx] + 8);
-
-                ctxR[idx] = Math.max(minR, Math.min(maxR, Math.round(workR[idx] + hfR * 0.65)));
-                ctxG[idx] = Math.max(minG, Math.min(maxG, Math.round(workG[idx] + hfG * 0.65)));
-                ctxB[idx] = Math.max(minB, Math.min(maxB, Math.round(workB[idx] + hfB * 0.65)));
               }
             }
           }
@@ -2483,9 +3107,9 @@ export const cleanBubbleAtPoint = async (
                 maxSeen = ch.width;
               }
 
-              // Require a real bubble interior (>= 30px peak) and sharp dip below 62% before tracking a neck
-              // so scalloped cloud puffs & spiky shout indentations never trigger false lobe cuts!
-              if (!trackingNeck && maxSeen >= 30 && t >= 5 && ch.width < maxSeen * 0.62) {
+              // Detect both tight necks (< 62%) and wider connected-bubble waists (< 76% with strong sustained rebound)
+              // while avoiding false cuts on scalloped cloud puffs or single tapered bubbles
+              if (!trackingNeck && maxSeen >= 28 && t >= 4 && ch.width < maxSeen * 0.76) {
                 trackingNeck = true;
                 neckW = ch.width;
                 neckX = ch.midX;
@@ -2501,18 +3125,18 @@ export const cleanBubbleAtPoint = async (
                   sustainReexpand = 0;
                 } else {
                   const gain = ch.width - neckW;
-                  const ratioOk = ch.width >= neckW * 1.28;
+                  const ratioOk = ch.width >= neckW * 1.20;
                   const strongRebound =
-                    ch.width >= Math.max(neckW * 1.35, 32) &&
-                    gain >= 14 &&
+                    ch.width >= Math.max(neckW * 1.28, 30) &&
+                    gain >= 12 &&
                     ch.width >= maxSeen * 0.48;
-                  if (gain >= 8 && ch.width >= neckW * 1.18 && ch.width >= maxSeen * 0.42) {
+                  if (gain >= 7 && ch.width >= neckW * 1.15 && ch.width >= maxSeen * 0.42) {
                     sustainReexpand++;
                   } else {
                     sustainReexpand = 0;
                   }
 
-                  if (strongRebound || (ratioOk && gain >= 14 && sustainReexpand >= 4 && t > neckT + 3)) {
+                  if (strongRebound || (ratioOk && gain >= Math.max(10, neckW * 0.14) && sustainReexpand >= 4 && t > neckT + 3)) {
                     return { nx: neckX, ny: neckY, ax: ux, ay: uy };
                   }
                 }
@@ -2546,29 +3170,34 @@ export const cleanBubbleAtPoint = async (
             return true;
           };
 
-          // Only cut away pixels outside the tapped lobe when a TRUE pinch waist was found
-          // AND never clip ANY part (center or outer edges/corners) of OCR lineBoxes belonging to the same single bubble
+          // Keep cleaning mask strict (never slice a glyph edge belonging to this bubble)
+          // while allowing bubbleInterior centering to stay strictly in the tapped lobe whenever lineBox centers agree
           let canRestrictToLobe = lobeCuts.length > 0;
-          if (canRestrictToLobe && knownRegion?.lineBoxes?.length) {
+          let canRestrictInteriorToLobe = lobeCuts.length > 0;
+          if (lobeCuts.length > 0 && knownRegion?.lineBoxes?.length) {
             for (const lb of knownRegion.lineBoxes) {
               const lbCx = ((lb.x / 100) * natW - patchX) * analysisScale - subOriginX;
               const lbCy = ((lb.y / 100) * natH - patchY) * analysisScale - subOriginY;
               const lbHalfW = (((lb.width / 100) * natW) * analysisScale) * 0.44;
               const lbHalfH = (((lb.height / 100) * natH) * analysisScale) * 0.42;
+              if (!isPixelInTappedLobe(lbCx, lbCy)) {
+                canRestrictInteriorToLobe = false;
+                canRestrictToLobe = false;
+                break;
+              }
               if (
-                !isPixelInTappedLobe(lbCx, lbCy) ||
                 !isPixelInTappedLobe(lbCx - lbHalfW, lbCy) ||
                 !isPixelInTappedLobe(lbCx + lbHalfW, lbCy) ||
                 !isPixelInTappedLobe(lbCx, lbCy - lbHalfH) ||
                 !isPixelInTappedLobe(lbCx, lbCy + lbHalfH)
               ) {
                 canRestrictToLobe = false;
-                break;
               }
             }
           }
 
           const restrictToLobe = canRestrictToLobe;
+          const restrictInteriorToLobe = canRestrictInteriorToLobe;
           let lobeFilteredCount = 0;
 
           const dilatedMask = new Uint8Array(subSize);
@@ -2640,7 +3269,7 @@ export const cleanBubbleAtPoint = async (
                   let bestRunW = 0;
                   let curRunStart = -1;
                   for (let sx = 1; sx <= subW - 2; sx++) {
-                    const ok = !subOutside[rowOff + sx] && (!restrictToLobe || isPixelInTappedLobe(sx, sy));
+                    const ok = !subOutside[rowOff + sx] && (!restrictInteriorToLobe || isPixelInTappedLobe(sx, sy));
                     if (ok) {
                       if (curRunStart === -1) curRunStart = sx;
                     } else if (curRunStart !== -1) {
@@ -2684,10 +3313,19 @@ export const cleanBubbleAtPoint = async (
                   const p25Width = sortedWidths[Math.floor(sortedWidths.length * 0.25)] || peakW;
                   const p50Width = sortedWidths[Math.floor(sortedWidths.length * 0.5)] || peakW;
 
-                  const textSpanW = bMaxX - bMinX + 1;
-                  const safeBubbleW = Math.min(p25Width * 0.86, p50Width * 0.80, peakW * 0.78);
-                  const usableW = Math.max(Math.min(textSpanW * 0.96, peakW * 0.88), safeBubbleW);
-                  const usableH = Math.max((bMaxY - bMinY + 1) * 1.05, bodyH * 0.80);
+                  // Detect spiky/starburst bubbles via width oscillation & low body solidity
+                  let widthJitterSum = 0;
+                  let totalRowArea = 0;
+                  for (let ri = 0; ri < lobeRows.length; ri++) {
+                    totalRowArea += lobeRows[ri].width;
+                    if (ri > 0) widthJitterSum += Math.abs(lobeRows[ri].width - lobeRows[ri - 1].width);
+                  }
+                  const avgRowStep = lobeRows.length > 1 ? widthJitterSum / (lobeRows.length - 1) : 0;
+                  const bodySolidity = totalRowArea / Math.max(1, peakW * Math.max(1, lobeRows.length));
+                  const isSpikyBubble =
+                    (p50Width > 10 && avgRowStep / p50Width > 0.10) ||
+                    (peakW > 24 && p50Width / peakW < 0.80) ||
+                    (bodySolidity < 0.64 && peakW > 32);
 
                   // Median X of central body rows resists side-tail / spike pull on asymmetric bubbles
                   const sortedMidXs = sampleRows.map((r) => (r.left + r.right) * 0.5).sort((a, b) => a - b);
@@ -2701,7 +3339,7 @@ export const cleanBubbleAtPoint = async (
                     const rowOff = sy * subW;
                     for (let sx = 1; sx <= subW - 2; sx++) {
                       const idx = rowOff + sx;
-                      const ok = !subOutside[idx] && (!restrictToLobe || isPixelInTappedLobe(sx, sy));
+                      const ok = !subOutside[idx] && (!restrictInteriorToLobe || isPixelInTappedLobe(sx, sy));
                       if (!ok) continue;
                       let d = INF;
                       const up = dt[idx - subW] + 3;
@@ -2766,6 +3404,53 @@ export const cleanBubbleAtPoint = async (
                     finalCenterY = clearY;
                   }
 
+                  // Measure exact wall clearance via rays across central bands from finalCenter so text ALWAYS stays strictly inside outlines & spikes
+                  const cRx = Math.max(1, Math.min(subW - 2, Math.round(finalCenterX)));
+                  const cRy = Math.max(1, Math.min(subH - 2, Math.round(finalCenterY)));
+                  const isOk = (sx: number, sy: number) =>
+                    sx >= 1 && sx <= subW - 2 && sy >= 1 && sy <= subH - 2 &&
+                    !subOutside[sy * subW + sx] && (!restrictInteriorToLobe || isPixelInTappedLobe(sx, sy));
+
+                  const yOffsets = [Math.round(-bodyH * 0.18), 0, Math.round(bodyH * 0.18)];
+                  let minHorzSpan = Infinity;
+                  for (const yo of yOffsets) {
+                    const ry = Math.max(1, Math.min(subH - 2, cRy + yo));
+                    let ld = 0;
+                    while (isOk(cRx - ld, ry)) ld++;
+                    let rd = 0;
+                    while (isOk(cRx + rd, ry)) rd++;
+                    const span = Math.min(ld, rd) * 2;
+                    if (span > 12 && span < minHorzSpan) minHorzSpan = span;
+                  }
+                  const xOffsets = [Math.round(-p50Width * 0.18), 0, Math.round(p50Width * 0.18)];
+                  let minVertSpan = Infinity;
+                  for (const xo of xOffsets) {
+                    const rx = Math.max(1, Math.min(subW - 2, cRx + xo));
+                    let td = 0;
+                    while (isOk(rx, cRy - td)) td++;
+                    let bd = 0;
+                    while (isOk(rx, cRy + bd)) bd++;
+                    const span = Math.min(td, bd) * 2;
+                    if (span > 10 && span < minVertSpan) minVertSpan = span;
+                  }
+
+                  const inscribedR = maxDt > 0 ? maxDt / 3.0 : Math.min(p50Width, bodyH) * 0.42;
+                  const rayW = minHorzSpan < Infinity ? minHorzSpan : p25Width;
+                  const rayH = minVertSpan < Infinity ? minVertSpan : bodyH;
+                  let usableW: number;
+                  let usableH: number;
+                  if (isSpikyBubble) {
+                    // Spiky starburst bubble: stay strictly inside the calm central eye with a visible gap from every inward spike!
+                    usableW = Math.min(rayW * 0.76, p25Width * 0.74, p50Width * 0.68, inscribedR * 2.15);
+                    usableH = Math.min(rayH * 0.74, bodyH * 0.60, inscribedR * 2.00);
+                  } else {
+                    // Normal oval/round/cloud/rect bubble: comfortable breathing gap inside curved walls
+                    usableW = Math.min(rayW * 0.84, p25Width * 0.84, p50Width * 0.80, inscribedR * 2.95);
+                    usableH = Math.min(rayH * 0.82, bodyH * 0.74, inscribedR * 2.65);
+                  }
+                  usableW = Math.max(Math.min(p50Width * 0.55, 24), usableW);
+                  usableH = Math.max(Math.min(bodyH * 0.50, 18), usableH);
+
                   patch.bubbleInterior = {
                     centerX: Number(
                       Math.max(1, Math.min(99, ((patchX + (subOriginX + finalCenterX) / analysisScale) / natW) * 100)).toFixed(4)
@@ -2773,8 +3458,8 @@ export const cleanBubbleAtPoint = async (
                     centerY: Number(
                       Math.max(1, Math.min(99, ((patchY + (subOriginY + finalCenterY) / analysisScale) / natH) * 100)).toFixed(4)
                     ),
-                    widthPct: Number(Math.max(4, Math.min(84, ((usableW / analysisScale) / natW) * 100)).toFixed(4)),
-                    heightPct: Number(Math.max(2, Math.min(72, ((usableH / analysisScale) / natH) * 100)).toFixed(4)),
+                    widthPct: Number(Math.max(4, Math.min(82, ((usableW / analysisScale) / natW) * 100)).toFixed(4)),
+                    heightPct: Number(Math.max(2, Math.min(68, ((usableH / analysisScale) / natH) * 100)).toFixed(4)),
                   };
                 }
 
@@ -2793,7 +3478,12 @@ export const cleanBubbleAtPoint = async (
         const krHalfWCanvas = knownScaledW > 0 ? Math.round(knownScaledW * 0.62 + 52) : 0;
         const krHalfHCanvas = knownScaledH > 0 ? Math.round(knownScaledH * 0.68 + 48) : 0;
 
-        const winHalfW = Math.round(Math.max(Math.min(canvasW * 0.42, 360), krHalfWCanvas));
+        const winHalfW = Math.round(
+          Math.max(
+            isManualTap && !clipRect ? Math.min(canvasW * 0.54, 480) : Math.min(canvasW * 0.42, 360),
+            krHalfWCanvas
+          )
+        );
         const winHalfH = Math.round(Math.max(Math.min(canvasH * 0.32, 260), krHalfHCanvas));
         const anchorCenterX = Math.max(0, Math.min(canvasW - 1, Math.round(krCenterXCanvas)));
         const anchorCenterY = Math.max(0, Math.min(canvasH - 1, Math.round(krCenterYCanvas)));
@@ -2808,16 +3498,24 @@ export const cleanBubbleAtPoint = async (
 
         // Precompute knownRegion bounds & per-line boxes in window coordinates
         const hasKnownRegion = Boolean(knownRegion && knownScaledW > 6 && knownScaledH > 6);
-        const krWMinX = hasKnownRegion
+        const krWMinX = clipRect
+          ? Math.max(1, Math.floor((((clipRect.x / 100) * natW) - patchX) * analysisScale - wMinX))
+          : hasKnownRegion
           ? Math.max(1, Math.floor(krCenterXCanvas - knownScaledW * 0.54 - 12 - wMinX))
           : -1;
-        const krWMaxX = hasKnownRegion
+        const krWMaxX = clipRect
+          ? Math.min(winW - 2, Math.ceil(((((clipRect.x + clipRect.w) / 100) * natW) - patchX) * analysisScale - wMinX))
+          : hasKnownRegion
           ? Math.min(winW - 2, Math.ceil(krCenterXCanvas + knownScaledW * 0.54 + 12 - wMinX))
           : -1;
-        const krWMinY = hasKnownRegion
+        const krWMinY = clipRect
+          ? Math.max(1, Math.floor((((clipRect.y / 100) * natH) - patchY) * analysisScale - wMinY))
+          : hasKnownRegion
           ? Math.max(1, Math.floor(krCenterYCanvas - knownScaledH * 0.54 - 10 - wMinY))
           : -1;
-        const krWMaxY = hasKnownRegion
+        const krWMaxY = clipRect
+          ? Math.min(winH - 2, Math.ceil(((((clipRect.y + clipRect.h) / 100) * natH) - patchY) * analysisScale - wMinY))
+          : hasKnownRegion
           ? Math.min(winH - 2, Math.ceil(krCenterYCanvas + knownScaledH * 0.54 + 10 - wMinY))
           : -1;
 
@@ -2887,8 +3585,8 @@ export const cleanBubbleAtPoint = async (
           for (let tx = 0; tx < tilesX; tx++) {
             const xStart = tx * tileSize;
             const xEnd = Math.min(winW, xStart + tileSize);
-            const outsideSamples: { lum: number; r: number; g: number; b: number }[] = [];
-            const allSamples: { lum: number; r: number; g: number; b: number }[] = [];
+            const outsideSamples: { lum: number; sat: number; r: number; g: number; b: number }[] = [];
+            const allSamples: { lum: number; sat: number; r: number; g: number; b: number }[] = [];
 
             for (let wy = yStart; wy < yEnd; wy += 2) {
               const py = wMinY + wy;
@@ -2899,15 +3597,28 @@ export const cleanBubbleAtPoint = async (
                 const r = data[pOff];
                 const g = data[pOff + 1];
                 const b = data[pOff + 2];
-                const item = { lum: getLum(r, g, b), r, g, b };
+                const pxSat = Math.max(r, g, b) - Math.min(r, g, b);
+                const item = { lum: getLum(r, g, b), sat: pxSat, r, g, b };
                 allSamples.push(item);
-                if (!hasLineBoxes || !inStrictLineMask[rowOff + wx]) {
+                const skipLikelyGlyph =
+                  !hasLineBoxes &&
+                  ((item.lum > 236 && pxSat < 32) || (item.lum < 26 && pxSat < 32));
+                if ((!hasLineBoxes || !inStrictLineMask[rowOff + wx]) && !skipLikelyGlyph) {
                   outsideSamples.push(item);
                 }
               }
             }
 
-            const chosen = outsideSamples.length >= 4 ? outsideSamples : allSamples;
+            let chosen = outsideSamples.length >= 6 ? outsideSamples : allSamples;
+            // Avoid letting saturated red/pink text glow bias local skin/art tile backgrounds
+            if (!hasLineBoxes && chosen.length >= 10) {
+              const bySat = chosen.slice().sort((a, b) => a.sat - b.sat);
+              const satSpread = bySat[bySat.length - 1].sat - bySat[0].sat;
+              if (satSpread >= 24) {
+                const lowSatSlice = bySat.slice(0, Math.max(6, Math.ceil(bySat.length * 0.58)));
+                chosen = lowSatSlice;
+              }
+            }
             chosen.sort((a, b) => a.lum - b.lum);
             const midStart = Math.floor(chosen.length * 0.30);
             const midEnd = Math.max(midStart + 1, Math.ceil(chosen.length * 0.70));
@@ -2922,7 +3633,7 @@ export const cleanBubbleAtPoint = async (
             tileR[tIdx] = sR / (sCnt || 1);
             tileG[tIdx] = sG / (sCnt || 1);
             tileB[tIdx] = sB / (sCnt || 1);
-            tileHasCleanOutside[tIdx] = outsideSamples.length >= 4 ? 1 : 0;
+            tileHasCleanOutside[tIdx] = outsideSamples.length >= 6 ? 1 : 0;
           }
         }
 
@@ -3335,27 +4046,50 @@ export const cleanBubbleAtPoint = async (
               const lumDiff = lum - bLum;
               const inTextZone = hasLineBoxes ? inHaloZoneMask[wIdx] === 1 : false;
 
-              if (diff > 24 || Math.abs(lumDiff) > 14) {
+              if (diff > 22 || Math.abs(lumDiff) > 13) {
                 allContrastMask[wIdx] = 1;
+                const pxSat = Math.max(r, g, b) - Math.min(r, g, b);
+                const inKnownBox =
+                  hasKnownRegion &&
+                  wx >= krWMinX &&
+                  wx <= krWMaxX &&
+                  wy >= krWMinY &&
+                  wy <= krWMaxY;
+                // White text straddling a dark panel border into a pure white gutter keeps dark/grey outlines
+                // so bottom-half outlined letters are captured while long panel borders remain protected by touchesEdge!
+                const isDarkOutlineOnBrightBg =
+                  (inTextZone || inKnownBox) &&
+                  targetSign === 1 &&
+                  bLum >= 205 &&
+                  lumDiff < -28 &&
+                  lum < 175 &&
+                  pxSat < 65;
                 if (hasLineBoxes) {
-                  if (inTextZone && (diff > 24 || Math.abs(lumDiff) > 15)) {
-                    const pxSat = Math.max(r, g, b) - Math.min(r, g, b);
+                  if (inTextZone && (diff > 22 || Math.abs(lumDiff) > 14)) {
                     const matchesPolarity =
-                      targetSign === 1 ? (lumDiff > 16 || (lum > 210 && pxSat < 55)) :
-                      targetSign === -1 ? (lumDiff < -16 || (lum < 52 && pxSat < 55)) :
-                      (diff > 28);
+                      targetSign === 1
+                        ? (lumDiff > 14 || (lum > 210 && pxSat < 55) || isDarkOutlineOnBrightBg)
+                        : targetSign === -1
+                        ? (lumDiff < -14 || (lum < 52 && pxSat < 55))
+                        : (diff > 26);
                     if (matchesPolarity) {
                       candidateInkMask[wIdx] = 1;
                     }
                   }
                 } else {
                   const samePolarity =
-                    targetSign === 1 ? lumDiff > 16 :
-                    targetSign === -1 ? lumDiff < -16 :
-                    diff > 32;
-                  const matchesInkColor =
-                    Math.abs(r - inkR) + Math.abs(g - inkG) + Math.abs(b - inkB) < 120;
-                  if (samePolarity || matchesInkColor) {
+                    targetSign === 1
+                      ? (lumDiff > 16 || isDarkOutlineOnBrightBg)
+                      : targetSign === -1
+                      ? lumDiff < -16
+                      : diff > 28;
+                  const isBrightGlyphCore =
+                    inKnownBox &&
+                    targetSign === 1 &&
+                    lum > 236 &&
+                    pxSat < 28 &&
+                    diff > 14;
+                  if (samePolarity || isBrightGlyphCore) {
                     candidateInkMask[wIdx] = 1;
                   }
                 }
@@ -3382,6 +4116,53 @@ export const cleanBubbleAtPoint = async (
                 }
               }
             }
+          }
+        }
+
+        // Peel thin continuous bright vertical speedlines out of candidateInkMask on artwork before CC labeling
+        // so letters crossing speedlines stay isolated, words don't get cut off, and speedlines stay intact for Pass 2 redraw!
+        if (!isFlatUniformBg && targetSign === 1) {
+          const speedlineRunMask = new Uint8Array(winSize);
+          const minRunLen = Math.max(38, Math.round(winH * 0.18));
+          for (let wx = 0; wx < winW; wx++) {
+            let runStart = -1;
+            let thinCount = 0;
+            let runLen = 0;
+            for (let wy = 0; wy <= winH; wy++) {
+              const active = wy < winH && candidateInkMask[wy * winW + wx] === 1;
+              if (active) {
+                if (runStart === -1) {
+                  runStart = wy;
+                  thinCount = 0;
+                  runLen = 0;
+                }
+                runLen++;
+                // Check local horizontal stroke width (speedlines are 1-4px wide)
+                let lx = wx;
+                while (lx > 0 && wx - lx < 4 && candidateInkMask[wy * winW + lx - 1]) lx--;
+                let rx = wx;
+                while (rx < winW - 1 && rx - wx < 4 && candidateInkMask[wy * winW + rx + 1]) rx++;
+                if (rx - lx + 1 <= 4) thinCount++;
+              } else if (runStart !== -1) {
+                if (runLen >= minRunLen && thinCount / runLen >= 0.45) {
+                  for (let y = runStart; y < wy; y++) {
+                    const idx = y * winW + wx;
+                    // Only peel pure thin speedline segments (keep thick horizontal glyph intersections!)
+                    let lx = wx;
+                    while (lx > 0 && wx - lx < 4 && candidateInkMask[y * winW + lx - 1]) lx--;
+                    let rx = wx;
+                    while (rx < winW - 1 && rx - wx < 4 && candidateInkMask[y * winW + rx + 1]) rx++;
+                    if (rx - lx + 1 <= 3) {
+                      speedlineRunMask[idx] = 1;
+                    }
+                  }
+                }
+                runStart = -1;
+              }
+            }
+          }
+          for (let i = 0; i < winSize; i++) {
+            if (speedlineRunMask[i]) candidateInkMask[i] = 0;
           }
         }
 
@@ -3486,14 +4267,20 @@ export const cleanBubbleAtPoint = async (
               (touchesEdge || area > maxAllowedArea || cW > maxAllowedW || cH > maxAllowedH)
             ) {
               // Giant/edge-touching connected components are panel borders, spiky shout bubble rings, or hair/frame outlines:
-              // ALWAYS protect their pixels so dilation/halo growth NEVER erases or smears them!
+              // ALWAYS protect their pixels so dilation/halo growth NEVER erases or smears them —
+              // EXCEPT bright narrow speedline streaks behind white artwork text (so they never block sibling word expansion!).
+              const isBrightSpeedlineOnArt =
+                !isFlatUniformBg &&
+                targetSign === 1 &&
+                lumSum / area > seedBgLum + 18 &&
+                (cW <= Math.max(10, Math.round(winW * 0.03)) || cH <= Math.max(10, Math.round(winH * 0.03)));
               const extendsOutsideCore =
                 !hasKnownRegion ||
                 cMinX < krWMinX - 8 ||
                 cMaxX > krWMaxX + 8 ||
                 cMinY < krWMinY - 8 ||
                 cMaxY > krWMaxY + 8;
-              if (extendsOutsideCore || area > maxAllowedArea) {
+              if (!isBrightSpeedlineOnArt && (extendsOutsideCore || area > maxAllowedArea)) {
                 for (let k = 0; k < pixels.length; k++) {
                   rejectedBorderPixels.push(pixels[k]);
                 }
@@ -3721,12 +4508,12 @@ export const cleanBubbleAtPoint = async (
           ? Math.max(18, Math.round(anchorH * 1.45))
           : isFlatUniformBg
           ? Math.min(88, Math.max(42, Math.round(anchorH * (isManualTap ? 3.1 : 2.2))))
-          : Math.min(64, Math.max(30, Math.round(anchorH * (isManualTap ? 2.4 : 2.0))));
+          : Math.min(88, Math.max(36, Math.round(anchorH * (isManualTap ? 2.9 : 2.3))));
         const maxGapY = hasLineBoxes
           ? Math.max(13, Math.round(anchorH * 1.0))
           : isFlatUniformBg
           ? Math.min(72, Math.max(34, Math.round(anchorH * (isManualTap ? 2.3 : 1.55))))
-          : Math.min(44, Math.max(20, Math.round(anchorH * (isManualTap ? 1.7 : 1.25))));
+          : Math.min(54, Math.max(22, Math.round(anchorH * (isManualTap ? 1.9 : 1.4))));
 
         // Fast Y-sorted neighbor expansion (avoids O(C²) scan lag on dense pages!)
         const sortedOrder = validComps.map((_, idx) => idx).sort((a, b) => validComps[a].minY - validComps[b].minY);
@@ -3800,8 +4587,12 @@ export const cleanBubbleAtPoint = async (
               if (crossedBorder) continue;
             }
 
-            // Allow softer grey shadows/echoes/thin punctuation of the same polarity
-            if (!hasLineBoxes && !isFlatUniformBg && Math.max(gapX, gapY) > 3 && Math.abs(B.meanLum - anchorMeanLum) > (isManualTap ? 105 : 78)) {
+            // Allow softer grey shadows/echoes/thin punctuation & dual-polarity outlines inside knownRegion
+            const bothInKnownBox =
+              hasKnownRegion &&
+              A.maxX >= krWMinX && A.minX <= krWMaxX && A.maxY >= krWMinY && A.minY <= krWMaxY &&
+              B.maxX >= krWMinX && B.minX <= krWMaxX && B.maxY >= krWMinY && B.minY <= krWMaxY;
+            if (!hasLineBoxes && !isFlatUniformBg && !bothInKnownBox && Math.max(gapX, gapY) > 3 && Math.abs(B.meanLum - anchorMeanLum) > (isManualTap ? 105 : 78)) {
               continue;
             }
 
@@ -3828,17 +4619,21 @@ export const cleanBubbleAtPoint = async (
           return;
         }
 
-        // B4. Crisp outline / halo / drop-shadow / colored-glow expansion around selected letters
+        // B4. Crisp outline / halo / drop-shadow / wide vector-aligned colored-glow expansion around selected letters
         let rimBrightCount = 0;
         let rimDarkCount = 0;
         let rimColorCount = 0;
         let rimTotal = 0;
         let outerLumSum = 0;
         let outerCount = 0;
+        let glowDeltaRSum = 0;
+        let glowDeltaGSum = 0;
+        let glowDeltaBSum = 0;
+        let glowSamples = 0;
 
-        for (let wy = 2; wy < winH - 2; wy++) {
+        for (let wy = 3; wy < winH - 3; wy++) {
           const rowOff = wy * winW;
-          for (let wx = 2; wx < winW - 2; wx++) {
+          for (let wx = 3; wx < winW - 3; wx++) {
             const idx = rowOff + wx;
             if (rawClusterMask[idx]) continue;
 
@@ -3846,7 +4641,9 @@ export const cleanBubbleAtPoint = async (
               rawClusterMask[idx - 1] || rawClusterMask[idx + 1] ||
               rawClusterMask[idx - winW] || rawClusterMask[idx + winW] ||
               rawClusterMask[idx - 2] || rawClusterMask[idx + 2] ||
-              rawClusterMask[idx - winW * 2] || rawClusterMask[idx + winW * 2];
+              rawClusterMask[idx - winW * 2] || rawClusterMask[idx + winW * 2] ||
+              rawClusterMask[idx - 3] || rawClusterMask[idx + 3] ||
+              rawClusterMask[idx - winW * 3] || rawClusterMask[idx + winW * 3];
 
             const pOff = ((wMinY + wy) * canvasW + (wMinX + wx)) * 4;
             const pr = data[pOff];
@@ -3856,11 +4653,22 @@ export const cleanBubbleAtPoint = async (
 
             if (touchesLetter) {
               const [bR, bG, bB, bLum] = getLocalArtBg(wx, wy);
-              const cDiff = Math.abs(pr - bR) + Math.abs(pg - bG) + Math.abs(pb - bB);
+              const bgSat = Math.max(bR, bG, bB) - Math.min(bR, bG, bB);
+              const prSat = Math.max(pr, pg, pb) - Math.min(pr, pg, pb);
+              const dR = pr - bR;
+              const dG = pg - bG;
+              const dB = pb - bB;
+              const cDiff = Math.abs(dR) + Math.abs(dG) + Math.abs(dB);
               rimTotal++;
-              if (lum > bLum + 26 || lum > 205) rimBrightCount++;
-              if (lum < bLum - 26 || lum < 75) rimDarkCount++;
-              if (cDiff > 42) rimColorCount++;
+              if (lum > bLum + 24 || lum > 205) rimBrightCount++;
+              if (lum < bLum - 24 || lum < 75) rimDarkCount++;
+              if (cDiff > 28 && prSat - bgSat >= 8) {
+                rimColorCount++;
+                glowDeltaRSum += dR;
+                glowDeltaGSum += dG;
+                glowDeltaBSum += dB;
+                glowSamples++;
+              }
             } else if (wx % 4 === 0 && wy % 4 === 0 && !allContrastMask[idx] && (!hasLineBoxes || !inStrictLineMask[idx])) {
               outerLumSum += lum;
               outerCount++;
@@ -3870,10 +4678,19 @@ export const cleanBubbleAtPoint = async (
 
         const avgOuterArtLum = outerCount > 0 ? outerLumSum / outerCount : seedBgLum;
         const hasBrightHalo = rimTotal > 0 && rimBrightCount / rimTotal > 0.22 && avgOuterArtLum < 210;
-        const hasDarkOutline = rimTotal > 0 && rimDarkCount / rimTotal > 0.22 && avgOuterArtLum > 55;
-        const hasColorGlow = rimTotal > 0 && rimColorCount / rimTotal > 0.30;
+        const hasDarkOutline = rimTotal > 0 && rimDarkCount / rimTotal > 0.20 && avgOuterArtLum > 55;
+        const hasColorGlow = rimTotal > 0 && glowSamples >= 6 && rimColorCount / rimTotal > 0.20;
 
-        // Grow connected halo / outline / drop shadow cleanly (clamped inside line halo zone if known!)
+        // Unit color direction vector of the measured glow (e.g. pink/red neon halo around white italic text)
+        const gVecR = glowSamples > 0 ? glowDeltaRSum / glowSamples : 0;
+        const gVecG = glowSamples > 0 ? glowDeltaGSum / glowSamples : 0;
+        const gVecB = glowSamples > 0 ? glowDeltaBSum / glowSamples : 0;
+        const gVecLen = Math.hypot(gVecR, gVecG, gVecB) || 1;
+        const gUnitR = gVecR / gVecLen;
+        const gUnitG = gVecG / gVecLen;
+        const gUnitB = gVecB / gVecLen;
+
+        // Grow connected halo / outline / drop shadow / wide vector-aligned colored glow cleanly (never spills onto normal skin/hair!)
         const expandedGlyphAndHalo = new Uint8Array(rawClusterMask);
         if (hasBrightHalo || hasDarkOutline || hasColorGlow) {
           const haloQ = new Int32Array(winSize);
@@ -3886,10 +4703,11 @@ export const cleanBubbleAtPoint = async (
               haloQ[hTail++] = i;
             }
           }
-          // On textured artwork, keep halo/outline growth crisp & tight so it NEVER bleeds into dark hair/desk/chair outlines!
           const maxHaloSteps = isFlatUniformBg
             ? Math.max(5, Math.min(9, Math.round(7.2 * analysisScale)))
-            : Math.max(3, Math.min(5, Math.round(4.2 * analysisScale)));
+            : hasColorGlow
+            ? Math.max(10, Math.min(18, Math.round(14 * analysisScale)))
+            : Math.max(3, Math.min(6, Math.round(4.5 * analysisScale)));
           while (hHead < hTail) {
             const cur = haloQ[hHead++];
             const nextD = haloDist[cur] + 1;
@@ -3899,6 +4717,7 @@ export const cleanBubbleAtPoint = async (
             const tryGrow = (nIdx: number, nx: number, ny: number) => {
               if (haloDist[nIdx] !== -1 || protectedBorderMask[nIdx]) return;
               if (hasLineBoxes && !inHaloZoneMask[nIdx]) return;
+              if (!hasLineBoxes && hasKnownRegion && (nx < krWMinX - 10 || nx > krWMaxX + 10 || ny < krWMinY - 10 || ny > krWMaxY + 10)) return;
               const pOff = ((wMinY + ny) * canvasW + (wMinX + nx)) * 4;
               const nr = data[pOff];
               const ng = data[pOff + 1];
@@ -3906,10 +4725,21 @@ export const cleanBubbleAtPoint = async (
               const nLum = getLum(nr, ng, nb);
               const nSat = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
               const [bR, bG, bB, localBgLum] = getLocalArtBg(nx, ny);
-              const cDiff = Math.abs(nr - bR) + Math.abs(ng - bG) + Math.abs(nb - bB);
-              const isBrightOutlinePx = hasBrightHalo && (isFlatUniformBg ? nLum > Math.max(168, localBgLum + 18) : nLum > 192 && nSat < 60);
-              const isDarkOutlinePx = hasDarkOutline && (isFlatUniformBg ? nLum < Math.min(118, localBgLum - 18) : nLum < 76 && nSat < 68);
-              const isColorGlowPx = hasColorGlow && nextD <= 3 && cDiff > 44;
+              const localBgSat = Math.max(bR, bG, bB) - Math.min(bR, bG, bB);
+              const dR = nr - bR;
+              const dG = ng - bG;
+              const dB = nb - bB;
+              const cDiff = Math.abs(dR) + Math.abs(dG) + Math.abs(dB);
+              const isBrightOutlinePx = hasBrightHalo && nextD <= 5 && (isFlatUniformBg ? nLum > Math.max(168, localBgLum + 18) : nLum > 192 && nSat < 60);
+              const isDarkOutlinePx = hasDarkOutline && nextD <= 5 && (isFlatUniformBg ? nLum < Math.min(118, localBgLum - 18) : nLum < 88 && nSat < 68);
+              let isColorGlowPx = false;
+              if (hasColorGlow && cDiff > 18 && nSat >= localBgSat + 4) {
+                const dLen = Math.hypot(dR, dG, dB) || 1;
+                const proj = dR * gUnitR + dG * gUnitG + dB * gUnitB;
+                const cosSim = proj / dLen;
+                // Wide neon glow must align with measured glow hue vector so normal skin/hair is never eaten
+                isColorGlowPx = cosSim >= 0.50 && proj >= 10;
+              }
               if (isBrightOutlinePx || isDarkOutlinePx || isColorGlowPx) {
                 haloDist[nIdx] = nextD;
                 expandedGlyphAndHalo[nIdx] = 1;
@@ -3920,6 +4750,50 @@ export const cleanBubbleAtPoint = async (
             if (cx < winW - 1) tryGrow(cur + 1, cx + 1, cy);
             if (cy > 0) tryGrow(cur - winW, cx, cy - 1);
             if (cy < winH - 1) tryGrow(cur + winW, cx, cy + 1);
+          }
+
+          // Also clear isolated soft glow haze pockets trapped between letters/lines inside the tight text bbox
+          if (hasColorGlow && !hasLineBoxes) {
+            let tMinX = winW, tMaxX = 0, tMinY = winH, tMaxY = 0;
+            for (let wy = 0; wy < winH; wy++) {
+              const rowOff = wy * winW;
+              for (let wx = 0; wx < winW; wx++) {
+                if (rawClusterMask[rowOff + wx]) {
+                  if (wx < tMinX) tMinX = wx;
+                  if (wx > tMaxX) tMaxX = wx;
+                  if (wy < tMinY) tMinY = wy;
+                  if (wy > tMaxY) tMaxY = wy;
+                }
+              }
+            }
+            const padX = Math.min(14, Math.round(10 * analysisScale));
+            const padY = Math.min(14, Math.round(10 * analysisScale));
+            const bx0 = Math.max(0, tMinX - padX);
+            const bx1 = Math.min(winW - 1, tMaxX + padX);
+            const by0 = Math.max(0, tMinY - padY);
+            const by1 = Math.min(winH - 1, tMaxY + padY);
+            for (let wy = by0; wy <= by1; wy++) {
+              const rowOff = wy * winW;
+              for (let wx = bx0; wx <= bx1; wx++) {
+                const idx = rowOff + wx;
+                if (expandedGlyphAndHalo[idx] || protectedBorderMask[idx]) continue;
+                const pOff = ((wMinY + wy) * canvasW + (wMinX + wx)) * 4;
+                const nr = data[pOff];
+                const ng = data[pOff + 1];
+                const nb = data[pOff + 2];
+                const nSat = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
+                const [bR, bG, bB] = getLocalArtBg(wx, wy);
+                const localBgSat = Math.max(bR, bG, bB) - Math.min(bR, bG, bB);
+                const dR = nr - bR;
+                const dG = ng - bG;
+                const dB = nb - bB;
+                const dLen = Math.hypot(dR, dG, dB) || 1;
+                const proj = dR * gUnitR + dG * gUnitG + dB * gUnitB;
+                if (nSat >= localBgSat + 7 && proj >= 16 && proj / dLen >= 0.62) {
+                  expandedGlyphAndHalo[idx] = 1;
+                }
+              }
+            }
           }
         }
 
@@ -4014,6 +4888,29 @@ export const cleanBubbleAtPoint = async (
                 (wy > 1 && dilatedClusterMask[i - winW * 2]) ||
                 (wy < winH - 2 && dilatedClusterMask[i + winW * 2]);
               if (nearMask) continue;
+            }
+            if (hasColorGlow) {
+              const nearMask =
+                (wx > 1 && dilatedClusterMask[i - 2]) ||
+                (wx < winW - 2 && dilatedClusterMask[i + 2]) ||
+                (wy > 1 && dilatedClusterMask[i - winW * 2]) ||
+                (wy < winH - 2 && dilatedClusterMask[i + winW * 2]) ||
+                (wx > 3 && dilatedClusterMask[i - 4]) ||
+                (wx < winW - 4 && dilatedClusterMask[i + 4]) ||
+                (wy > 3 && dilatedClusterMask[i - winW * 4]) ||
+                (wy < winH - 4 && dilatedClusterMask[i + winW * 4]);
+              if (nearMask) {
+                const pOff = ((wMinY + wy) * canvasW + (wMinX + wx)) * 4;
+                const [bR, bG, bB] = getLocalArtBg(wx, wy);
+                const bgSat = Math.max(bR, bG, bB) - Math.min(bR, bG, bB);
+                const pxSat = Math.max(data[pOff], data[pOff + 1], data[pOff + 2]) - Math.min(data[pOff], data[pOff + 1], data[pOff + 2]);
+                const dR = data[pOff] - bR;
+                const dG = data[pOff + 1] - bG;
+                const dB = data[pOff + 2] - bB;
+                const dLen = Math.hypot(dR, dG, dB) || 1;
+                const proj = dR * gUnitR + dG * gUnitG + dB * gUnitB;
+                if (pxSat - bgSat >= 5 && proj >= 10 && proj / dLen >= 0.50) continue;
+              }
             }
             winPaperMask[i] = 1;
           }
@@ -4214,8 +5111,55 @@ export const cleanBubbleAtPoint = async (
                     biCenterX = bClearX;
                     biCenterY = bClearY;
                   }
-                  biWidth = Math.max(Math.min(gW * 0.96, peakBW * 0.88), Math.min(p25W * 0.86, p50W * 0.80, peakBW * 0.78));
-                  biHeight = Math.max(gH * 1.05, bH * 0.80);
+                  // Detect spiky/starburst Case B bubbles & compute strict ray-clamped safe inner box
+                  let bJitterSum = 0;
+                  let bTotalArea = 0;
+                  for (let ri = 0; ri < bRows.length; ri++) {
+                    bTotalArea += bRows[ri].width;
+                    if (ri > 0) bJitterSum += Math.abs(bRows[ri].width - bRows[ri - 1].width);
+                  }
+                  const bAvgStep = bRows.length > 1 ? bJitterSum / (bRows.length - 1) : 0;
+                  const bSolidity = bTotalArea / Math.max(1, peakBW * Math.max(1, bRows.length));
+                  const bIsSpiky =
+                    (p50W > 10 && bAvgStep / p50W > 0.10) ||
+                    (peakBW > 24 && p50W / peakBW < 0.80) ||
+                    (bSolidity < 0.64 && peakBW > 32);
+
+                  const bYOffsets = [Math.round(-bH * 0.18), 0, Math.round(bH * 0.18)];
+                  let bMinHSpan = Infinity;
+                  for (const yo of bYOffsets) {
+                    const ry = Math.max(1, Math.min(winH - 2, byI + yo));
+                    let ld = 0;
+                    while (bxI - ld >= 1 && bVisited[ry * winW + (bxI - ld)]) ld++;
+                    let rd = 0;
+                    while (bxI + rd <= winW - 2 && bVisited[ry * winW + (bxI + rd)]) rd++;
+                    const span = Math.min(ld, rd) * 2;
+                    if (span > 12 && span < bMinHSpan) bMinHSpan = span;
+                  }
+                  const bXOffsets = [Math.round(-p50W * 0.18), 0, Math.round(p50W * 0.18)];
+                  let bMinVSpan = Infinity;
+                  for (const xo of bXOffsets) {
+                    const rx = Math.max(1, Math.min(winW - 2, bxI + xo));
+                    let td = 0;
+                    while (byI - td >= 1 && bVisited[(byI - td) * winW + rx]) td++;
+                    let bd = 0;
+                    while (byI + bd <= winH - 2 && bVisited[(byI + bd) * winW + rx]) bd++;
+                    const span = Math.min(td, bd) * 2;
+                    if (span > 10 && span < bMinVSpan) bMinVSpan = span;
+                  }
+
+                  const bInscribedR = maxBDt > 0 ? maxBDt / 3.0 : Math.min(p50W, bH) * 0.42;
+                  const bRayW = bMinHSpan < Infinity ? bMinHSpan : p25W;
+                  const bRayH = bMinVSpan < Infinity ? bMinVSpan : bH;
+                  if (bIsSpiky) {
+                    biWidth = Math.min(bRayW * 0.74, p25W * 0.72, p50W * 0.66, bInscribedR * 2.10);
+                    biHeight = Math.min(bRayH * 0.72, bH * 0.58, bInscribedR * 1.95);
+                  } else {
+                    biWidth = Math.min(bRayW * 0.84, p25W * 0.84, p50W * 0.80, bInscribedR * 2.95);
+                    biHeight = Math.min(bRayH * 0.82, bH * 0.74, bInscribedR * 2.65);
+                  }
+                  biWidth = Math.max(Math.min(p50W * 0.55, 24), biWidth);
+                  biHeight = Math.max(Math.min(bH * 0.50, 18), biHeight);
                 }
               }
             }
@@ -4240,4 +5184,9 @@ export const cleanBubbleAtPoint = async (
       }
     }
   });
+
+  if (clipRect && rawResult) {
+    return clipCleanedPatchToRect(rawResult, clipRect);
+  }
+  return rawResult;
 };

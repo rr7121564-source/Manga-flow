@@ -599,6 +599,176 @@ Omit all unmatched or uncertain OCR items. No markdown, no explanation.`;
     }
   });
 
+  // 5b. Split mistakenly merged script translations across 2+ separately marked connected bubbles
+  app.post('/api/gemini/split-merged-dialogues', async (req, res) => {
+    try {
+      const {
+        groups = [],
+        model = PRIMARY_MODEL,
+        apiKey,
+        apiKeys,
+      } = req.body || {};
+
+      if (!Array.isArray(groups) || groups.length === 0) {
+        res.json({ results: [] });
+        return;
+      }
+
+      const sanitizedGroups = groups
+        .slice(0, 20)
+        .filter(
+          (g: any) =>
+            g &&
+            typeof g.scriptPos === 'number' &&
+            Number.isInteger(g.scriptPos) &&
+            g.scriptPos >= 1 &&
+            typeof g.en === 'string' &&
+            g.en.trim().length > 0 &&
+            typeof g.tl === 'string' &&
+            g.tl.trim().length > 0 &&
+            Array.isArray(g.bubbles) &&
+            g.bubbles.length >= 2
+        )
+        .map((g: any) => ({
+          scriptPos: g.scriptPos,
+          en: String(g.en).trim().slice(0, 1200),
+          tl: String(g.tl).trim().slice(0, 1200),
+          bubbles: g.bubbles
+            .slice(0, 6)
+            .filter((b: any) => b && typeof b.ocrId === 'number' && Number.isInteger(b.ocrId) && typeof b.text === 'string' && b.text.trim().length > 0)
+            .map((b: any) => ({
+              ocrId: b.ocrId,
+              text: String(b.text).trim().slice(0, 500),
+            })),
+        }))
+        .filter((g: any) => g.bubbles.length >= 2);
+
+      if (sanitizedGroups.length === 0) {
+        res.json({ results: [] });
+        return;
+      }
+
+      const promptText = `You are an expert Manga/Manhwa Scanlation Script Un-Merger.
+
+PROBLEM:
+Two or more connected speech bubbles contain SEPARATE dialogues ("bubbles"), but the translation script mistakenly MERGED them into ONE single line ("en" = original English, "tl" = translated dialogue).
+
+TASK:
+For each group in "groups":
+1. Align every bubble's OCR "text" to its exact corresponding portion of "en" (OCR may contain minor typos or broken spaces).
+2. Split "tl" (the translated dialogue) into exact, clean, non-overlapping natural segments — ONE "translatedText" for EACH bubble's "ocrId".
+3. CRITICAL RULES:
+   - Keep the EXACT wording, tone, and language of "tl" (do NOT invent a new translation when "tl" already contains the translation for that part).
+   - Never duplicate a sentence or phrase across two bubbles.
+   - Do NOT drop any words from "tl" — every part of "tl" should belong to its matching bubble.
+   - Preserve natural punctuation ("...", "?", "!", etc.) on each split segment.
+   - Output must include every "ocrId" from that group.
+
+INPUT GROUPS:
+${JSON.stringify(sanitizedGroups)}
+
+OUTPUT FORMAT:
+Return ONLY a JSON array:
+[
+  {
+    "scriptPos": number,
+    "splits": [
+      { "ocrId": number, "translatedText": string }
+    ]
+  }
+]
+No markdown, no explanation.`;
+
+      const { response, modelUsed, keyIndexUsed, totalKeys } = await runWithKeyAndModelFallback({
+        apiKey,
+        apiKeys,
+        requestedModel: model,
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: promptText }],
+          },
+        ],
+        config: {
+          temperature: 0,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                scriptPos: { type: Type.INTEGER },
+                splits: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      ocrId: { type: Type.INTEGER },
+                      translatedText: { type: Type.STRING },
+                    },
+                    required: ['ocrId', 'translatedText'],
+                  },
+                },
+              },
+              required: ['scriptPos', 'splits'],
+            },
+          },
+          safetySettings: [
+            { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+          ],
+        },
+      });
+
+      let rawText = '';
+      try {
+        rawText = (response.text || '[]').trim();
+      } catch {
+        rawText = '[]';
+      }
+      const cleanedJson = rawText
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+
+      let parsed: any[] = [];
+      try {
+        parsed = JSON.parse(cleanedJson || '[]');
+      } catch {
+        const arrMatch = cleanedJson.match(/\[[\s\S]*\]/);
+        if (arrMatch) {
+          try {
+            parsed = JSON.parse(arrMatch[0]);
+          } catch (err) {
+            console.warn('Failed to parse AI split-merged-dialogues JSON:', err);
+          }
+        }
+      }
+
+      const validResults = Array.isArray(parsed)
+        ? parsed
+            .filter((item) => item && typeof item.scriptPos === 'number' && Number.isInteger(item.scriptPos) && Array.isArray(item.splits))
+            .map((item) => ({
+              scriptPos: item.scriptPos,
+              splits: item.splits
+                .filter((s: any) => s && typeof s.ocrId === 'number' && Number.isInteger(s.ocrId) && typeof s.translatedText === 'string' && s.translatedText.trim().length > 0)
+                .map((s: any) => ({
+                  ocrId: s.ocrId,
+                  translatedText: s.translatedText.trim(),
+                })),
+            }))
+            .filter((item) => item.splits.length >= 2)
+        : [];
+
+      res.json({ results: validResults, modelRequested: model, modelUsed, keyIndexUsed, totalKeys });
+    } catch (error: any) {
+      console.error('Error in /api/gemini/split-merged-dialogues:', error?.message || error);
+      res.status(getHttpErrorStatus(error)).json({ error: error?.message || 'Failed to split merged dialogues' });
+    }
+  });
+
   // 6. Smart Translation Typeset Dialogue Matcher (with key rotation & model fallback)
   app.post('/api/gemini/match-dialogues', async (req, res) => {
     try {
