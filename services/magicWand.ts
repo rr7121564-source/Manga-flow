@@ -1153,9 +1153,17 @@ export const cleanBubbleAtPoint = async (
   imageUrl: string,
   clickXPercent: number,
   clickYPercent: number,
-  knownRegion?: CleanKnownRegion
+  knownRegion?: CleanKnownRegion,
+  preloadedImg?: HTMLImageElement | null
 ): Promise<CleanedBubblePatch | null> => {
-  const img = await loadCleanSourceImage(imageUrl);
+  const canReuseLiveImg =
+    preloadedImg &&
+    preloadedImg.complete &&
+    preloadedImg.naturalWidth > 0 &&
+    (imageUrl.startsWith('blob:') ||
+      imageUrl.startsWith('data:') ||
+      Boolean(preloadedImg.crossOrigin));
+  const img = canReuseLiveImg ? preloadedImg : await loadCleanSourceImage(imageUrl);
   if (!img) return null;
 
   const clipRect = knownRegion?.clipRect;
@@ -1206,8 +1214,10 @@ export const cleanBubbleAtPoint = async (
           return;
         }
 
-        // Keep 1:1 native scale for normal pages (<= 1400px); cap ultra-large 4K raw scans
-        const analysisScale = patchW > 1400 ? 1400 / patchW : 1;
+        // Keep sharp native scale for normal pages; cap wide/raw webtoon tap ROIs so mobile cleans feel instant
+        const maxPatchDim = Math.max(patchW, patchH);
+        const analysisCap = isManualTap && !clipRect ? 760 : 1400;
+        const analysisScale = maxPatchDim > analysisCap ? analysisCap / maxPatchDim : 1;
         const canvasW = Math.max(16, Math.round(patchW * analysisScale));
         const canvasH = Math.max(16, Math.round(patchH * analysisScale));
 
@@ -1791,7 +1801,20 @@ export const cleanBubbleAtPoint = async (
         const sharedVisited = new Uint8Array(totalRoiPx);
         const sharedStack = new Int32Array(maxPixels + 4);
         const dirtyVisited = new Int32Array(maxPixels + 4);
-        let bestVisitedSnapshot: Uint8Array | null = null;
+        const bestSnapshotBuf = new Uint8Array(totalRoiPx);
+        const bestDirtyList = new Int32Array(maxPixels + 4);
+        let bestDirtyCount = 0;
+        const commitBestSnapshot = (count: number) => {
+          for (let k = 0; k < bestDirtyCount; k++) {
+            bestSnapshotBuf[bestDirtyList[k]] = 0;
+          }
+          for (let k = 0; k < count; k++) {
+            const pIdx = dirtyVisited[k];
+            bestSnapshotBuf[pIdx] = 1;
+            bestDirtyList[k] = pIdx;
+          }
+          bestDirtyCount = count;
+        };
 
         // 2. Fast boundary-aware flood fill (unrolled 4-neighbors, zero per-pixel heap allocations!)
         const runFloodFill = (seedX: number, seedY: number) => {
@@ -1861,7 +1884,8 @@ export const cleanBubbleAtPoint = async (
               if (roiAtBottomPageEdge) touchesBottomPageEdge = true;
               else internalRoiEdgeTouches++;
             }
-            if (pixelCount >= maxPixels) break;
+            // Abort escaped gutter/background flood-fills immediately instead of wasting 300k+ pixel visits!
+            if (internalRoiEdgeTouches > 36 || pixelCount >= maxPixels) break;
 
             const tryNeighbor = (nIdx: number) => {
               if (sharedVisited[nIdx]) return;
@@ -1919,11 +1943,8 @@ export const cleanBubbleAtPoint = async (
             sampledColor: `rgb(${avgR}, ${avgG}, ${avgB})`,
             dirtyCount,
             saveSnapshot: () => {
-              const snap = new Uint8Array(totalRoiPx);
-              for (let k = 0; k < dirtyCount; k++) {
-                snap[dirtyVisited[k]] = 1;
-              }
-              return snap;
+              commitBestSnapshot(dirtyCount);
+              return bestSnapshotBuf;
             },
           };
 
@@ -1940,8 +1961,7 @@ export const cleanBubbleAtPoint = async (
         const skipCaseA = knownRegion?.isInsideBubble === false;
 
         let bestFillMeta = runFloodFill(candidateSeeds[0].x, candidateSeeds[0].y);
-        bestVisitedSnapshot = bestFillMeta.saveSnapshot();
-        const testedSmallLoop = bestFillMeta.pixelCount < 1600;
+        bestFillMeta.saveSnapshot();
 
         if (!skipCaseA) {
           let escapedAttempts =
@@ -1964,7 +1984,7 @@ export const cleanBubbleAtPoint = async (
 
             // O(1) skip if this candidate seed already lies inside the best bubble fill we found!
             const s = candidateSeeds[i];
-            if (!curEscaped && bestVisitedSnapshot[s.y * canvasW + s.x]) continue;
+            if (!curEscaped && bestSnapshotBuf[s.y * canvasW + s.x]) continue;
 
             const nextFillMeta = runFloodFill(s.x, s.y);
             const nextEscaped = nextFillMeta.pixelCount >= nextFillMeta.maxPixels * 0.85 || nextFillMeta.internalRoiEdgeTouches > 28;
@@ -1974,14 +1994,14 @@ export const cleanBubbleAtPoint = async (
               (!nextEscaped && nextFillMeta.pixelCount > bestFillMeta.pixelCount)
             ) {
               bestFillMeta = nextFillMeta;
-              bestVisitedSnapshot = nextFillMeta.saveSnapshot();
+              bestFillMeta.saveSnapshot();
             }
           }
         }
 
         const bestFill = {
           ...bestFillMeta,
-          visited: bestVisitedSnapshot,
+          visited: bestSnapshotBuf,
         };
 
         const boxW = bestFill.maxX - bestFill.minX + 1;
@@ -2313,8 +2333,9 @@ export const cleanBubbleAtPoint = async (
             isFilled[idx] = 1;
           }
 
-          // Pass 1B: 24-sweep Gauss-Seidel Harmonic Diffusion (produces silky C1-smooth skin/art gradients without blotches)
-          for (let sweep = 0; sweep < 24; sweep++) {
+          // Pass 1B: Gauss-Seidel Harmonic Diffusion (produces silky C1-smooth skin/art gradients without blotches)
+          const sweepCount = orderedMasked.length > 16000 ? 12 : orderedMasked.length > 8000 ? 16 : 24;
+          for (let sweep = 0; sweep < sweepCount; sweep++) {
             for (let k = 0; k < orderedMasked.length; k++) {
               const idx = orderedMasked[k];
               const cx = idx % ctxW;

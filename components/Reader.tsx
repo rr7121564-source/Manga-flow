@@ -5816,10 +5816,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           const xPercent = ((e.clientX - rect.left) / (rect.width || 1)) * 100;
           const yPercent = ((e.clientY - rect.top) / (rect.height || 1)) * 100;
 
+          const liveImg = (e.currentTarget.querySelector?.('img') as HTMLImageElement | null) || null;
           if (isManualCleaningRef.current) return;
           isManualCleaningRef.current = true;
           try {
-              const cleaned = await cleanBubbleAtPoint(imgSrc, xPercent, yPercent);
+              const cleaned = await cleanBubbleAtPoint(imgSrc, xPercent, yPercent, undefined, liveImg);
               if (!cleaned || !cleaned.patchDataUrl) {
                   setShowImportToast("No dialogue text detected at tap point");
                   setTimeout(() => setShowImportToast(null), 1800);
@@ -5857,10 +5858,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   [pageName]: [...currentPageDrawings, cleanStroke],
               };
               drawingsRef.current = updatedDrawings;
-              setDrawings(updatedDrawings);
 
               // When Clean Mode auto-paste switch is OFF, only clean the tapped bubble/dialogue (no paste, no script advance)
               if (!autoPasteOnCleanModeRef.current) {
+                  setDrawings(updatedDrawings);
                   addToHistory(placedTextsRef.current, updatedDrawings);
                   redrawCanvas(pageName);
                   return;
@@ -5894,11 +5895,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   textCase: activePreset?.textCase || defaultTextCase,
               };
 
+              // Never block instant paste on font download/IndexedDB — warm font in background instead
               if (baseSettings.fontFamily) {
-                  try {
-                      const fontLoaded = await ensureFontLoaded(baseSettings.fontFamily, { cacheOffline: true });
-                      if (fontLoaded) clearWordWidthCache();
-                  } catch {}
+                  ensureFontLoaded(baseSettings.fontFamily, { cacheOffline: true })
+                      .then((fontLoaded) => {
+                          if (fontLoaded) clearWordWidthCache();
+                      })
+                      .catch(() => {});
               }
 
               const isOpenBg = cleaned.cleanType === 'text-cluster';
