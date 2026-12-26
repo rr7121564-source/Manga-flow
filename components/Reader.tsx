@@ -2884,6 +2884,61 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           maxY: Math.min(activeCanvas.height, maxY + padding)
       };
 
+      if (activeTool === 'eraser') {
+          // Real-time 60fps Eraser Fix:
+          // Previously `destination-out` was drawn onto the EMPTY `activeCanvas` overlay (and missing `strokeStyle`),
+          // so nothing visibly erased while dragging until pointerup triggered a full redrawCanvas().
+          // Now we apply an incremental O(1) `destination-out` segment directly on the real base canvas under the finger,
+          // and draw only a lightweight translucent red cursor ring on `activeCanvas`.
+          const baseCanvas = canvasRefs.current[pageName];
+          if (baseCanvas && baseCanvas.width > 0 && baseCanvas.height > 0) {
+              const baseCtx = baseCanvas.getContext('2d');
+              if (baseCtx) {
+                  baseCtx.save();
+                  baseCtx.globalCompositeOperation = 'destination-out';
+                  baseCtx.lineCap = 'round';
+                  baseCtx.lineJoin = 'round';
+                  baseCtx.strokeStyle = '#000000';
+                  baseCtx.fillStyle = '#000000';
+                  baseCtx.lineWidth = (brushSize / 1000) * baseCanvas.width;
+
+                  if (pLen === 1) {
+                      (renderActiveOverlay as any)._lastErasedLen = 1;
+                      const px = (points[0].x / 100) * baseCanvas.width;
+                      const py = (points[0].y / 100) * baseCanvas.height;
+                      baseCtx.beginPath();
+                      baseCtx.arc(px, py, baseCtx.lineWidth / 2, 0, Math.PI * 2);
+                      baseCtx.fill();
+                  } else {
+                      const prevLen = Math.min(pLen - 1, Math.max(1, (renderActiveOverlay as any)._lastErasedLen || 1));
+                      baseCtx.beginPath();
+                      baseCtx.moveTo((points[prevLen - 1].x / 100) * baseCanvas.width, (points[prevLen - 1].y / 100) * baseCanvas.height);
+                      for (let i = prevLen; i < pLen; i++) {
+                          baseCtx.lineTo((points[i].x / 100) * baseCanvas.width, (points[i].y / 100) * baseCanvas.height);
+                      }
+                      baseCtx.stroke();
+                      (renderActiveOverlay as any)._lastErasedLen = pLen;
+                  }
+                  baseCtx.restore();
+              }
+          }
+
+          // Lightweight finger cursor ring on activeCanvas so user sees exact eraser size smoothly
+          const tip = points[pLen - 1];
+          const tx = (tip.x / 100) * activeCanvas.width;
+          const ty = (tip.y / 100) * activeCanvas.height;
+          const r = Math.max(4, ((brushSize / 1000) * activeCanvas.width) / 2);
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.beginPath();
+          ctx.arc(tx, ty, r, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+          ctx.fill();
+          ctx.lineWidth = Math.max(1.5, activeCanvas.width / 500);
+          ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+          ctx.stroke();
+          return;
+      }
+
       if (activeTool === 'lasso') {
           ctx.globalCompositeOperation = 'source-over';
           ctx.fillStyle = actualPreviewColor;
@@ -2902,14 +2957,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
           ctx.lineWidth = (brushSize / 1000) * activeCanvas.width;
-
-          if (activeTool === 'eraser') {
-              ctx.globalCompositeOperation = 'destination-out';
-              ctx.fillStyle = '#000000';
-          } else {
-              ctx.globalCompositeOperation = 'source-over';
-              ctx.strokeStyle = actualPreviewColor;
-          }
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.strokeStyle = actualPreviewColor;
 
           if (pLen === 1) {
               const px = (points[0].x / 100) * activeCanvas.width;
