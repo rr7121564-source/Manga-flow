@@ -5592,11 +5592,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               // leaving a clean breathing gap inside every bubble type.
                               const rectCx = activeCropRect.x + activeCropRect.w / 2;
                               const rectCy = activeCropRect.y + activeCropRect.h / 2;
-                              const hasBubbleWallBounds = Boolean(
-                                  cleanedPatch?.cleanType === 'bubble' &&
-                                  cleanedPatch.bubbleInterior &&
-                                  cleanedPatch.bubbleInterior.widthPct > 2 &&
-                                  cleanedPatch.bubbleInterior.heightPct > 1
+                              const wallBi = cleanedPatch?.cleanType === 'bubble' ? cleanedPatch.bubbleInterior : null;
+                              const wallNearCrop = Boolean(
+                                  wallBi &&
+                                  !biDriftedToSibling &&
+                                  wallBi.widthPct > 2 &&
+                                  wallBi.heightPct > 1 &&
+                                  Math.abs(wallBi.centerX - rectCx) <= Math.max(16, activeCropRect.w * 0.75) &&
+                                  Math.abs(wallBi.centerY - rectCy) <= Math.max(14, activeCropRect.h * 0.75)
                               );
                               const hasCleanedTextRect = Boolean(
                                   cleanedPatch?.rect &&
@@ -5604,49 +5607,58 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   cleanedPatch.rect.h > 0.6
                               );
 
-                              if (hasBubbleWallBounds) {
-                                  const wallBi = cleanedPatch!.bubbleInterior!;
+                              if (wallNearCrop && wallBi) {
                                   shapeHint = 'oval';
                                   posX = Number.isFinite(wallBi.centerX) ? wallBi.centerX : rectCx;
                                   posY = Number.isFinite(wallBi.centerY) ? wallBi.centerY : rectCy;
-                                  targetW = Math.max(6, Math.min(84, wallBi.widthPct * 0.90));
-                                  targetH = Math.max(3, Math.min(72, wallBi.heightPct * 0.86));
+                                  targetW = Math.max(6, Math.min(82, wallBi.widthPct * 0.84));
+                                  targetH = Math.max(3, Math.min(70, wallBi.heightPct * 0.80));
                               } else if (hasCleanedTextRect) {
                                   const cr = cleanedPatch!.rect;
                                   const partialCleanW = cr.w < Math.max(6, marker.width * 0.55);
                                   const partialCleanH = cr.h < Math.max(3, marker.height * 0.55);
                                   shapeHint = isOpenBg ? 'open' : 'box';
-                                  // Guard against partial 1-2 letter cleans (e.g. open/spiky bubbles) collapsing box width or shifting center
-                                  posX = partialCleanW ? safeAnchorX : cr.x + cr.w / 2;
-                                  posY = partialCleanH ? safeAnchorY : cr.y + cr.h / 2;
+                                  posX = partialCleanW ? rectCx : cr.x + cr.w / 2;
+                                  posY = partialCleanH ? rectCy : cr.y + cr.h / 2;
+                                  // Keep box strictly inside reasonable bounds around the cleaned original dialogue (never balloon past the bubble)
                                   targetW = Math.max(
-                                      8,
-                                      Math.min(84, Math.max(cr.w * 1.12, marker.width * 1.05))
+                                      6,
+                                      Math.min(
+                                          82,
+                                          partialCleanW
+                                              ? Math.min(activeCropRect.w * 0.88, Math.max(cr.w * 1.15, marker.width))
+                                              : cr.w * 1.04
+                                      )
                                   );
                                   targetH = Math.max(
-                                      4,
-                                      Math.min(72, Math.max(cr.h * 1.14, marker.height * 1.05))
+                                      3,
+                                      Math.min(
+                                          70,
+                                          partialCleanH
+                                              ? Math.min(activeCropRect.h * 0.86, Math.max(cr.h * 1.15, marker.height))
+                                              : cr.h * 1.06
+                                      )
                                   );
                               } else {
                                   shapeHint = 'box';
                                   posX = rectCx;
                                   posY = rectCy;
-                                  targetW = Math.max(5, activeCropRect.w * 0.84);
-                                  targetH = Math.max(2.5, activeCropRect.h * 0.80);
+                                  targetW = Math.max(5, activeCropRect.w * 0.82);
+                                  targetH = Math.max(2.5, activeCropRect.h * 0.78);
                               }
                           } else {
                               posX = interiorNearMarker ? interiorNearMarker.centerX : safeAnchorX;
                               posY = interiorNearMarker ? interiorNearMarker.centerY : safeAnchorY;
                               targetW = interiorNearMarker
                                   ? (!isOpenBg
-                                      ? Math.max(8, Math.min(84, interiorNearMarker.widthPct))
-                                      : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : 0))
-                                  : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
+                                      ? Math.max(6, Math.min(82, interiorNearMarker.widthPct * 0.84))
+                                      : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.08 : 0))
+                                  : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.06 : marker.width);
                               targetH = interiorNearMarker
                                   ? (!isOpenBg
-                                      ? Math.max(4.5, Math.min(72, interiorNearMarker.heightPct))
-                                      : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : 0))
-                                  : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
+                                      ? Math.max(3.5, Math.min(70, interiorNearMarker.heightPct * 0.80))
+                                      : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.12 : 0))
+                                  : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.08 : marker.height);
 
                               // Bound width/height so closely connected sibling bubbles don't overlap each other
                               for (const other of siblingMarkers) {

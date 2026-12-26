@@ -2315,11 +2315,12 @@ export const computePerfectBubbleTextLayout = (
   let effTargetWidthPct = Math.max(8, options.targetWidthPct || 18);
   let effTargetHeightPct = Math.max(4, options.targetHeightPct || 8);
 
-  // Prevent microscopic skinny vertical columns (e.g. partial 1-2 letter clean inside open/spiky bubbles)
-  if (!isOpenBg && wordCount >= 4 && effTargetWidthPct < 24) {
+  // Only rescue genuinely broken/microscopic partial cleans (< 11% wide) on non-oval boxes.
+  // NEVER force a real narrow speech bubble wider than its actual interior walls!
+  if (!isOpenBg && options.bubbleShapeHint !== 'oval' && wordCount >= 4 && effTargetWidthPct < 11) {
     const centerXSafe = typeof options.centerX === 'number' ? options.centerX : 50;
-    const maxSafeAtCenter = Math.max(18, Math.min(centerXSafe, 100 - centerXSafe) * 2 - 4);
-    const saneMinW = Math.min(34, 14 + wordCount * 2.1, maxSafeAtCenter);
+    const maxSafeAtCenter = Math.max(12, Math.min(centerXSafe, 100 - centerXSafe) * 2 - 4);
+    const saneMinW = Math.min(20, 10 + wordCount * 1.2, maxSafeAtCenter);
     effTargetWidthPct = Math.max(effTargetWidthPct, saneMinW);
   }
 
@@ -2433,8 +2434,8 @@ export const computePerfectBubbleTextLayout = (
       const estHeightPx = lines * fontSizePx * cssLineHeight;
 
       const shapeHint = options.bubbleShapeHint || (isOpenBg ? 'open' : 'oval');
-      const widthAllowance = shapeHint === 'open' ? 1.02 : shapeHint === 'box' ? 0.90 : 0.86;
-      const heightAllowance = shapeHint === 'open' ? 1.10 : shapeHint === 'box' ? 0.88 : 0.84;
+      const widthAllowance = shapeHint === 'open' ? 1.02 : shapeHint === 'box' ? 0.86 : 0.82;
+      const heightAllowance = shapeHint === 'open' ? 1.10 : shapeHint === 'box' ? 0.84 : 0.80;
       const widthRatio = wrapWidthPx / (availWidthPx * widthAllowance);
       const heightRatio = estHeightPx / (availHeightPx * heightAllowance);
       const fits = widthRatio <= 1.0 && heightRatio <= 1.0;
