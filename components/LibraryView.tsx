@@ -18,6 +18,7 @@ import {
   getWordReplaceRules,
   saveWordReplaceRules,
   parseSourceWordsInput,
+  parseWordRulesFromTxt,
   applyWordReplaceRulesToScriptLines,
 } from '../services/wordListService';
 import { reshapeZipToPageCount, remapChapterEdits, RemapEditsResult } from '../services/imageStitchService';
@@ -371,8 +372,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [wordRules, setWordRules] = useState<WordReplaceRule[]>(() => getWordReplaceRules());
   const [wordRuleSourcesInput, setWordRuleSourcesInput] = useState('');
   const [wordRuleTargetInput, setWordRuleTargetInput] = useState('');
-  const [wordRuleWholeWord, setWordRuleWholeWord] = useState(true);
   const [wordRuleFeedback, setWordRuleFeedback] = useState<string | null>(null);
+  const wordRuleTxtInputRef = useRef<HTMLInputElement | null>(null);
   const [settingsTab, setSettingsTab] = useState<'general' | 'ai' | 'words' | 'backup'>('general');
 
   // Settings modal input states for page slices
@@ -1952,19 +1953,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       placeholder="e.g. Senior"
                       className="w-full min-h-[42px] px-3 py-2 bg-[#0F172A] border border-slate-700 focus:border-indigo-500 rounded-xl text-xs text-white placeholder-slate-500 outline-none"
                     />
-                    <label className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={wordRuleWholeWord}
-                        onChange={(e) => setWordRuleWholeWord(e.target.checked)}
-                        className="accent-indigo-500 rounded"
-                      />
-                      Whole word match only
-                    </label>
+                    <p className="text-[10px] text-slate-400 mt-0.5">Whole-word match always ON & safe on app reset</p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -1978,7 +1971,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         id: `wr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                         sources,
                         target,
-                        wholeWord: wordRuleWholeWord,
+                        wholeWord: true,
                         caseSensitive: false,
                       };
                       const updated = [...wordRules, newRule];
@@ -1988,10 +1981,44 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       setWordRuleTargetInput('');
                       setWordRuleFeedback(`✅ Rule added: [${sources.join(', ')}] → "${target}"`);
                     }}
-                    className="min-h-[44px] px-3 bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                    className="min-h-[42px] px-3 bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
                   >
                     <span>➕</span> Add Rule
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => wordRuleTxtInputRef.current?.click()}
+                    className="min-h-[42px] px-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                    title="Format: source1, source2, - target"
+                  >
+                    <span>📄</span> Import TXT
+                  </button>
+                  <input
+                    ref={wordRuleTxtInputRef}
+                    type="file"
+                    accept=".txt,text/plain"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      try {
+                        const text = await file.text();
+                        const imported = parseWordRulesFromTxt(text);
+                        if (imported.length === 0) {
+                          setWordRuleFeedback('⚠️ TXT mein koi valid line nahi mili. Format: source1, source2, - target');
+                          return;
+                        }
+                        const updated = [...wordRules, ...imported];
+                        setWordRules(updated);
+                        saveWordReplaceRules(updated);
+                        setWordRuleFeedback(`✅ Imported ${imported.length} rule(s) from ${file.name}!`);
+                      } catch (err: any) {
+                        setWordRuleFeedback(`❌ TXT import failed: ${err?.message || 'Unknown error'}`);
+                      } finally {
+                        e.target.value = '';
+                      }
+                    }}
+                  />
                   <button
                     type="button"
                     disabled={wordRules.length === 0 || chapters.length === 0}
@@ -2018,9 +2045,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           : 'ℹ️ Koi matching source word loaded chapters ki scripts mein nahi mila.'
                       );
                     }}
-                    className="min-h-[44px] px-3 bg-emerald-600/20 hover:bg-emerald-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-emerald-500/40 text-emerald-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                    className="min-h-[42px] px-3 bg-emerald-600/20 hover:bg-emerald-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-emerald-500/40 text-emerald-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
                   >
-                    <span>⚡</span> Apply to Scripts
+                    <span>⚡</span> Apply Now
                   </button>
                 </div>
 

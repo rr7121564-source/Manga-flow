@@ -36,6 +36,35 @@ export function parseSourceWordsInput(raw: string): string[] {
   return out;
 }
 
+export function parseWordRulesFromTxt(content: string): WordReplaceRule[] {
+  const rules: WordReplaceRule[] = [];
+  const lines = String(content || '').replace(/\r\n/g, '\n').split('\n');
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i].trim();
+    if (!raw || raw.startsWith('#') || raw.startsWith('//')) continue;
+
+    // Support: "source1, source2, source3, - target" as well as "-> / => / →"
+    const match = raw.match(/^(.*?)\s*(?:->|=>|→|-\s+)\s*(.+)$/);
+    if (!match) continue;
+
+    const leftPart = match[1].trim().replace(/,+$/, '').trim();
+    const target = match[2].trim();
+    const sources = parseSourceWordsInput(leftPart);
+    if (sources.length === 0 || !target) continue;
+
+    rules.push({
+      id: `wr-txt-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      sources,
+      target,
+      caseSensitive: false,
+      wholeWord: true,
+    });
+  }
+
+  return rules;
+}
+
 export function getWordReplaceRules(): WordReplaceRule[] {
   try {
     const raw = localStorage.getItem(WORD_LIST_STORAGE_KEY);
@@ -49,7 +78,7 @@ export function getWordReplaceRules(): WordReplaceRule[] {
         sources: r.sources.map((s: any) => String(s || '').trim()).filter(Boolean),
         target: String(r.target).trim(),
         caseSensitive: Boolean(r.caseSensitive),
-        wholeWord: r.wholeWord !== false,
+        wholeWord: true,
       }))
       .filter((r) => r.sources.length > 0 && r.target.length > 0);
   } catch (err) {
@@ -86,11 +115,10 @@ export function applyWordReplaceRulesToText(
     if (!rule.sources || rule.sources.length === 0 || !rule.target) continue;
     const sortedSources = [...rule.sources].sort((a, b) => b.length - a.length);
     const flags = rule.caseSensitive ? 'g' : 'gi';
-    const wholeWord = rule.wholeWord !== false;
 
     for (const source of sortedSources) {
       const escaped = escapeRegExp(source);
-      const pattern = wholeWord ? `\\b${escaped}\\b` : escaped;
+      const pattern = `\\b${escaped}\\b`;
       try {
         const regex = new RegExp(pattern, flags);
         updated = updated.replace(regex, () => {
