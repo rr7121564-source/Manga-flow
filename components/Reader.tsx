@@ -9965,8 +9965,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           </div>
                                       </div>
                                   );
-                              });
-                              })()}
+                              })}
                           </div>
                       )}
   
@@ -10020,8 +10019,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           </div>
                                       </div>
                                   );
-                              });
-                              })()}
+                              })}
                           </div>
                       )}
                   </div>
