@@ -2653,6 +2653,40 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       redrawCanvas(pageName);
   };
 
+  const findPageAtClientY = (clientY: number, fallbackPageName: string): string => {
+      const pageNames = Object.keys(pageRefs.current);
+      for (let i = 0; i < pageNames.length; i++) {
+          const pName = pageNames[i];
+          const el = pageRefs.current[pName];
+          if (!el) continue;
+          const r = el.getBoundingClientRect();
+          if (r.height > 0 && clientY >= r.top && clientY <= r.bottom) {
+              return pName;
+          }
+      }
+      return fallbackPageName;
+  };
+
+  const commitActiveStrokeSegment = (pageName: string) => {
+      const segPoints = [...currentStrokeRef.current];
+      if (segPoints.length === 0) return;
+      const drawColor = gestureState.current.activeDrawColor || defaultBgColor;
+      const isEraserSeg = activeTool === 'eraser';
+      const newStroke: PenStroke = {
+          points: segPoints,
+          color: isEraserSeg
+              ? (defaultBgColor === 'transparent' ? 'white' : (defaultBgColor as 'white' | 'black'))
+              : drawColor,
+          size: brushSize,
+          isEraser: isEraserSeg,
+      };
+      drawingsRef.current = {
+          ...drawingsRef.current,
+          [pageName]: [...(drawingsRef.current[pageName] || []), newStroke],
+      };
+      redrawCanvas(pageName);
+  };
+
   const handleLassoComplete = (pageName: string) => {
       if (drawingRafIdRef.current) {
           cancelAnimationFrame(drawingRafIdRef.current);
@@ -2674,20 +2708,74 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
               pagePoints.push({ ...startPt });
           }
 
-          const newStroke: PenStroke = { 
-              points: pagePoints, 
-              color: drawColor, 
-              size: brushSize, 
-              isEraser: false,
-              isLasso: true 
-          };
-          const updatedDrawings = { ...drawingsRef.current, [pageName]: [...(drawingsRef.current[pageName] || []), newStroke] };
-          
+          // Cross-Page Lasso Support:
+          // Project the lasso polygon from `pageName` into viewport space and apply it to EVERY
+          // page it vertically overlaps (e.g. a speech bubble split across a webtoon page seam).
+          const originEl = pageRefs.current[pageName];
+          const originRect = originEl?.getBoundingClientRect();
+          const hasCrossPage = Boolean(
+              originRect &&
+              originRect.height > 0 &&
+              pagePoints.some((p) => p.y < 0 || p.y > 100)
+          );
+
+          let updatedDrawings: Record<string, PenStroke[]> = { ...drawingsRef.current };
+          const affectedPages: string[] = [];
+
+          if (hasCrossPage && originRect) {
+              const clientPts = pagePoints.map((p) => ({
+                  cx: originRect.left + (p.x / 100) * originRect.width,
+                  cy: originRect.top + (p.y / 100) * originRect.height,
+              }));
+              let minCy = Infinity;
+              let maxCy = -Infinity;
+              for (const cp of clientPts) {
+                  if (cp.cy < minCy) minCy = cp.cy;
+                  if (cp.cy > maxCy) maxCy = cp.cy;
+              }
+
+              for (const targetPage of Object.keys(pageRefs.current)) {
+                  const tEl = pageRefs.current[targetPage];
+                  if (!tEl) continue;
+                  const tRect = tEl.getBoundingClientRect();
+                  if (tRect.width <= 0 || tRect.height <= 0) continue;
+                  if (tRect.bottom < minCy || tRect.top > maxCy) continue;
+
+                  const mappedPoints = clientPts.map((cp) => ({
+                      x: Math.max(0, Math.min(100, ((cp.cx - tRect.left) / tRect.width) * 100)),
+                      y: Math.max(0, Math.min(100, ((cp.cy - tRect.top) / tRect.height) * 100)),
+                  }));
+                  const targetStroke: PenStroke = {
+                      points: mappedPoints,
+                      color: drawColor,
+                      size: brushSize,
+                      isEraser: false,
+                      isLasso: true,
+                  };
+                  updatedDrawings[targetPage] = [...(updatedDrawings[targetPage] || []), targetStroke];
+                  affectedPages.push(targetPage);
+              }
+          } else {
+              const newStroke: PenStroke = {
+                  points: pagePoints,
+                  color: drawColor,
+                  size: brushSize,
+                  isEraser: false,
+                  isLasso: true,
+              };
+              updatedDrawings[pageName] = [...(updatedDrawings[pageName] || []), newStroke];
+              affectedPages.push(pageName);
+          }
+
           drawingsRef.current = updatedDrawings;
           setDrawings(updatedDrawings);
-          
-          pasteDialogueAtPointsCenter(pageName, rawPoints, updatedDrawings, drawColor);
-          redrawCanvas(pageName);
+
+          const clampedRaw = rawPoints.map((p) => ({
+              x: Math.max(0, Math.min(100, p.x)),
+              y: Math.max(0, Math.min(100, p.y)),
+          }));
+          pasteDialogueAtPointsCenter(pageName, clampedRaw, updatedDrawings, drawColor);
+          affectedPages.forEach((p) => redrawCanvas(p));
       } else if (rawPoints.length > 0 && !gestureState.current.longPressTriggered) {
           pasteDialogueAtPointsCenter(pageName, rawPoints, undefined, drawColor);
           redrawCanvas(pageName);
@@ -7483,25 +7571,43 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
         }
     }
 
-    // High Performance Drawing & Lasso Move
+    // High Performance Cross-Page Drawing & Lasso Move
     if (gestureState.current.isDrawing && gestureState.current.drawingPageName && !gestureState.current.isPinching) {
         e.preventDefault(); // Stop any scrolling while drawing
-        const pageName = gestureState.current.drawingPageName;
-        const pageEl = pageRefs.current[pageName]; 
+        let pageName = gestureState.current.drawingPageName;
+
+        // Brush & Eraser seamlessly hand off to neighboring pages when dragging across a webtoon page seam
+        if (activeTool !== 'lasso') {
+            const hoveredPage = findPageAtClientY(e.clientY, pageName);
+            if (hoveredPage !== pageName && pageRefs.current[hoveredPage]) {
+                if (drawingRafIdRef.current) {
+                    cancelAnimationFrame(drawingRafIdRef.current);
+                    drawingRafIdRef.current = null;
+                }
+                commitActiveStrokeSegment(pageName);
+                clearActiveOverlay(pageName);
+                pageName = hoveredPage;
+                gestureState.current.drawingPageName = hoveredPage;
+                currentStrokeRef.current = [];
+            }
+        }
+
+        const pageEl = pageRefs.current[pageName];
         const canvas = canvasRefs.current[pageName];
         if (pageEl && canvas) {
              const rect = pageEl.getBoundingClientRect();
              const rawX = ((e.clientX - rect.left) / (rect.width || 1)) * 100;
              const rawY = ((e.clientY - rect.top) / (rect.height || 1)) * 100;
              const xPercent = Math.max(0, Math.min(100, rawX));
-             const yPercent = Math.max(0, Math.min(100, rawY));
+             // Allow Lasso Y to cross outside 0-100% so a single loop can span across a webtoon page seam
+             const yPercent = activeTool === 'lasso' ? rawY : Math.max(0, Math.min(100, rawY));
              const points = currentStrokeRef.current;
-             
+
              // Min distance filter to prevent event saturation & jitter
              const lastPt = points[points.length - 1];
              if (!lastPt || Math.hypot(xPercent - lastPt.x, yPercent - lastPt.y) > 0.12) {
                  points.push({x: xPercent, y: yPercent});
-                 
+
                  // Schedule smooth 60fps render via requestAnimationFrame to avoid frame drops
                  if (!drawingRafIdRef.current) {
                      drawingRafIdRef.current = requestAnimationFrame(() => {
@@ -7661,14 +7767,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
             gestureState.current.isDrawing = false;
             gestureState.current.drawingPageName = null;
             currentStrokeRef.current = [];
+            const updatedDrawings = { ...drawingsRef.current };
             if (pagePoints.length > 0) {
                 const newStroke: PenStroke = { points: pagePoints, color: defaultBgColor === 'transparent' ? 'white' : (defaultBgColor as 'white'|'black'), size: brushSize, isEraser: true };
-                const updatedDrawings = { ...drawings, [pageName]: [...(drawings[pageName] || []), newStroke] };
-                drawingsRef.current = updatedDrawings;
-                setDrawings(updatedDrawings);
-                addToHistory(placedTexts, updatedDrawings);
-                redrawCanvas(pageName);
+                updatedDrawings[pageName] = [...(updatedDrawings[pageName] || []), newStroke];
             }
+            drawingsRef.current = updatedDrawings;
+            setDrawings(updatedDrawings);
+            addToHistory(placedTexts, updatedDrawings);
+            redrawCanvas(pageName);
             return;
         }
 
