@@ -8,7 +8,7 @@ import { getAiSettings, saveAiSettings, hasTranslationApiKeyConfigured, matchOcr
 import { DraggableText } from './DraggableText';
 import { saveFont, saveWebFont, parseFontLinkInput, PREDEFINED_FONTS, isPredefinedFont, isOnlineCatalogFont, dedupeFontNames, loadCustomFontsFromDB, loadCachedOfflineFontsFromDB, preloadCatalogFontPreview, getCachedOfflineFonts, subscribeCachedOfflineFonts, deleteFontFromDB, formatFontFamilyCSS, ensureFontLoaded } from '../services/fontService';
 import { getGlobalSettings, saveGlobalSettings, getFavoriteFonts, toggleFavoriteFont, getChapterProgress, saveChapterProgress, saveChapters } from '../services/storageService';
-import { detectDialoguesOnPageWithTesseract, ocrTextAtManualMarkersOnPage, AutoMarkProgress } from '../services/ocrAutoMarkService';
+import { detectDialoguesOnPageWithTesseract, ocrTextAtManualMarkersOnPage, warmupPpOcrPipeline, AutoMarkProgress } from '../services/ocrAutoMarkService';
 import {
   AutoMarkBatchState,
   cancelAutoMarkBatch,
@@ -1912,6 +1912,12 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [autoMarkBatchState, setAutoMarkBatchState] = useState<AutoMarkBatchState>(() => getAutoMarkBatchState());
   const readerMountedAtRef = useRef<number>(Date.now());
   const appliedBatchKeysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    // Warm up & cache ONNX OCR models silently after Reader settles so first Auto-Mark is instant
+    const timer = window.setTimeout(() => warmupPpOcrPipeline(), 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     return subscribeAutoMarkBatchState((nextState) => {
