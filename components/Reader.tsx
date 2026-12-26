@@ -1871,29 +1871,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       localStorage.setItem('mangaFlow_autoPasteOnAutoMark', String(autoPasteOnAutoMark));
     } catch {}
   }, [autoPasteOnAutoMark]);
-  const [liveScrollAutoMark, setLiveScrollAutoMark] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('mangaFlow_liveScrollAutoMark') === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const liveScrollAutoMarkRef = useRef<boolean>(liveScrollAutoMark);
-  const liveScrollTimerRef = useRef<number | null>(null);
-  const liveScrollScannedPagesRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    liveScrollAutoMarkRef.current = liveScrollAutoMark;
-    if (!liveScrollAutoMark) {
-      if (liveScrollTimerRef.current !== null) {
-        window.clearTimeout(liveScrollTimerRef.current);
-        liveScrollTimerRef.current = null;
-      }
-      liveScrollScannedPagesRef.current.clear();
-    }
-    try {
-      localStorage.setItem('mangaFlow_liveScrollAutoMark', String(liveScrollAutoMark));
-    } catch {}
-  }, [liveScrollAutoMark]);
   const [markRectMode, setMarkRectMode] = useState<boolean>(() => {
     try {
       return localStorage.getItem('mangaFlow_markRectMode') === 'true';
@@ -3287,22 +3264,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       saveChapterProgress(chapter.id, pageName, clampedOffset, mode);
                   }, 400);
               }
-          }
-
-          // Live Scroll Auto-Mark: wait ~1.8s after user stops scrolling, then auto-mark visible page
-          if (liveScrollAutoMarkRef.current && foundIndex !== -1) {
-              const visiblePageName = allPages[foundIndex];
-              if (liveScrollTimerRef.current !== null) {
-                  window.clearTimeout(liveScrollTimerRef.current);
-              }
-              liveScrollTimerRef.current = window.setTimeout(() => {
-                  liveScrollTimerRef.current = null;
-                  if (!liveScrollAutoMarkRef.current || !visiblePageName) return;
-                  if (isAutoMarking) return;
-                  if (liveScrollScannedPagesRef.current.has(visiblePageName)) return;
-                  liveScrollScannedPagesRef.current.add(visiblePageName);
-                  handleAutoCircleMark('current');
-              }, 1800);
           }
       });
   };
@@ -10156,31 +10117,6 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           >
                               <span
                                   className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${autoPasteOnAutoMark ? 'translate-x-6' : 'translate-x-1'}`}
-                              />
-                          </span>
-                      </button>
-                      <button
-                          type="button"
-                          role="switch"
-                          aria-checked={liveScrollAutoMark}
-                          onClick={() => setLiveScrollAutoMark(prev => !prev)}
-                          className={`w-full min-h-[52px] bg-[#1E293B] hover:bg-slate-800 rounded-2xl px-4 py-3 border transition-all flex items-center justify-between gap-3 text-left ${liveScrollAutoMark ? 'border-[#6366F1]' : 'border-white/10'}`}
-                      >
-                          <div className="flex items-center gap-3 min-w-0">
-                              <span className="text-lg leading-none shrink-0 select-none">📜</span>
-                              <div className="min-w-0">
-                                  <div className="text-white text-sm font-bold leading-tight">Live Scroll Auto-Mark</div>
-                                  <div className="text-[#94A3B8] text-[11px] leading-snug mt-0.5">
-                                      Scroll karke 2s rukne par screen wale page pe auto-mark apply ho
-                                  </div>
-                              </div>
-                          </div>
-                          <span
-                              aria-hidden="true"
-                              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${liveScrollAutoMark ? 'bg-[#6366F1]' : 'bg-slate-600'}`}
-                          >
-                              <span
-                                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${liveScrollAutoMark ? 'translate-x-6' : 'translate-x-1'}`}
                               />
                           </span>
                       </button>
