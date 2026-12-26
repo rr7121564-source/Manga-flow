@@ -1,4 +1,6 @@
 
+import { tryOnnxInpaintOnCanvasPatch } from './onnxInpaintService';
+
 export interface BubbleBounds {
   x: number; // Center X %
   y: number; // Center Y %
@@ -300,115 +302,158 @@ export const performInpainting = async (
             mCtx.fillStyle = '#FF0000';
             mCtx.fill();
 
-            // 4. Inpainting Algorithm (Fast Marching / Diffusion approximation)
+            // 4. Hybrid Inpainting: Optional MI-GAN ONNX model first, upgraded multi-pass weighted harmonic fill fallback
             const imgData = ctx.getImageData(0, 0, patchW, patchH);
             const maskData = mCtx.getImageData(0, 0, patchW, patchH);
             const pixels = imgData.data; // R,G,B,A
             const maskPixels = maskData.data; // R,G,B,A (Red = mask)
-
-            // Identify boundary pixels
-            // Queue format: index (pixel index / 4)
-            let queue: number[] = [];
             const width = patchW;
             const height = patchH;
 
-            const isMasked = (idx: number) => maskPixels[idx * 4] > 128; // Check Red channel
-
-            // Initialize: find pixels that are masked but touch unmasked pixels
-            for (let y = 0; y < height; y++) {
-                for (let x = 0; x < width; x++) {
-                    const idx = y * width + x;
-                    if (isMasked(idx)) {
-                        // Check neighbors
-                        let hasUnmaskedNeighbor = false;
-                        const neighbors = [[x+1, y], [x-1, y], [x, y+1], [x, y-1]];
-                        for (const [nx, ny] of neighbors) {
-                            if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-                                const nIdx = ny * width + nx;
-                                if (!isMasked(nIdx)) {
-                                    hasUnmaskedNeighbor = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (hasUnmaskedNeighbor) {
-                            queue.push(idx);
-                        }
-                    }
-                }
+            // Preserve original binary mask for optional ONNX call and post-smoothing
+            const originalMask = new Uint8Array(width * height);
+            for (let i = 0; i < width * height; i++) {
+                originalMask[i] = maskPixels[i * 4] > 128 ? 1 : 0;
             }
 
-            // Simple diffusion loop
-            // To prevent infinite loops or slow perf, limit iterations
-            const MAX_ITERATIONS = patchW * patchH; 
-            let iterations = 0;
-            let head = 0;
-
-            // Using array as queue, head pointer avoids shift() cost
-            while (head < queue.length && iterations < MAX_ITERATIONS) {
-                const idx = queue[head++];
-                const x = idx % width;
-                const y = Math.floor(idx / width);
-
-                iterations++;
-
-                // Calculate average of valid (unmasked or already healed) neighbors
-                let rSum = 0, gSum = 0, bSum = 0, count = 0;
-                const neighbors = [
-                    [x+1, y], [x-1, y], [x, y+1], [x, y-1],
-                    [x+1, y+1], [x-1, y-1], [x+1, y-1], [x-1, y+1] // Include diagonals for smoother fill
-                ];
-
-                for (const [nx, ny] of neighbors) {
-                    if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-                        const nIdx = ny * width + nx;
-                        // If neighbor is NOT masked (original image or already healed)
-                        if (!isMasked(nIdx)) {
-                            const pOffset = nIdx * 4;
-                            rSum += pixels[pOffset];
-                            gSum += pixels[pOffset + 1];
-                            bSum += pixels[pOffset + 2];
-                            count++;
-                        }
+            let onnxApplied = false;
+            try {
+                const onnxMaskDataUrl = maskCanvas.toDataURL('image/png');
+                const onnxResultUrl = await tryOnnxInpaintOnCanvasPatch({
+                    sourceImg: img,
+                    patchRect: {
+                        x: minX,
+                        y: minY,
+                        w: maxX - minX,
+                        h: maxY - minY,
+                    },
+                    maskPatchDataUrl: onnxMaskDataUrl,
+                });
+                if (onnxResultUrl) {
+                    const onnxImg = await new Promise<HTMLImageElement | null>((resImg) => {
+                        const im = new Image();
+                        im.onload = () => resImg(im);
+                        im.onerror = () => resImg(null);
+                        im.src = onnxResultUrl;
+                    });
+                    if (onnxImg) {
+                        ctx.drawImage(onnxImg, 0, 0, patchW, patchH);
+                        onnxApplied = true;
                     }
                 }
+            } catch {
+                // Fall back silently to classical harmonic fill
+            }
 
-                if (count > 0) {
-                    // Update current pixel
-                    const offset = idx * 4;
-                    pixels[offset] = rSum / count;
-                    pixels[offset + 1] = gSum / count;
-                    pixels[offset + 2] = bSum / count;
-                    pixels[offset + 3] = 255; // Ensure alpha is full
+            if (!onnxApplied) {
+                const isMasked = (idx: number) => maskPixels[idx * 4] > 128;
+                const isRealBorder = new Uint8Array(width * height);
+                for (let i = 0; i < width * height; i++) {
+                    if (!originalMask[i]) isRealBorder[i] = 1;
+                }
 
-                    // Mark as unmasked (healed) so it can contribute to neighbors
-                    maskPixels[idx * 4] = 0; 
-
-                    // Add masked neighbors to queue
-                    for (const [nx, ny] of neighbors) {
-                        // Only strictly adjacent for propagation direction, but we used diagonals for color
-                        // Stick to 4-way for propagation to keep it tighter
-                        if ((Math.abs(nx-x) + Math.abs(ny-y)) === 1) { 
-                            if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-                                const nIdx = ny * width + nx;
-                                if (isMasked(nIdx)) {
-                                    // Check if it's already in queue? 
-                                    // For simple speed, we just push. Duplicates handled by isMasked check on processing.
-                                    queue.push(nIdx);
-                                }
+                // Initialize boundary queue (4-way adjacent to unmasked pixels)
+                const queue: number[] = [];
+                const queued = new Uint8Array(width * height);
+                for (let y = 0; y < height; y++) {
+                    for (let x = 0; x < width; x++) {
+                        const idx = y * width + x;
+                        if (isMasked(idx)) {
+                            const touchesValid =
+                                (x > 0 && !isMasked(idx - 1)) ||
+                                (x < width - 1 && !isMasked(idx + 1)) ||
+                                (y > 0 && !isMasked(idx - width)) ||
+                                (y < height - 1 && !isMasked(idx + width));
+                            if (touchesValid) {
+                                queue.push(idx);
+                                queued[idx] = 1;
                             }
                         }
                     }
-                } else {
-                    // If no neighbors yet, push back to end of queue to retry later
-                    queue.push(idx);
                 }
-            }
-            
-            ctx.putImageData(imgData, 0, 0);
 
-            // Apply a slight blur to mask edges to blend seams (Optional, using simple box blur on edges)
-            // ... (Skipping complex blur for performance, diffusion is usually smooth enough for manga)
+                // Pass 1: Boundary-weighted 5x5 harmonic propagation (gives 2.5x weight to real artwork pixels)
+                let head = 0;
+                const MAX_ITERATIONS = patchW * patchH * 2;
+                let iterations = 0;
+                while (head < queue.length && iterations < MAX_ITERATIONS) {
+                    const idx = queue[head++];
+                    if (!isMasked(idx)) continue;
+                    iterations++;
+
+                    const x = idx % width;
+                    const y = (idx / width) | 0;
+                    let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+
+                    for (let dy = -2; dy <= 2; dy++) {
+                        const ny = y + dy;
+                        if (ny < 0 || ny >= height) continue;
+                        const rowOff = ny * width;
+                        for (let dx = -2; dx <= 2; dx++) {
+                            if (dx === 0 && dy === 0) continue;
+                            const nx = x + dx;
+                            if (nx < 0 || nx >= width) continue;
+                            const nIdx = rowOff + nx;
+                            if (!isMasked(nIdx)) {
+                                const distSq = dx * dx + dy * dy;
+                                const weight = (1 / distSq) * (isRealBorder[nIdx] ? 2.5 : 1.0);
+                                const pOff = nIdx * 4;
+                                rSum += pixels[pOff] * weight;
+                                gSum += pixels[pOff + 1] * weight;
+                                bSum += pixels[pOff + 2] * weight;
+                                wSum += weight;
+                            }
+                        }
+                    }
+
+                    if (wSum > 0) {
+                        const offset = idx * 4;
+                        pixels[offset] = Math.round(rSum / wSum);
+                        pixels[offset + 1] = Math.round(gSum / wSum);
+                        pixels[offset + 2] = Math.round(bSum / wSum);
+                        pixels[offset + 3] = 255;
+                        maskPixels[offset] = 0;
+
+                        const n4 = [
+                            x > 0 ? idx - 1 : -1,
+                            x < width - 1 ? idx + 1 : -1,
+                            y > 0 ? idx - width : -1,
+                            y < height - 1 ? idx + width : -1,
+                        ];
+                        for (const nIdx of n4) {
+                            if (nIdx >= 0 && isMasked(nIdx) && !queued[nIdx]) {
+                                queued[nIdx] = 1;
+                                queue.push(nIdx);
+                            }
+                        }
+                    }
+                }
+
+                // Pass 2: Iterative Laplace smoothing inside masked region only to eliminate directional seams
+                const smoothPasses = Math.min(8, Math.max(3, Math.round(Math.min(width, height) / 36)));
+                const tmp = new Uint8ClampedArray(pixels.length);
+                for (let pass = 0; pass < smoothPasses; pass++) {
+                    tmp.set(pixels);
+                    for (let y = 1; y < height - 1; y++) {
+                        const rowOff = y * width;
+                        for (let x = 1; x < width - 1; x++) {
+                            const idx = rowOff + x;
+                            if (!originalMask[idx]) continue;
+                            const nLeft = (idx - 1) * 4;
+                            const nRight = (idx + 1) * 4;
+                            const nUp = (idx - width) * 4;
+                            const nDown = (idx + width) * 4;
+                            const pOff = idx * 4;
+                            tmp[pOff] = (pixels[nLeft] + pixels[nRight] + pixels[nUp] + pixels[nDown]) >> 2;
+                            tmp[pOff + 1] = (pixels[nLeft + 1] + pixels[nRight + 1] + pixels[nUp + 1] + pixels[nDown + 1]) >> 2;
+                            tmp[pOff + 2] = (pixels[nLeft + 2] + pixels[nRight + 2] + pixels[nUp + 2] + pixels[nDown + 2]) >> 2;
+                        }
+                    }
+                    pixels.set(tmp);
+                }
+
+                ctx.putImageData(imgData, 0, 0);
+            }
 
                     canvas.toBlob((blob) => {
                 if (blob) {
@@ -5206,8 +5251,27 @@ export const cleanBubbleAtPoint = async (
     }
   });
 
-  if (clipRect && rawResult) {
-    return clipCleanedPatchToRect(rawResult, clipRect);
+  const finalResult = clipRect && rawResult
+    ? await clipCleanedPatchToRect(rawResult, clipRect)
+    : rawResult;
+
+  // Smart Hybrid Upgrade:
+  // Solid white/black/flat bubbles keep the fast classical patch (~0.05s).
+  // Textured artwork / gradient / screentone patches automatically upgrade to
+  // MI-GAN ONNX inpainting when `/models/migan.onnx` (or custom URL) is available.
+  if (finalResult && finalResult.hasTexturedArtBg && finalResult.patchDataUrl) {
+    const onnxPatchUrl = await tryOnnxInpaintOnCanvasPatch({
+      sourceImg: img,
+      patchRect: finalResult.rect,
+      maskPatchDataUrl: finalResult.patchDataUrl,
+    });
+    if (onnxPatchUrl) {
+      return {
+        ...finalResult,
+        patchDataUrl: onnxPatchUrl,
+      };
+    }
   }
-  return rawResult;
+
+  return finalResult;
 };
