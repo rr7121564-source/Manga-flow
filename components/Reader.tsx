@@ -2010,6 +2010,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const activeCanvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
   const overlayDirtyRectRef = useRef<{ minX: number, minY: number, maxX: number, maxY: number } | null>(null);
   const activeLassoOverlayPagesRef = useRef<Set<string>>(new Set());
+  const placedOrderRef = useRef<Map<number, number>>(new Map());
+  const placedSeqRef = useRef<number>(0);
   const drawingRafIdRef = useRef<number | null>(null);
   const transformRafIdRef = useRef<number | null>(null);
 
@@ -9288,20 +9290,37 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       </div>
                       {!isScriptMinimized && (
                           <div className="overflow-y-auto h-full pb-16 p-4 no-scrollbar flex flex-col gap-1.5">
-                              {scriptLines.map((line, idx) => {
-                                  const textCleaned = cleanSfxText(line.text);
+                              {(() => {
+                                  const allPlacedFlat: PlacedDialogue[] = Object.values(placedTexts).flat() as PlacedDialogue[];
+                                  const normPlacedSet = new Set<string>();
+                                  for (const t of allPlacedFlat) {
+                                      if (!t || !t.text) continue;
+                                      normPlacedSet.add(normalizeText(t.text).toLowerCase());
+                                      if (t.lText) normPlacedSet.add(normalizeText(t.lText).toLowerCase());
+                                  }
+                                  const items = scriptLines.map((line, idx) => {
+                                      const textCleaned = cleanSfxText(line.text);
+                                      const normLine = normalizeText(line.text).toLowerCase();
+                                      const isPlaced = Boolean(textCleaned) && normPlacedSet.has(normLine);
+                                      if (isPlaced) {
+                                          if (!placedOrderRef.current.has(idx)) {
+                                              placedOrderRef.current.set(idx, ++placedSeqRef.current);
+                                          }
+                                      } else {
+                                          placedOrderRef.current.delete(idx);
+                                      }
+                                      return { line, idx, textCleaned, isPlaced, placedOrder: placedOrderRef.current.get(idx) ?? 0 };
+                                  });
+                                  // Unplaced first (original order), then pasted dialogues appended at the bottom in paste order
+                                  items.sort((a, b) => {
+                                      if (a.isPlaced !== b.isPlaced) return a.isPlaced ? 1 : -1;
+                                      if (a.isPlaced && b.isPlaced) return a.placedOrder - b.placedOrder;
+                                      return a.idx - b.idx;
+                                  });
+                                  return items;
+                              })().map(({ line, idx, textCleaned, isPlaced }) => {
                                   if (!textCleaned) return null;
                                   const isSelected = idx === currentScriptIndex;
-                                  const isPlaced = Object.values(placedTexts).some((texts) => 
-                                      (texts as PlacedDialogue[]).some(t => {
-                                          if (!t || !t.text) return false;
-                                          const normPlaced = normalizeText(t.text).toLowerCase();
-                                          const normLine = normalizeText(line.text).toLowerCase();
-                                          if (normPlaced === normLine) return true;
-                                          if (t.lText && normalizeText(t.lText).toLowerCase() === normLine) return true;
-                                          return false;
-                                      })
-                                  );
                                   return (
                                       <div 
                                           key={idx} 
@@ -10622,20 +10641,36 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       </div>
 
                   <div className="overflow-y-auto flex-1 p-4 no-scrollbar flex flex-col gap-1.5">
-                      {scriptLines.length > 0 ? scriptLines.map((line, idx) => {
-                          const textCleaned = cleanSfxText(line.text);
+                      {scriptLines.length > 0 ? (() => {
+                          const allPlacedFlat: PlacedDialogue[] = Object.values(placedTexts).flat() as PlacedDialogue[];
+                          const normPlacedSet = new Set<string>();
+                          for (const t of allPlacedFlat) {
+                              if (!t || !t.text) continue;
+                              normPlacedSet.add(normalizeText(t.text).toLowerCase());
+                              if (t.lText) normPlacedSet.add(normalizeText(t.lText).toLowerCase());
+                          }
+                          const items = scriptLines.map((line, idx) => {
+                              const textCleaned = cleanSfxText(line.text);
+                              const normLine = normalizeText(line.text).toLowerCase();
+                              const isPlaced = Boolean(textCleaned) && normPlacedSet.has(normLine);
+                              if (isPlaced) {
+                                  if (!placedOrderRef.current.has(idx)) {
+                                      placedOrderRef.current.set(idx, ++placedSeqRef.current);
+                                  }
+                              } else {
+                                  placedOrderRef.current.delete(idx);
+                              }
+                              return { line, idx, textCleaned, isPlaced, placedOrder: placedOrderRef.current.get(idx) ?? 0 };
+                          });
+                          items.sort((a, b) => {
+                              if (a.isPlaced !== b.isPlaced) return a.isPlaced ? 1 : -1;
+                              if (a.isPlaced && b.isPlaced) return a.placedOrder - b.placedOrder;
+                              return a.idx - b.idx;
+                          });
+                          return items;
+                      })().map(({ line, idx, textCleaned, isPlaced }) => {
                           if (!textCleaned) return null;
                           const isSelected = idx === currentScriptIndex;
-                          const isPlaced = Object.values(placedTexts).some((texts) => 
-                              (texts as PlacedDialogue[]).some(t => {
-                                  if (!t || !t.text) return false;
-                                  const normPlaced = normalizeText(t.text).toLowerCase();
-                                  const normLine = normalizeText(line.text).toLowerCase();
-                                  if (normPlaced === normLine) return true;
-                                  if (t.lText && normalizeText(t.lText).toLowerCase() === normLine) return true;
-                                  return false;
-                              })
-                          );
                           return (
                               <div 
                                 key={idx} 
