@@ -597,11 +597,12 @@ export const renderTextOnCanvas = (
     const offsetToCenter = (totalTextHeight - totalTextSpan) / 2;
     const textStartY = rectY + totalPadY + offsetToCenter;
 
+    const isTransparentText = bgColor === 'transparent' || text.backgroundColor === 'transparent';
     lines.forEach((line, i) => {
         // Add vertical centering adjustment for 'middle' logic or just stack them for 'top' logic
         // Using Top baseline makes manual line stacking easier
         const lineY = textStartY + (i * lineHeight);
-        if (isTransparent && shouldStroke) {
+        if (isTransparentText && shouldStroke) {
             ctx.save();
             ctx.lineJoin = 'round';
             ctx.lineCap = 'round';
