@@ -12,6 +12,7 @@ import { TranslateProgressModal } from './TranslateProgressModal';
 import { ChapterDownloadModal } from './ChapterDownloadModal';
 import { generateChapterPdf } from '../services/pdfService';
 import { getCustomWatermarkText, saveCustomWatermarkText, resetCustomWatermarkText, DEFAULT_WATERMARK_TEXT } from '../services/watermarkService';
+import { downloadProjectBackup, parseAndRestoreProjectBackup } from '../services/backupService';
 import { reshapeZipToPageCount, remapChapterEdits, RemapEditsResult } from '../services/imageStitchService';
 import {
   AiSettings,
@@ -357,6 +358,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   // Custom Export Watermark States
   const [watermarkText, setWatermarkText] = useState<string>(() => getCustomWatermarkText());
   const [inputWatermarkValue, setInputWatermarkValue] = useState<string>(() => getCustomWatermarkText());
+  const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Settings modal input states for page slices
   const [inputTargetPageCount, setInputTargetPageCount] = useState<number>(() => targetPageCount);
@@ -1796,6 +1799,73 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       </div>
                     ))}
                   </div>
+                )}
+              </div>
+
+              {/* SECTION 4: Project Backup & Restore (.mangaflow.json) */}
+              <div className="bg-[#1E293B] border border-slate-700/80 rounded-2xl p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg">💾</span>
+                    <div>
+                      <h4 className="text-sm font-bold text-white">Project Backup & Restore</h4>
+                      <p className="text-[11px] text-slate-400">Scripts, dialogues, drawings, clean patches & settings save/restore karo (API keys excluded)</p>
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        const fileName = downloadProjectBackup(chapters);
+                        setBackupFeedback(`✅ Backup saved: ${fileName} (${chapters.length} chapter${chapters.length === 1 ? '' : 's'}).`);
+                      } catch (err: any) {
+                        setBackupFeedback(`❌ Backup failed: ${err?.message || 'Unknown error'}`);
+                      }
+                    }}
+                    className="min-h-[46px] px-3.5 bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-indigo-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                  >
+                    <span>⬇️</span> Export Backup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => backupFileInputRef.current?.click()}
+                    className="min-h-[46px] px-3.5 bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                  >
+                    <span>⬆️</span> Restore Backup
+                  </button>
+                  <input
+                    ref={backupFileInputRef}
+                    type="file"
+                    accept=".json,.mangaflow.json,application/json"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      try {
+                        const res = await parseAndRestoreProjectBackup(file, chapters);
+                        setChapters(res.mergedChapters);
+                        saveChapters(res.mergedChapters);
+                        const savedWm = getCustomWatermarkText();
+                        setWatermarkText(savedWm);
+                        setInputWatermarkValue(savedWm);
+                        setBackupFeedback(
+                          `✅ Restored ${res.restoredSettingsCount} setting(s) & matched ${res.matchedChapters}/${res.totalBackupChapters} chapter(s).` +
+                          (res.matchedChapters < res.totalBackupChapters ? ' (Baaki chapters restore karne ke liye unki ZIP pehle import karo.)' : '')
+                        );
+                      } catch (err: any) {
+                        setBackupFeedback(`❌ Restore failed: ${err?.message || 'Invalid backup file'}`);
+                      } finally {
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                </div>
+                {backupFeedback && (
+                  <p className="text-[11px] text-slate-200 bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2">
+                    {backupFeedback}
+                  </p>
                 )}
               </div>
 
