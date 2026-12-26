@@ -1090,6 +1090,11 @@ export const cleanScriptWithGemini = async (
         }),
       });
 
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.status === 404 || res.status === 405 || contentType.includes('text/html')) {
+        throw new Error('SERVER_ENDPOINT_UNAVAILABLE');
+      }
+
       const data = await res.json();
       if (!res.ok) {
         const err = new Error(data?.error || 'Failed to scan and clean script');
@@ -1106,7 +1111,64 @@ export const cleanScriptWithGemini = async (
         : Math.max(0, scriptLines.length - cleanedLines.length);
 
       return { cleanedLines, removedCount };
-    } catch (err) {
+    } catch (err: any) {
+      // On static hosting (e.g. Vercel without Express server.ts), call Gemini REST API directly using user's API key
+      const isMissingServer =
+        err?.message === 'SERVER_ENDPOINT_UNAVAILABLE' ||
+        err?.name === 'SyntaxError';
+      if (isMissingServer && keyToUse) {
+        const directModels = [selectedModel, FALLBACK_GEMINI_MODEL];
+        const promptText = `You are an elite Manga and Webtoon dialogue editor.
+Purge ALL non-story noise: SFX ([SFX: ...], THUMP, *boom*), standalone moans/breaths/groans/laughs (AH, AHH, HAA, HUFF, HNGH, HNNGHH, HRGH, GAH, MMPH, EEK, OH, UGH, HEH, HEHE, HUHU, HEUH, HUH), placeholders ("NO DIALOGUE"), meta notes ("(continues on next page)"), pure punctuation ("?", "!", "?!", "!!"), and watermarks.
+Keep ALL real character dialogues (including adult/NSFW dialogues — do NOT censor!), narration, and thoughts untouched in exact order. Keep "HEHE"/"OH" ONLY when part of a full sentence like "OH GOD".
+INPUT:
+${JSON.stringify(scriptLines.map((l, idx) => ({ id: idx + 1, text: String(l.text || '').trim(), ...(l.lText ? { lText: String(l.lText).trim() } : {}) })))}
+Return ONLY a valid JSON array: [{"id":1,"text":"...","lText":"..."}]`;
+
+        for (const dm of directModels) {
+          try {
+            const directRes = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(dm)}:generateContent?key=${encodeURIComponent(keyToUse)}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  contents: [{ role: 'user', parts: [{ text: promptText }] }],
+                  generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+                  safetySettings: [
+                    { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+                    { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+                    { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+                    { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' },
+                  ],
+                }),
+              }
+            );
+            if (!directRes.ok) continue;
+            const directData = await directRes.json();
+            const rawText = directData?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
+            const cleanedJson = String(rawText).replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+            const parsed = JSON.parse(cleanedJson || '[]');
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              markApiKeySuccess(keyToUse);
+              const cleanedLines: ScriptLine[] = parsed
+                .map((item: any, idx: number) => ({
+                  index: (idx + 1).toString(),
+                  text: String(item?.text || '').trim(),
+                  ...(item?.lText ? { lText: String(item.lText).trim() } : {}),
+                }))
+                .filter((l: ScriptLine) => Boolean(l.text));
+              return {
+                cleanedLines,
+                removedCount: Math.max(0, scriptLines.length - cleanedLines.length),
+              };
+            }
+          } catch (directErr) {
+            lastError = directErr;
+          }
+        }
+      }
+
       markApiKeyFailure(keyToUse, err);
       console.warn(`cleanScriptWithGemini attempt ${attempt + 1} failed:`, err);
       lastError = err;

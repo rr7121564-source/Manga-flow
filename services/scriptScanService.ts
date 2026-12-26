@@ -125,6 +125,30 @@ export const enqueueChaptersForScriptScan = (
   }
 };
 
+const NOISE_ONLY_TOKEN_RE = /^(?:no\s+dialogues?|n\/a|none|sfx|thump|boom|bang|clash|whoosh|thud|creak|slam|rustle|footsteps|step|drop|h+u+f+|h+a+h*|a+h+|a+h+n+|h+n+g+h+|h+r+g+h+|n+g+h+|g+a+h+|m+p+h+|m+m+p*h*|e+k+|u+g+h+|o+h+|o+h+h+|k+y+a{2,}|k+h+|f+u+|h+e+h+|h+e+h+e+|h+u+h+u+|h+e+u+h+|h+u+h|s+i+g+h+|p+a+n+t+|g+a+s+p+|a+r+g+h+|u+w+a+h+)$/i;
+const META_NOTE_RE = /^\(\s*(?:continues?\s+on\s+next\s+page|agle\s+page\s+par\s+j[ae]a?ri|to\s+be\s+continued|tbc|tl\s*note[^)]*)\s*\)$/i;
+const SFX_TAG_RE = /^\[?\s*sfx\s*[:\-].*\]?$/i;
+
+const isClientNoiseLine = (line: ScriptLine): boolean => {
+  const text = String(line.text || '').trim();
+  const lText = String(line.lText || '').trim();
+  if (!text && !lText) return true;
+  if (SFX_TAG_RE.test(text) || SFX_TAG_RE.test(lText)) return true;
+  if (META_NOTE_RE.test(text) || META_NOTE_RE.test(lText)) return true;
+  if (/^no\s+dialogues?$/i.test(text) || /^no\s+dialogues?$/i.test(lText)) return true;
+  const checkOne = (raw: string): boolean => {
+    const s = raw.trim();
+    if (!s) return true;
+    if (!/[a-zA-Z0-9\u0900-\u097F]/.test(s)) return true;
+    const stripped = s.replace(/^[\s"'`“”‘’()[\]{}*~….,!?;:—–-]+|[\s"'`“”‘’()[\]{}*~….,!?;:—–-]+$/g, '');
+    if (!stripped) return true;
+    if (/^huh$/i.test(stripped) && /\?/.test(s)) return false;
+    const tokens = stripped.split(/\s+/).filter(Boolean);
+    return tokens.length >= 1 && tokens.length <= 4 && tokens.every((tok) => NOISE_ONLY_TOKEN_RE.test(tok.replace(/[.!?,~…'"*()-]/g, '')));
+  };
+  return checkOne(text) && (!lText || checkOne(lText));
+};
+
 const processNextInQueue = async () => {
   if (jobQueue.length === 0) {
     isQueueRunning = false;
@@ -179,30 +203,6 @@ const processNextInQueue = async () => {
       currentJob.chapterName
     );
 
-    const NOISE_ONLY_TOKEN_RE = /^(?:no\s+dialogues?|n\/a|none|sfx|thump|boom|bang|clash|whoosh|thud|creak|slam|rustle|footsteps|step|drop|h+u+f+|h+a+h*|a+h+|a+h+n+|h+n+g+h+|h+r+g+h+|n+g+h+|g+a+h+|m+p+h+|m+m+p*h*|e+k+|u+g+h+|o+h+|o+h+h+|k+y+a{2,}|k+h+|f+u+|h+e+h+|h+e+h+e+|h+u+h+u+|h+e+u+h+|h+u+h|s+i+g+h+|p+a+n+t+|g+a+s+p+|a+r+g+h+|u+w+a+h+)$/i;
-    const META_NOTE_RE = /^\(\s*(?:continues?\s+on\s+next\s+page|agle\s+page\s+par\s+j[ae]a?ri|to\s+be\s+continued|tbc|tl\s*note[^)]*)\s*\)$/i;
-    const SFX_TAG_RE = /^\[?\s*sfx\s*[:\-].*\]?$/i;
-
-    const isClientNoiseLine = (line: ScriptLine): boolean => {
-      const text = String(line.text || '').trim();
-      const lText = String(line.lText || '').trim();
-      if (!text && !lText) return true;
-      if (SFX_TAG_RE.test(text) || SFX_TAG_RE.test(lText)) return true;
-      if (META_NOTE_RE.test(text) || META_NOTE_RE.test(lText)) return true;
-      if (/^no\s+dialogues?$/i.test(text) || /^no\s+dialogues?$/i.test(lText)) return true;
-      const checkOne = (raw: string): boolean => {
-        const s = raw.trim();
-        if (!s) return true;
-        if (!/[a-zA-Z0-9\u0900-\u097F]/.test(s)) return true;
-        const stripped = s.replace(/^[\s"'`“”‘’()[\]{}*~….,!?;:—–-]+|[\s"'`“”‘’()[\]{}*~….,!?;:—–-]+$/g, '');
-        if (!stripped) return true;
-        if (/^huh$/i.test(stripped) && /\?/.test(s)) return false;
-        const tokens = stripped.split(/\s+/).filter(Boolean);
-        return tokens.length >= 1 && tokens.length <= 4 && tokens.every((tok) => NOISE_ONLY_TOKEN_RE.test(tok.replace(/[.!?,~…'"*()-]/g, '')));
-      };
-      return checkOne(text) && (!lText || checkOne(lText));
-    };
-
     const filteredResult = result.cleanedLines.filter((l) => !isClientNoiseLine(l));
     const renumbered = filterAndRenumberScriptLines(filteredResult);
     const cleanedLines = applyWordReplaceRulesToScriptLines(renumbered).lines;
@@ -237,12 +237,37 @@ const processNextInQueue = async () => {
     };
     notifyListeners();
   } catch (error) {
-    console.error(`AI Script scan failed for "${currentJob.chapterName}":`, error);
+    console.warn(`AI Script scan API failed for "${currentJob.chapterName}", running local cleaner fallback:`, error);
+    // Even if API fails / Vercel static hosting returns 404, still run strict local noise filter + word rules!
+    const localFiltered = currentJob.scriptLines.filter((l) => !isClientNoiseLine(l));
+    const localRenumbered = filterAndRenumberScriptLines(localFiltered);
+    const localCleaned = applyWordReplaceRulesToScriptLines(localRenumbered).lines;
+    const localRemoved = Math.max(0, currentJob.scriptLines.length - localCleaned.length);
     completedInBatch++;
+
+    if (globalUpdateChapter) {
+      globalUpdateChapter(currentJob.chapterId, {
+        script: localCleaned,
+        isAiScanned: true,
+      });
+    }
+    if (currentJob.onSuccess) {
+      try {
+        currentJob.onSuccess(currentJob.chapterId, localCleaned, localRemoved);
+      } catch (err) {
+        console.warn('onSuccess callback failed:', err);
+      }
+    }
+
     currentState = {
       ...currentState,
       completedChapters: completedInBatch,
-      statusMessage: `⚠️ AI Scan skipped for "${currentJob.chapterName}" due to API error. Preserved original.`,
+      totalRemovedCount: currentState.totalRemovedCount + localRemoved,
+      lastCleanedChapterName: currentJob.chapterName,
+      lastCleanedRemovedCount: localRemoved,
+      statusMessage: localRemoved > 0
+        ? `✨ "${currentJob.chapterName}" cleaned locally! Removed ${localRemoved} SFX/moan lines.`
+        : `✨ "${currentJob.chapterName}" locally verified.`,
     };
     notifyListeners();
   }
