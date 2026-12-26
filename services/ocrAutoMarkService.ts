@@ -102,7 +102,7 @@ function configureOrtWasm() {
 
 const ORT_SESSION_OPTIONS: ort.InferenceSession.SessionOptions = {
   executionProviders: ['wasm'],
-  graphOptimizationLevel: 'basic',
+  graphOptimizationLevel: 'all',
   enableCpuMemArena: true,
   enableMemPattern: true,
 };
@@ -164,8 +164,10 @@ async function getOrCreateDetFallbackSession(): Promise<ort.InferenceSession> {
 /**
  * Initializes the Fast Offline Comic Auto-Mark Pipeline upfront:
  * 1. Comic Speech Bubble & Text Detector (`comic_bubble_det.onnx`, 10.6 MB)
- * 2. PP-OCRv4 Text Recognition (`ch_PP-OCRv4_rec_infer.onnx`)
- * 3. Character Dictionary (`ppocr_keys_v1.txt`)
+ * 2. PP-OCRv4 Text Recognition — prefers lightweight English-only
+ *    (`en_PP-OCRv4_rec_infer.onnx` + `en_dict.txt`, 2-3x faster & more accurate on
+ *    English comic lettering) when present, seamlessly falling back to bundled
+ *    `ch_PP-OCRv4_rec_infer.onnx` + `ppocr_keys_v1.txt`.
  * (`ch_PP-OCRv4_det_infer.onnx` DBNet is loaded lazily ONLY if needed as fallback.)
  */
 async function getOrCreatePpOcrPipeline(
@@ -189,17 +191,47 @@ async function getOrCreatePpOcrPipeline(
     onProgress?.(4);
     await yieldToUi();
 
-    const [recBytes, bubbleBytes, dictResp] = await Promise.all([
-      fetchValidOnnxBytes('/models/ch_PP-OCRv4_rec_infer.onnx', 2_000_000, 2),
+    const tryLoadEnDict = async (): Promise<string | null> => {
+      try {
+        const res = await fetch('/models/en_dict.txt');
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        // Ignore SPA index.html fallback (200 text/html)
+        if (!res.ok || ct.includes('text/html')) return null;
+        const txt = await res.text();
+        if (!txt || txt.trim().length < 20 || txt.includes('<!DOCTYPE')) return null;
+        return txt;
+      } catch {
+        return null;
+      }
+    };
+
+    const [enRecBytes, enDictText, bubbleBytes] = await Promise.all([
+      fetchValidOnnxBytes('/models/en_PP-OCRv4_rec_infer.onnx', 1_000_000, 1),
+      tryLoadEnDict(),
       fetchValidOnnxBytes('/models/comic_bubble_det.onnx', 2_000_000, 2),
-      fetch('/models/ppocr_keys_v1.txt'),
     ]);
 
-    if (!recBytes) {
-      throw new Error('Failed to load /models/ch_PP-OCRv4_rec_infer.onnx');
-    }
-    if (!dictResp.ok) {
-      throw new Error('Failed to load /models/ppocr_keys_v1.txt');
+    let recBytes: Uint8Array | null = null;
+    let dictText: string | null = null;
+
+    if (enRecBytes && enDictText) {
+      recBytes = enRecBytes;
+      dictText = enDictText;
+      console.info('[OCR] Using fast English-only en_PP-OCRv4_rec_infer.onnx model');
+    } else {
+      const [chRecBytes, chDictResp] = await Promise.all([
+        fetchValidOnnxBytes('/models/ch_PP-OCRv4_rec_infer.onnx', 2_000_000, 2),
+        fetch('/models/ppocr_keys_v1.txt'),
+      ]);
+      if (!chRecBytes) {
+        throw new Error('Failed to load /models/ch_PP-OCRv4_rec_infer.onnx');
+      }
+      if (!chDictResp.ok) {
+        throw new Error('Failed to load /models/ppocr_keys_v1.txt');
+      }
+      recBytes = chRecBytes;
+      dictText = await chDictResp.text();
+      console.info('[OCR] en_PP-OCRv4_rec not found — using bundled ch_PP-OCRv4_rec_infer.onnx fallback');
     }
 
     onProgress?.(9);
@@ -220,7 +252,6 @@ async function getOrCreatePpOcrPipeline(
       console.warn('Comic bubble ONNX bytes unavailable, falling back to DBNet');
     }
 
-    const dictText = await dictResp.text();
     const dict = [...dictText.split(/\r?\n/), ' '];
 
     cachedRecSession = rec;
