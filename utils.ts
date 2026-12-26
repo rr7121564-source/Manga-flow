@@ -2258,6 +2258,7 @@ export interface PerfectBubbleTextLayoutOptions {
   origLineCount?: number;     // Original removed dialogue line count
   isOpenBackground?: boolean; // True for borderless/floating/artwork dialogue (open canvas)
   centerX?: number;           // Center X (%) on page to respect side margins
+  bubbleShapeHint?: 'oval' | 'box' | 'open'; // Bubble contour hint for safe inset padding
 }
 
 export interface PerfectBubbleTextLayoutResult {
@@ -2312,6 +2313,14 @@ export const computePerfectBubbleTextLayout = (
 
   let effTargetWidthPct = Math.max(8, options.targetWidthPct || 18);
   let effTargetHeightPct = Math.max(4, options.targetHeightPct || 8);
+
+  // Prevent microscopic skinny vertical columns (e.g. partial 1-2 letter clean inside open/spiky bubbles)
+  if (!isOpenBg && wordCount >= 4 && effTargetWidthPct < 24) {
+    const centerXSafe = typeof options.centerX === 'number' ? options.centerX : 50;
+    const maxSafeAtCenter = Math.max(18, Math.min(centerXSafe, 100 - centerXSafe) * 2 - 4);
+    const saneMinW = Math.min(34, 14 + wordCount * 2.1, maxSafeAtCenter);
+    effTargetWidthPct = Math.max(effTargetWidthPct, saneMinW);
+  }
 
   if (isOpenBg) {
     const centerX = typeof options.centerX === 'number' ? options.centerX : 50;
@@ -2422,8 +2431,9 @@ export const computePerfectBubbleTextLayout = (
       const lines = Math.max(1, wrap.lineWrap || 1);
       const estHeightPx = lines * fontSizePx * cssLineHeight;
 
-      const widthAllowance = isOpenBg ? 1.02 : 0.90;
-      const heightAllowance = isOpenBg ? 1.10 : 0.88;
+      const shapeHint = options.bubbleShapeHint || (isOpenBg ? 'open' : 'oval');
+      const widthAllowance = shapeHint === 'open' ? 1.02 : shapeHint === 'box' ? 0.90 : 0.86;
+      const heightAllowance = shapeHint === 'open' ? 1.10 : shapeHint === 'box' ? 0.88 : 0.84;
       const widthRatio = wrapWidthPx / (availWidthPx * widthAllowance);
       const heightRatio = estHeightPx / (availHeightPx * heightAllowance);
       const fits = widthRatio <= 1.0 && heightRatio <= 1.0;
@@ -2472,11 +2482,11 @@ export const computePerfectBubbleTextLayout = (
 
       let lineDiffPenalty = 0;
       if (idealLineAnchor !== null && lines > idealLineAnchor + 1) {
-        lineDiffPenalty = (lines - (idealLineAnchor + 1)) * 0.32;
+        lineDiffPenalty = (lines - (idealLineAnchor + 1)) * 0.55;
       } else if (origSize === null && !isOpenBg && lines >= 5 && wordCount <= 12) {
-        lineDiffPenalty = (lines - 4) * 0.40;
+        lineDiffPenalty = (lines - 4) * 0.48;
       } else if (!isOpenBg && wordCount <= 5 && lines >= 4) {
-        lineDiffPenalty = (lines - 3) * 0.48;
+        lineDiffPenalty = (lines - 3) * 0.55;
       }
 
       const score =
