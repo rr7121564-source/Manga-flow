@@ -1186,13 +1186,13 @@ export const cleanBubbleAtPoint = async (
         const knownNatH = Math.max(knownRegion?.height ? (knownRegion.height / 100) * natH : 0, clipNatH);
 
         const isManualTap = !knownRegion || (Boolean(clipRect) && !knownRegion.lineBoxes?.length);
-        // Tighter ROI for manual 1-tap makes cleaning ~10x faster with zero lag while still covering large bubbles;
-        // keep generous ROI for auto-clean when wide OCR regions or seam bubbles are provided.
+        // Generous ROI so tapping anywhere inside a large/tall bubble (or near its edge) captures the entire bubble in 1 click,
+        // while keeping resolution sharp enough to detect thin dividing lines between connected bubbles and fine text strokes.
         const roiHalfW = isManualTap && !clipRect
-          ? Math.min(natW, Math.max(320, Math.round(natW * 0.42)))
+          ? Math.min(natW, Math.max(460, Math.round(natW * 0.62)))
           : Math.min(natW, Math.max(440, Math.round(natW * 0.46), Math.round(knownNatW * 0.68 + 120)));
         const roiHalfH = isManualTap && !clipRect
-          ? Math.min(natH, Math.max(340, Math.round(natW * 0.40)))
+          ? Math.min(natH, Math.max(520, Math.round(natW * 0.68)))
           : Math.min(natH, Math.max(380, Math.round(natW * 0.34), Math.round(knownNatH * 0.90 + 200)));
 
         const rectPad = clipRect ? Math.max(48, Math.min(120, Math.round(natW * 0.10))) : 0;
@@ -1214,9 +1214,9 @@ export const cleanBubbleAtPoint = async (
           return;
         }
 
-        // Keep sharp native scale for normal pages; cap wide/raw webtoon tap ROIs so mobile cleans feel instant
+        // Keep sharp native/near-native scale so manual 1-tap catches fine strokes & thin connected-bubble waists cleanly
         const maxPatchDim = Math.max(patchW, patchH);
-        const analysisCap = isManualTap && !clipRect ? 760 : 1400;
+        const analysisCap = isManualTap && !clipRect ? 1200 : 1400;
         const analysisScale = maxPatchDim > analysisCap ? analysisCap / maxPatchDim : 1;
         const canvasW = Math.max(16, Math.round(patchW * analysisScale));
         const canvasH = Math.max(16, Math.round(patchH * analysisScale));
@@ -3128,9 +3128,9 @@ export const cleanBubbleAtPoint = async (
                 maxSeen = ch.width;
               }
 
-              // Detect both tight necks (< 62%) and wider connected-bubble waists (< 76% with strong sustained rebound)
-              // while avoiding false cuts on scalloped cloud puffs or single tapered bubbles
-              if (!trackingNeck && maxSeen >= 28 && t >= 4 && ch.width < maxSeen * 0.76) {
+              // Detect tight necks (< 76%) AND wider connected-bubble waists (< 84% with strong sustained rebound)
+              // so clicking one lobe of a connected bubble cleans ONLY that lobe while avoiding false cuts on clouds/tapered bubbles.
+              if (!trackingNeck && maxSeen >= 26 && t >= 4 && ch.width < maxSeen * 0.84) {
                 trackingNeck = true;
                 neckW = ch.width;
                 neckX = ch.midX;
@@ -3146,18 +3146,30 @@ export const cleanBubbleAtPoint = async (
                   sustainReexpand = 0;
                 } else {
                   const gain = ch.width - neckW;
-                  const ratioOk = ch.width >= neckW * 1.20;
+                  const isTightNeck = neckW <= maxSeen * 0.76;
+                  const ratioOk = isTightNeck ? ch.width >= neckW * 1.18 : ch.width >= neckW * 1.14;
                   const strongRebound =
-                    ch.width >= Math.max(neckW * 1.28, 30) &&
+                    isTightNeck &&
+                    ch.width >= Math.max(neckW * 1.26, 30) &&
                     gain >= 12 &&
                     ch.width >= maxSeen * 0.48;
-                  if (gain >= 7 && ch.width >= neckW * 1.15 && ch.width >= maxSeen * 0.42) {
+                  const wideNeckRebound =
+                    !isTightNeck &&
+                    ch.width >= maxSeen * 0.80 &&
+                    gain >= 10 &&
+                    sustainReexpand >= 5 &&
+                    t > neckT + 4;
+                  if (gain >= 6 && ch.width >= neckW * 1.12 && ch.width >= maxSeen * 0.42) {
                     sustainReexpand++;
                   } else {
                     sustainReexpand = 0;
                   }
 
-                  if (strongRebound || (ratioOk && gain >= Math.max(10, neckW * 0.14) && sustainReexpand >= 4 && t > neckT + 3)) {
+                  if (
+                    strongRebound ||
+                    wideNeckRebound ||
+                    (isTightNeck && ratioOk && gain >= Math.max(10, neckW * 0.14) && sustainReexpand >= 4 && t > neckT + 3)
+                  ) {
                     return { nx: neckX, ny: neckY, ax: ux, ay: uy };
                   }
                 }
