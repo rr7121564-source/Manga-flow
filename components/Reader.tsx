@@ -2008,6 +2008,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const canvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
   const activeCanvasRefs = useRef<Record<string, HTMLCanvasElement | null>>({});
   const overlayDirtyRectRef = useRef<{ minX: number, minY: number, maxX: number, maxY: number } | null>(null);
+  const activeLassoOverlayPagesRef = useRef<Set<string>>(new Set());
   const drawingRafIdRef = useRef<number | null>(null);
   const transformRafIdRef = useRef<number | null>(null);
 
@@ -2693,6 +2694,11 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           drawingRafIdRef.current = null;
       }
       clearActiveOverlay(pageName);
+      // Clear any secondary pages that displayed a live cross-page lasso preview
+      activeLassoOverlayPagesRef.current.forEach((p) => {
+          if (p !== pageName) clearActiveOverlay(p);
+      });
+      activeLassoOverlayPagesRef.current.clear();
       const rawPoints = [...currentStrokeRef.current];
       gestureState.current.isDrawing = false;
       gestureState.current.drawingPageName = null;
@@ -2984,6 +2990,74 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           } else {
               drawSmoothClosedPath(ctx, points, activeCanvas.width, activeCanvas.height);
               ctx.fill();
+          }
+
+          // Live Cross-Page Lasso Preview:
+          // While dragging across a webtoon page seam (y < 0 or y > 100), project and draw
+          // the live lasso fill onto every overlapping page's activeCanvas in real time!
+          if (pLen > 1 && points.some((p) => p.y < 0 || p.y > 100)) {
+              const originEl = pageRefs.current[pageName];
+              const originRect = originEl?.getBoundingClientRect();
+              if (originRect && originRect.width > 0 && originRect.height > 0) {
+                  const clientPts = points.map((p) => ({
+                      cx: originRect.left + (p.x / 100) * originRect.width,
+                      cy: originRect.top + (p.y / 100) * originRect.height,
+                  }));
+                  let minCy = Infinity;
+                  let maxCy = -Infinity;
+                  for (const cp of clientPts) {
+                      if (cp.cy < minCy) minCy = cp.cy;
+                      if (cp.cy > maxCy) maxCy = cp.cy;
+                  }
+
+                  const nextPreviewPages = new Set<string>();
+                  for (const targetPage of Object.keys(pageRefs.current)) {
+                      if (targetPage === pageName) continue;
+                      const tEl = pageRefs.current[targetPage];
+                      const tCanvas = activeCanvasRefs.current[targetPage];
+                      if (!tEl || !tCanvas) continue;
+                      const tRect = tEl.getBoundingClientRect();
+                      if (tRect.width <= 0 || tRect.height <= 0) continue;
+                      if (tRect.bottom < minCy || tRect.top > maxCy) continue;
+
+                      if (tCanvas.width === 0 || tCanvas.height === 0) {
+                          const tBase = canvasRefs.current[targetPage];
+                          if (tBase && tBase.width > 0 && tBase.height > 0) {
+                              tCanvas.width = tBase.width;
+                              tCanvas.height = tBase.height;
+                          } else {
+                              const size = getCappedCanvasSize(tCanvas.parentElement);
+                              if (size.width === 0 || size.height === 0) continue;
+                              tCanvas.width = size.width;
+                              tCanvas.height = size.height;
+                          }
+                      }
+
+                      const tCtx = tCanvas.getContext('2d');
+                      if (!tCtx) continue;
+                      tCtx.clearRect(0, 0, tCanvas.width, tCanvas.height);
+                      tCtx.globalCompositeOperation = 'source-over';
+                      tCtx.fillStyle = actualPreviewColor;
+                      const mappedPts = clientPts.map((cp) => ({
+                          x: Math.max(0, Math.min(100, ((cp.cx - tRect.left) / tRect.width) * 100)),
+                          y: Math.max(0, Math.min(100, ((cp.cy - tRect.top) / tRect.height) * 100)),
+                      }));
+                      drawSmoothClosedPath(tCtx, mappedPts, tCanvas.width, tCanvas.height);
+                      tCtx.fill();
+                      nextPreviewPages.add(targetPage);
+                  }
+
+                  // Clear any pages that are no longer overlapped
+                  activeLassoOverlayPagesRef.current.forEach((oldPage) => {
+                      if (!nextPreviewPages.has(oldPage)) {
+                          clearActiveOverlay(oldPage);
+                      }
+                  });
+                  activeLassoOverlayPagesRef.current = nextPreviewPages;
+              }
+          } else if (activeLassoOverlayPagesRef.current.size > 0) {
+              activeLassoOverlayPagesRef.current.forEach((oldPage) => clearActiveOverlay(oldPage));
+              activeLassoOverlayPagesRef.current.clear();
           }
       } else {
           ctx.beginPath();
@@ -7586,6 +7660,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                 }
                 commitActiveStrokeSegment(pageName);
                 clearActiveOverlay(pageName);
+                overlayDirtyRectRef.current = null;
                 pageName = hoveredPage;
                 gestureState.current.drawingPageName = hoveredPage;
                 currentStrokeRef.current = [];
