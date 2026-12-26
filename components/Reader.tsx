@@ -1452,7 +1452,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showSizeMenu, setShowSizeMenu] = useState(false);
   const [showQuickActions, setShowQuickActions] = useState(false);
-  const [removePageGap, setRemovePageGap] = useState(false);
+  const [removePageGap, setRemovePageGap] = useState(true);
 
   // Tools Menu Long Press
   const adjustmentLongPressTimer = useRef<NodeJS.Timeout | null>(null);
@@ -2748,8 +2748,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   if (tRect.bottom < minCy || tRect.top > maxCy) continue;
 
                   const mappedPoints = clientPts.map((cp) => ({
-                      x: Math.max(0, Math.min(100, ((cp.cx - tRect.left) / tRect.width) * 100)),
-                      y: Math.max(0, Math.min(100, ((cp.cy - tRect.top) / tRect.height) * 100)),
+                      x: ((cp.cx - tRect.left) / tRect.width) * 100,
+                      y: ((cp.cy - tRect.top) / tRect.height) * 100,
                   }));
                   const targetStroke: PenStroke = {
                       points: mappedPoints,
@@ -3039,8 +3039,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       tCtx.globalCompositeOperation = 'source-over';
                       tCtx.fillStyle = actualPreviewColor;
                       const mappedPts = clientPts.map((cp) => ({
-                          x: Math.max(0, Math.min(100, ((cp.cx - tRect.left) / tRect.width) * 100)),
-                          y: Math.max(0, Math.min(100, ((cp.cy - tRect.top) / tRect.height) * 100)),
+                          x: ((cp.cx - tRect.left) / tRect.width) * 100,
+                          y: ((cp.cy - tRect.top) / tRect.height) * 100,
                       }));
                       drawSmoothClosedPath(tCtx, mappedPts, tCanvas.width, tCanvas.height);
                       tCtx.fill();
