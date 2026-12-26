@@ -15,6 +15,7 @@ import {
   getAutoMarkBatchState,
   subscribeAutoMarkBatchState,
 } from '../services/autoMarkBackgroundService';
+import { enqueueChaptersForScriptScan, hasValidApiKey } from '../services/scriptScanService';
 
 // --- Memoized Page Component ---
 const PageItem = React.memo(({ 
@@ -3470,8 +3471,36 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       rawText: text
     }); 
     setCurrentScriptIndex(0); 
-    
-    setShowImportToast(`Imported ${scriptLines.length} dialogues successfully!`);
+
+    if (hasValidApiKey() && scriptLines.length > 0) {
+      enqueueChaptersForScriptScan(
+        [
+          {
+            chapterId: chapter.id,
+            chapterName: chapter.displayName || chapter.originalName || file.name,
+            scriptLines,
+            scriptFileName: file.name,
+            rawText: text,
+            onSuccess: (chapId, cleaned, removedCount) => {
+              if (chapId !== chapter.id) return;
+              setScriptLines(cleaned);
+              setScriptHistory([cleaned]);
+              setScriptHistoryIndex(0);
+              setShowImportToast(
+                removedCount > 0
+                  ? `✨ AI Scan done! Removed ${removedCount} SFX/moan line(s).`
+                  : `✨ AI Scan verified ${cleaned.length} dialogues!`
+              );
+              setTimeout(() => setShowImportToast(null), 3200);
+            },
+          },
+        ],
+        onUpdateChapter
+      );
+      setShowImportToast(`Imported ${scriptLines.length} dialogues! AI Scan started...`);
+    } else {
+      setShowImportToast(`Imported ${scriptLines.length} dialogues successfully!`);
+    }
     setTimeout(() => setShowImportToast(null), 3000);
     if (fileInputRef.current) fileInputRef.current.value = ''; 
   };
