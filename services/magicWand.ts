@@ -1633,18 +1633,46 @@ export const cleanBubbleAtPoint = async (
                   // across the central band so oval/curved bubble outlines are NEVER touched or crossed.
                   const padEdgeX = Math.max(6, Math.round(rw * 0.08));
                   const padEdgeY = Math.max(5, Math.round(rh * 0.08));
-                  const midLx = rw >> 1;
-                  const midLy = rh >> 1;
+                  // Anchor wall-ray scans at the erased ORIGINAL TEXT centroid (guaranteed inside the speech bubble!)
+                  // instead of blind rectangle midpoint `(rw/2, rh/2)` which can land outside an oval bubble border
+                  // and cause the pasted dialogue to sit right on the bottom/side outline!
+                  let tSumX = 0;
+                  let tSumY = 0;
+                  let tCnt = 0;
+                  let tMinX = rw - 1;
+                  let tMaxX = 0;
+                  let tMinY = rh - 1;
+                  let tMaxY = 0;
+                  for (let ly = 0; ly < rh; ly++) {
+                    const rowOff = ly * rw;
+                    for (let lx = 0; lx < rw; lx++) {
+                      if (eraseMask[rowOff + lx]) {
+                        tSumX += lx;
+                        tSumY += ly;
+                        tCnt++;
+                        if (lx < tMinX) tMinX = lx;
+                        if (lx > tMaxX) tMaxX = lx;
+                        if (ly < tMinY) tMinY = ly;
+                        if (ly > tMaxY) tMaxY = ly;
+                      }
+                    }
+                  }
+                  const midLx = tCnt >= 6 ? Math.max(1, Math.min(rw - 2, Math.round(tSumX / tCnt))) : (rw >> 1);
+                  const midLy = tCnt >= 6 ? Math.max(1, Math.min(rh - 2, Math.round(tSumY / tCnt))) : (rh >> 1);
                   let safeLeft = padEdgeX;
                   let safeRight = rw - 1 - padEdgeX;
                   let safeTop = padEdgeY;
                   let safeBot = rh - 1 - padEdgeY;
 
-                  // Scan central 56% height rows for left/right bubble wall pixels & pick conservative inner bounds
+                  // Scan rows centered around the original text height for left/right bubble wall pixels
                   const rowLefts: number[] = [];
                   const rowRights: number[] = [];
-                  const yScan0 = Math.max(0, Math.floor(rh * 0.22));
-                  const yScan1 = Math.min(rh - 1, Math.ceil(rh * 0.78));
+                  const yScan0 = tCnt >= 6
+                    ? Math.max(0, Math.min(midLy - 1, tMinY - Math.max(4, Math.round((tMaxY - tMinY) * 0.15))))
+                    : Math.max(0, Math.floor(rh * 0.22));
+                  const yScan1 = tCnt >= 6
+                    ? Math.min(rh - 1, Math.max(midLy + 1, tMaxY + Math.max(4, Math.round((tMaxY - tMinY) * 0.15))))
+                    : Math.min(rh - 1, Math.ceil(rh * 0.78));
                   const yScanStep = Math.max(1, Math.floor((yScan1 - yScan0) / 14));
                   for (let ly = yScan0; ly <= yScan1; ly += yScanStep) {
                     const rowOff = ly * rw;
@@ -1676,11 +1704,15 @@ export const cleanBubbleAtPoint = async (
                     safeRight = Math.min(safeRight, rowRights[p20Idx] - Math.max(7, Math.round(rw * 0.04)));
                   }
 
-                  // Scan central 56% width cols for top/bottom bubble wall pixels
+                  // Scan cols centered around the original text width for top/bottom bubble wall pixels
                   const colTops: number[] = [];
                   const colBots: number[] = [];
-                  const xScan0 = Math.max(0, Math.floor(rw * 0.22));
-                  const xScan1 = Math.min(rw - 1, Math.ceil(rw * 0.78));
+                  const xScan0 = tCnt >= 6
+                    ? Math.max(0, Math.min(midLx - 1, tMinX - Math.max(4, Math.round((tMaxX - tMinX) * 0.15))))
+                    : Math.max(0, Math.floor(rw * 0.22));
+                  const xScan1 = tCnt >= 6
+                    ? Math.min(rw - 1, Math.max(midLx + 1, tMaxX + Math.max(4, Math.round((tMaxX - tMinX) * 0.15))))
+                    : Math.min(rw - 1, Math.ceil(rw * 0.78));
                   const xScanStep = Math.max(1, Math.floor((xScan1 - xScan0) / 14));
                   for (let lx = xScan0; lx <= xScan1; lx += xScanStep) {
                     let twBound = 0;
