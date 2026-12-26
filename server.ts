@@ -379,28 +379,81 @@ async function startServer() {
         return;
       }
 
+      const NOISE_ONLY_TOKEN_RE = /^(?:no\s+dialogues?|n\/a|none|sfx|thump|boom|bang|clash|whoosh|thud|creak|slam|rustle|footsteps|step|drop|h+u+f+|h+a+h*|a+h+|a+h+n+|h+n+g+h+|h+r+g+h+|n+g+h+|g+a+h+|m+p+h+|m+m+p*h*|e+k+|u+g+h+|o+h+|o+h+h+|k+y+a{2,}|k+h+|f+u+|h+e+h+|h+e+h+e+|h+u+h+u+|h+e+u+h+|h+u+h|s+i+g+h+|p+a+n+t+|g+a+s+p+|a+r+g+h+|u+w+a+h+)$/i;
+      const META_NOTE_RE = /^\(\s*(?:continues?\s+on\s+next\s+page|agle\s+page\s+par\s+j[ae]a?ri|to\s+be\s+continued|tbc|tl\s*note[^)]*)\s*\)$/i;
+      const SFX_TAG_RE = /^\[?\s*sfx\s*[:\-].*\]?$/i;
+
+      const isDeterministicNoiseLine = (line: any): boolean => {
+        const text = String(line?.text || '').trim();
+        const lText = String(line?.lText || '').trim();
+        const candidates = [text, lText].filter(Boolean);
+        if (candidates.length === 0) return true;
+
+        const isSingleNoise = (raw: string): boolean => {
+          const s = raw.trim();
+          if (!s) return true;
+          if (SFX_TAG_RE.test(s) || META_NOTE_RE.test(s)) return true;
+          // Pure punctuation / symbols only (?, !, ?!, !!, ..., —)
+          if (!/[a-zA-Z0-9\u0900-\u097F]/.test(s)) return true;
+          // Strip surrounding quotes/brackets/punctuation for token check
+          const stripped = s.replace(/^[\s"'`“”‘’()[\]{}*~….,!?;:—–-]+|[\s"'`“”‘’()[\]{}*~….,!?;:—–-]+$/g, '');
+          if (!stripped) return true;
+          if (/^no\s+dialogues?$/i.test(stripped)) return true;
+          // Keep "HUH?!" / "OH GOD" when expressive punctuation or extra words exist
+          if (/^huh$/i.test(stripped) && /\?/.test(s)) return false;
+          // Split repeated breath/moan words (e.g. "HAA HAA", "HUFF HUFF", "AH AH")
+          const tokens = stripped.split(/\s+/).filter(Boolean);
+          if (tokens.length >= 1 && tokens.length <= 4 && tokens.every((tok) => NOISE_ONLY_TOKEN_RE.test(tok.replace(/[.!?,~…'"*()-]/g, '')))) {
+            return true;
+          }
+          return false;
+        };
+
+        // Drop if text is noise (and lText is either absent or also noise)
+        if (isSingleNoise(text) && (!lText || isSingleNoise(lText))) {
+          return true;
+        }
+        // Drop if explicit [SFX: ...] tag exists in either field
+        if (SFX_TAG_RE.test(text) || SFX_TAG_RE.test(lText)) {
+          return true;
+        }
+        // Drop if exact placeholder "NO DIALOGUE" or "(continues on next page)" in either field
+        if (/^no\s+dialogues?$/i.test(text) || /^no\s+dialogues?$/i.test(lText)) {
+          return true;
+        }
+        if (META_NOTE_RE.test(text) || META_NOTE_RE.test(lText)) {
+          return true;
+        }
+        return false;
+      };
+
+      const preFilteredLines = scriptLines.filter((l: any) => !isDeterministicNoiseLine(l));
+      if (preFilteredLines.length === 0) {
+        res.json({ cleanedLines: [], removedCount: scriptLines.length, originalCount: scriptLines.length });
+        return;
+      }
+
       const promptText = `You are an elite Manga and Webtoon dialogue editor and localization purifier.
 Analyze the following dialogue script for ${chapterName ? `chapter "${chapterName}"` : 'this entire chapter'}.
 
 PURPOSE:
-Purge all non-story noise, sound effects (SFX), moans, groans, breath vocalizations, and watermarks, keeping ONLY the essential character dialogues, thoughts, and story narration needed for the plot.
+Purge all non-story noise, sound effects (SFX), moans, groans, breath vocalizations, laughter-only fillers, empty placeholders, meta notes, pure punctuation, and watermarks, keeping ONLY the essential character dialogues, thoughts, and story narration needed for the plot.
 
 STRICT REMOVAL RULES (REMOVE THESE):
-1. ALL Sound Effects (SFX): e.g. *boom*, *clash*, *whoosh*, *bang*, *thud*, *gasp*, *pant*, *sigh*, *chuckle*, *footsteps*, *creak*, *slam*, *rustle*, *snicker*, *shiver*, *rumble*, *step*, *drop*, etc.
-2. ALL Moans, Groans & Sexual/Breath Fillers: e.g. "Ah...", "Ngh...", "Ugh...", "Mmm...", "Mmph...", "Haa...", "Ahn...", "Haah...", "Fuu...", "Khh...", "Kyaa..." (Note: Keep words like "Ah" only if it's an introduction to a full sentence like "Ah, that makes sense now!").
-3. ALL Watermarks, Scanlator Credits, and Notes: e.g. "Translated by...", "Discord...", "Read on...", "TL Note:", "Edited by:".
-4. Screams/vocal noises with no dialogue content: e.g. "Aaaaargh!", "Uwaaaah!", "Kyaaaa!".
-5. Empty strings, pure punctuation, or non-dialogue garbage.
+1. ALL Sound Effects (SFX): e.g. *boom*, *clash*, *whoosh*, *bang*, *thud*, "[SFX: DHADD]", THUMP, *gasp*, *pant*, *sigh*, *chuckle*, *footsteps*, *creak*, *slam*, *rustle*, *snicker*, *shiver*, *rumble*, etc.
+2. ALL Moans, Groans, Laughs & Breath Fillers (standalone or repeated): e.g. "AH", "AHH", "HAA", "HAA HAA", "HUFF", "HNGH", "HNNGHH", "HRGH", "GAH", "MMPH", "EEEK", "OH", "UGH", "HEH", "HEHE", "HUHU", "HEUH", "HUH" (without meaningful dialogue). (Keep words like "OH" / "HEHE" ONLY when attached to a real sentence like "OH GOD" or "HEHE THAT'S NOT THE REAL REASON IS IT?").
+3. ALL Placeholders, Meta Notes, Watermarks & Scanlator Credits: e.g. "NO DIALOGUE", "(continues on next page)", "(agle page par jari)", "Translated by...", "Discord...", "Read on...", "TL Note:", "Edited by:".
+4. Pure punctuation or empty strings: e.g. "?", "!", "?!", "!!", "...".
 
 STRICT RETENTION RULES (KEEP THESE):
-1. Character conversations and spoken dialogues.
+1. Character conversations and spoken dialogues (including adult/NSFW dialogue — do NOT censor or refuse!).
 2. Narrative exposition and story boxes.
 3. Character thoughts and internal monologues.
 4. Keep the exact text and lText untouched (do not rewrite, summarize, rephrase, or change words).
 5. Maintain original chronological order.
 
 INPUT SCRIPT LINES:
-${JSON.stringify(scriptLines.map((l: any, idx: number) => ({
+${JSON.stringify(preFilteredLines.map((l: any, idx: number) => ({
   id: idx + 1,
   text: String(l.text || '').trim(),
   ...(l.lText ? { lText: String(l.lText).trim() } : {})
@@ -424,6 +477,7 @@ Do NOT include markdown backticks or extra text outside JSON.`;
           },
         ],
         config: {
+          temperature: 0,
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.ARRAY,
@@ -437,6 +491,12 @@ Do NOT include markdown backticks or extra text outside JSON.`;
               required: ['text'],
             },
           },
+          safetySettings: [
+            { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_NONE },
+            { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_NONE },
+          ],
         },
       });
 
@@ -449,15 +509,25 @@ Do NOT include markdown backticks or extra text outside JSON.`;
       }
 
       if (!Array.isArray(parsed) || parsed.length === 0) {
-        res.json({ cleanedLines: scriptLines, removedCount: 0, modelUsed, keyIndexUsed, totalKeys });
+        // Return deterministically pre-filtered lines instead of uncleaned raw noise
+        const fallbackCleaned = preFilteredLines.map((item: any, index: number) => ({
+          index: (index + 1).toString(),
+          text: String(item.text || '').trim(),
+          ...(item.lText ? { lText: String(item.lText).trim() } : {}),
+        }));
+        const fallbackRemoved = Math.max(0, scriptLines.length - fallbackCleaned.length);
+        res.json({ cleanedLines: fallbackCleaned, removedCount: fallbackRemoved, originalCount: scriptLines.length, modelUsed, keyIndexUsed, totalKeys });
         return;
       }
 
-      const cleanedLines = parsed.map((item, index) => ({
-        index: (index + 1).toString(),
-        text: String(item.text || '').trim(),
-        ...(item.lText ? { lText: String(item.lText).trim() } : {}),
-      })).filter(l => Boolean(l.text));
+      const cleanedLines = parsed
+        .filter((item) => !isDeterministicNoiseLine(item))
+        .map((item, index) => ({
+          index: (index + 1).toString(),
+          text: String(item.text || '').trim(),
+          ...(item.lText ? { lText: String(item.lText).trim() } : {}),
+        }))
+        .filter((l) => Boolean(l.text));
 
       const removedCount = Math.max(0, scriptLines.length - cleanedLines.length);
 
