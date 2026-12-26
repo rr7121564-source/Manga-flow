@@ -5364,11 +5364,20 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   targetH = Math.max(3, Math.min(72, wallBi.heightPct * 0.86));
                               } else if (hasCleanedTextRect) {
                                   const cr = cleanedPatch!.rect;
+                                  const partialCleanW = cr.w < Math.max(6, marker.width * 0.55);
+                                  const partialCleanH = cr.h < Math.max(3, marker.height * 0.55);
                                   shapeHint = isOpenBg ? 'open' : 'box';
-                                  posX = cr.x + cr.w / 2;
-                                  posY = cr.y + cr.h / 2;
-                                  targetW = Math.max(6, Math.min(84, cr.w * 1.12));
-                                  targetH = Math.max(3, Math.min(72, cr.h * 1.14));
+                                  // Guard against partial 1-2 letter cleans (e.g. open/spiky bubbles) collapsing box width or shifting center
+                                  posX = partialCleanW ? safeAnchorX : cr.x + cr.w / 2;
+                                  posY = partialCleanH ? safeAnchorY : cr.y + cr.h / 2;
+                                  targetW = Math.max(
+                                      8,
+                                      Math.min(84, Math.max(cr.w * 1.12, marker.width * 1.05))
+                                  );
+                                  targetH = Math.max(
+                                      4,
+                                      Math.min(72, Math.max(cr.h * 1.14, marker.height * 1.05))
+                                  );
                               } else {
                                   shapeHint = 'box';
                                   posX = rectCx;
