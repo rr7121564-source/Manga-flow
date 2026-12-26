@@ -9290,8 +9290,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           </div>
                       </div>
                       {!isScriptMinimized && (
-                          <div className="overflow-y-auto h-full pb-16 p-4 no-scrollbar flex flex-col gap-1.5">
-                              <div className="sticky top-0 z-10 pb-2 bg-slate-900/95 backdrop-blur-sm">
+                          <div className="flex flex-col flex-1 min-h-0 h-full overflow-hidden">
+                              <div className="px-4 pt-3 pb-2 shrink-0 bg-slate-900/95 border-b border-white/5">
                                   <div className="relative flex items-center">
                                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
                                       <input
@@ -9317,6 +9317,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                       )}
                                   </div>
                               </div>
+                              <div className="overflow-y-auto flex-1 min-h-0 pb-16 px-4 pt-2.5 no-scrollbar flex flex-col gap-1.5">
                               {(() => {
                                   const allPlacedFlat: PlacedDialogue[] = Object.values(placedTexts).flat() as PlacedDialogue[];
                                   const normPlacedSet = new Set<string>();
@@ -9389,6 +9390,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   );
                               });
                               })()}
+                              </div>
                           </div>
                       )}
                   </div>
@@ -10678,35 +10680,35 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           )}
                       </div>
 
-                  <div className="overflow-y-auto flex-1 p-4 no-scrollbar flex flex-col gap-1.5">
-                      {scriptLines.length > 0 && (
-                          <div className="sticky top-0 z-10 pb-2 bg-slate-900/95 backdrop-blur-sm">
-                              <div className="relative flex items-center">
-                                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
-                                  <input
-                                      type="text"
-                                      value={dialogueSearchQuery}
-                                      onChange={(e) => setDialogueSearchQuery(e.target.value)}
-                                      onClick={(e) => e.stopPropagation()}
-                                      placeholder="Search English or translated dialogue..."
-                                      className="w-full pl-8 pr-8 py-1.5 bg-slate-800/90 border border-slate-700/80 focus:border-indigo-500 rounded-xl text-xs text-white placeholder-slate-400 outline-none"
-                                  />
-                                  {dialogueSearchQuery && (
-                                      <button
-                                          type="button"
-                                          onClick={(e) => {
-                                              e.stopPropagation();
-                                              setDialogueSearchQuery('');
-                                          }}
-                                          className="absolute right-2 p-1 text-slate-400 hover:text-white"
-                                          title="Clear search"
-                                      >
-                                          <X className="w-3.5 h-3.5" />
-                                      </button>
-                                  )}
-                              </div>
+                  {scriptLines.length > 0 && (
+                      <div className="px-4 pt-3 pb-2 shrink-0 bg-slate-900/95 border-b border-white/5">
+                          <div className="relative flex items-center">
+                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+                              <input
+                                  type="text"
+                                  value={dialogueSearchQuery}
+                                  onChange={(e) => setDialogueSearchQuery(e.target.value)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  placeholder="Search English or translated dialogue..."
+                                  className="w-full pl-8 pr-8 py-1.5 bg-slate-800/90 border border-slate-700/80 focus:border-indigo-500 rounded-xl text-xs text-white placeholder-slate-400 outline-none"
+                              />
+                              {dialogueSearchQuery && (
+                                  <button
+                                      type="button"
+                                      onClick={(e) => {
+                                          e.stopPropagation();
+                                          setDialogueSearchQuery('');
+                                      }}
+                                      className="absolute right-2 p-1 text-slate-400 hover:text-white"
+                                      title="Clear search"
+                                  >
+                                      <X className="w-3.5 h-3.5" />
+                                  </button>
+                              )}
                           </div>
-                      )}
+                      </div>
+                  )}
+                  <div className="overflow-y-auto flex-1 min-h-0 px-4 pt-2.5 pb-4 no-scrollbar flex flex-col gap-1.5">
                       {scriptLines.length > 0 ? (() => {
                           const allPlacedFlat: PlacedDialogue[] = Object.values(placedTexts).flat() as PlacedDialogue[];
                           const normPlacedSet = new Set<string>();
