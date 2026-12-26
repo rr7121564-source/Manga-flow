@@ -6089,17 +6089,77 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   rect: cleaned.rect,
               };
 
-              const updatedDrawings = {
+              let updatedDrawings = {
                   ...drawingsRef.current,
                   [pageName]: [...currentPageDrawings, cleanStroke],
               };
+
+              // Seam Auto-Clean Continuation (Webtoon Mode):
+              // If the cleaned bubble/patch touches the top or bottom seam of the page,
+              // automatically continue cleaning the matching split half on the adjacent page in 1 click!
+              const seamRedrawPages: string[] = [pageName];
+              if (mode === 'webtoon' && cleaned.rect) {
+                  const pIdx = allPages.indexOf(pageName);
+                  const seamX = Math.max(2, Math.min(98, cleaned.rect.x + cleaned.rect.w / 2));
+                  const seamChecks: Array<{ adjPage: string; probeY: number; edge: 'top' | 'bottom' }> = [];
+                  if (pIdx !== -1 && pIdx < allPages.length - 1 && cleaned.rect.y + cleaned.rect.h >= 96.5) {
+                      seamChecks.push({ adjPage: allPages[pIdx + 1], probeY: 2.5, edge: 'top' });
+                  }
+                  if (pIdx > 0 && cleaned.rect.y <= 3.5) {
+                      seamChecks.push({ adjPage: allPages[pIdx - 1], probeY: 97.5, edge: 'bottom' });
+                  }
+                  for (const sc of seamChecks) {
+                      const adjSrc = imagesRef.current[sc.adjPage] || images[sc.adjPage];
+                      if (!adjSrc) continue;
+                      try {
+                          const adjCleaned = await cleanBubbleAtPoint(adjSrc, seamX, sc.probeY);
+                          if (!adjCleaned || !adjCleaned.patchDataUrl || !adjCleaned.rect) continue;
+                          const touchesSeam =
+                              sc.edge === 'top'
+                                  ? adjCleaned.rect.y <= 6.5
+                                  : adjCleaned.rect.y + adjCleaned.rect.h >= 93.5;
+                          if (!touchesSeam) continue;
+
+                          const adjDrawings = updatedDrawings[sc.adjPage] || [];
+                          const dupAdj = adjDrawings.some(
+                              (s) =>
+                                  s.isImagePatch &&
+                                  s.rect &&
+                                  Math.abs(s.rect.x - adjCleaned.rect.x) < 0.6 &&
+                                  Math.abs(s.rect.y - adjCleaned.rect.y) < 0.6
+                          );
+                          if (dupAdj) continue;
+
+                          await preloadPatchImage(adjCleaned.patchDataUrl);
+                          updatedDrawings = {
+                              ...updatedDrawings,
+                              [sc.adjPage]: [
+                                  ...adjDrawings,
+                                  {
+                                      points: [],
+                                      color: adjCleaned.sampledColor,
+                                      size: 1,
+                                      isEraser: false,
+                                      isImagePatch: true,
+                                      patchDataUrl: adjCleaned.patchDataUrl,
+                                      rect: adjCleaned.rect,
+                                  },
+                              ],
+                          };
+                          seamRedrawPages.push(sc.adjPage);
+                      } catch {
+                          // Never block the primary page clean if neighbor continuation fails
+                      }
+                  }
+              }
+
               drawingsRef.current = updatedDrawings;
 
               // When Clean Mode auto-paste switch is OFF, only clean the tapped bubble/dialogue (no paste, no script advance)
               if (!autoPasteOnCleanModeRef.current) {
                   setDrawings(updatedDrawings);
                   addToHistory(placedTextsRef.current, updatedDrawings);
-                  redrawCanvas(pageName);
+                  seamRedrawPages.forEach((p) => redrawCanvas(p));
                   return;
               }
 
