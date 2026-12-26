@@ -102,7 +102,7 @@ function configureOrtWasm() {
 
 const ORT_SESSION_OPTIONS: ort.InferenceSession.SessionOptions = {
   executionProviders: ['wasm'],
-  graphOptimizationLevel: 'all',
+  graphOptimizationLevel: 'basic',
   enableCpuMemArena: true,
   enableMemPattern: true,
 };
@@ -211,13 +211,32 @@ async function getOrCreatePpOcrPipeline(
       fetchValidOnnxBytes('/models/comic_bubble_det.onnx', 2_000_000, 2),
     ]);
 
-    let recBytes: Uint8Array | null = null;
-    let dictText: string | null = null;
+    let rec: ort.InferenceSession;
+    let dictText: string;
+
+    onProgress?.(9);
+    await yieldToUi();
 
     if (enRecBytes && enDictText) {
-      recBytes = enRecBytes;
-      dictText = enDictText;
-      console.info('[OCR] Using fast English-only en_PP-OCRv4_rec_infer.onnx model');
+      try {
+        rec = await ort.InferenceSession.create(enRecBytes, ORT_SESSION_OPTIONS);
+        dictText = enDictText;
+        console.info('[OCR] Using fast English-only en_PP-OCRv4_rec_infer.onnx model');
+      } catch (enErr) {
+        console.warn('[OCR] en_PP-OCRv4_rec failed to create session, falling back to ch_PP-OCRv4_rec:', enErr);
+        const [chRecBytes, chDictResp] = await Promise.all([
+          fetchValidOnnxBytes('/models/ch_PP-OCRv4_rec_infer.onnx', 2_000_000, 2),
+          fetch('/models/ppocr_keys_v1.txt'),
+        ]);
+        if (!chRecBytes) {
+          throw new Error('Failed to load /models/ch_PP-OCRv4_rec_infer.onnx');
+        }
+        if (!chDictResp.ok) {
+          throw new Error('Failed to load /models/ppocr_keys_v1.txt');
+        }
+        rec = await ort.InferenceSession.create(chRecBytes, ORT_SESSION_OPTIONS);
+        dictText = await chDictResp.text();
+      }
     } else {
       const [chRecBytes, chDictResp] = await Promise.all([
         fetchValidOnnxBytes('/models/ch_PP-OCRv4_rec_infer.onnx', 2_000_000, 2),
@@ -229,14 +248,10 @@ async function getOrCreatePpOcrPipeline(
       if (!chDictResp.ok) {
         throw new Error('Failed to load /models/ppocr_keys_v1.txt');
       }
-      recBytes = chRecBytes;
+      rec = await ort.InferenceSession.create(chRecBytes, ORT_SESSION_OPTIONS);
       dictText = await chDictResp.text();
       console.info('[OCR] en_PP-OCRv4_rec not found — using bundled ch_PP-OCRv4_rec_infer.onnx fallback');
     }
-
-    onProgress?.(9);
-    await yieldToUi();
-    const rec = await ort.InferenceSession.create(recBytes, ORT_SESSION_OPTIONS);
 
     let bubbleDet: ort.InferenceSession | null = null;
     if (bubbleBytes) {
