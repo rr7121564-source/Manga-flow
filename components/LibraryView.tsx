@@ -13,6 +13,13 @@ import { ChapterDownloadModal } from './ChapterDownloadModal';
 import { generateChapterPdf } from '../services/pdfService';
 import { getCustomWatermarkText, saveCustomWatermarkText, resetCustomWatermarkText, DEFAULT_WATERMARK_TEXT } from '../services/watermarkService';
 import { downloadProjectBackup, parseAndRestoreProjectBackup } from '../services/backupService';
+import {
+  WordReplaceRule,
+  getWordReplaceRules,
+  saveWordReplaceRules,
+  parseSourceWordsInput,
+  applyWordReplaceRulesToScriptLines,
+} from '../services/wordListService';
 import { reshapeZipToPageCount, remapChapterEdits, RemapEditsResult } from '../services/imageStitchService';
 import {
   AiSettings,
@@ -360,6 +367,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [inputWatermarkValue, setInputWatermarkValue] = useState<string>(() => getCustomWatermarkText());
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  // Word Replace List (Multi-source -> Target)
+  const [wordRules, setWordRules] = useState<WordReplaceRule[]>(() => getWordReplaceRules());
+  const [wordRuleSourcesInput, setWordRuleSourcesInput] = useState('');
+  const [wordRuleTargetInput, setWordRuleTargetInput] = useState('');
+  const [wordRuleWholeWord, setWordRuleWholeWord] = useState(true);
+  const [wordRuleFeedback, setWordRuleFeedback] = useState<string | null>(null);
 
   // Settings modal input states for page slices
   const [inputTargetPageCount, setInputTargetPageCount] = useState<number>(() => targetPageCount);
@@ -1850,6 +1863,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                         const savedWm = getCustomWatermarkText();
                         setWatermarkText(savedWm);
                         setInputWatermarkValue(savedWm);
+                        setWordRules(getWordReplaceRules());
                         setBackupFeedback(
                           `✅ Restored ${res.restoredSettingsCount} setting(s) & matched ${res.matchedChapters}/${res.totalBackupChapters} chapter(s).` +
                           (res.matchedChapters < res.totalBackupChapters ? ' (Baaki chapters restore karne ke liye unki ZIP pehle import karo.)' : '')
@@ -1865,6 +1879,163 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 {backupFeedback && (
                   <p className="text-[11px] text-slate-200 bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2">
                     {backupFeedback}
+                  </p>
+                )}
+              </div>
+
+              {/* SECTION 5: Word Replace List (Multiple Source Words -> Target Word) */}
+              <div className="bg-[#1E293B] border border-slate-700/80 rounded-2xl p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg">📖</span>
+                    <div>
+                      <h4 className="text-sm font-bold text-white">Word Replace List</h4>
+                      <p className="text-[11px] text-slate-400">Multiple source words (comma/newline) ko script mein target word se auto-replace karo</p>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 shrink-0">
+                    {wordRules.length} rule{wordRules.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-semibold text-slate-300">Source Word(s) (Multiple allowed)</label>
+                    <textarea
+                      value={wordRuleSourcesInput}
+                      onChange={(e) => setWordRuleSourcesInput(e.target.value)}
+                      placeholder="e.g. Sunbae, Seonbae, Senpai"
+                      rows={2}
+                      className="w-full px-3 py-2 bg-[#0F172A] border border-slate-700 focus:border-indigo-500 rounded-xl text-xs text-white placeholder-slate-500 outline-none resize-none"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-semibold text-slate-300">Target Word</label>
+                    <input
+                      type="text"
+                      value={wordRuleTargetInput}
+                      onChange={(e) => setWordRuleTargetInput(e.target.value)}
+                      placeholder="e.g. Senior"
+                      className="w-full min-h-[42px] px-3 py-2 bg-[#0F172A] border border-slate-700 focus:border-indigo-500 rounded-xl text-xs text-white placeholder-slate-500 outline-none"
+                    />
+                    <label className="flex items-center gap-1.5 text-[11px] text-slate-400 mt-0.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={wordRuleWholeWord}
+                        onChange={(e) => setWordRuleWholeWord(e.target.checked)}
+                        className="accent-indigo-500 rounded"
+                      />
+                      Whole word match only
+                    </label>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sources = parseSourceWordsInput(wordRuleSourcesInput);
+                      const target = wordRuleTargetInput.trim();
+                      if (sources.length === 0 || !target) {
+                        setWordRuleFeedback('⚠️ Source word(s) aur Target word dono daalo.');
+                        return;
+                      }
+                      const newRule: WordReplaceRule = {
+                        id: `wr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        sources,
+                        target,
+                        wholeWord: wordRuleWholeWord,
+                        caseSensitive: false,
+                      };
+                      const updated = [...wordRules, newRule];
+                      setWordRules(updated);
+                      saveWordReplaceRules(updated);
+                      setWordRuleSourcesInput('');
+                      setWordRuleTargetInput('');
+                      setWordRuleFeedback(`✅ Rule added: [${sources.join(', ')}] → "${target}"`);
+                    }}
+                    className="min-h-[44px] px-3 bg-indigo-600/25 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                  >
+                    <span>➕</span> Add Rule
+                  </button>
+                  <button
+                    type="button"
+                    disabled={wordRules.length === 0 || chapters.length === 0}
+                    onClick={() => {
+                      let totalReplaced = 0;
+                      let touchedChapters = 0;
+                      const updatedChapters = chapters.map((ch) => {
+                        if (!ch.script || ch.script.length === 0) return ch;
+                        const res = applyWordReplaceRulesToScriptLines(ch.script, wordRules);
+                        if (res.replacedCount > 0) {
+                          totalReplaced += res.replacedCount;
+                          touchedChapters++;
+                          return { ...ch, script: res.lines };
+                        }
+                        return ch;
+                      });
+                      if (totalReplaced > 0) {
+                        setChapters(updatedChapters);
+                        saveChapters(updatedChapters);
+                      }
+                      setWordRuleFeedback(
+                        totalReplaced > 0
+                          ? `✅ Replaced ${totalReplaced} word(s) across ${touchedChapters} chapter(s)!`
+                          : 'ℹ️ Koi matching source word loaded chapters ki scripts mein nahi mila.'
+                      );
+                    }}
+                    className="min-h-[44px] px-3 bg-emerald-600/20 hover:bg-emerald-600/30 disabled:opacity-40 disabled:cursor-not-allowed border border-emerald-500/40 text-emerald-200 rounded-xl text-xs font-semibold transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                  >
+                    <span>⚡</span> Apply to Scripts
+                  </button>
+                </div>
+
+                {wordRules.length === 0 ? (
+                  <div className="bg-[#0F172A] border border-dashed border-slate-700 rounded-xl p-3 text-center text-xs text-slate-400">
+                    Abhi koi rule nahi hai. Example: Source mein <code>Sunbae, Seonbae</code> aur Target mein <code>Senior</code> add karo.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto pr-1">
+                    {wordRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="flex items-center justify-between gap-2 bg-[#0F172A] border border-slate-800 rounded-xl pl-3 pr-1.5 py-2"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          {rule.sources.map((src, si) => (
+                            <span
+                              key={`${rule.id}-${si}`}
+                              className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-200 text-[11px] font-mono border border-slate-700"
+                            >
+                              {src}
+                            </span>
+                          ))}
+                          <span className="text-indigo-400 text-xs font-bold">→</span>
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 text-[11px] font-mono border border-emerald-500/30 font-semibold">
+                            {rule.target}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = wordRules.filter((r) => r.id !== rule.id);
+                            setWordRules(updated);
+                            saveWordReplaceRules(updated);
+                            setWordRuleFeedback(`🗑️ Rule removed.`);
+                          }}
+                          className="min-w-[38px] min-h-[38px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors shrink-0"
+                          title="Delete Rule"
+                        >
+                          🗑️
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {wordRuleFeedback && (
+                  <p className="text-[11px] text-slate-200 bg-[#0F172A] border border-slate-700 rounded-lg px-3 py-2">
+                    {wordRuleFeedback}
                   </p>
                 )}
               </div>

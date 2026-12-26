@@ -1,6 +1,7 @@
 import { MangaChapter, ScriptLine, ScriptScanState } from '../types';
 import { cleanScriptWithGemini, getAiSettings } from './geminiService';
 import { filterAndRenumberScriptLines } from '../utils';
+import { applyWordReplaceRulesToScriptLines } from './wordListService';
 
 export interface ScriptScanJob {
   chapterId: string;
@@ -203,7 +204,8 @@ const processNextInQueue = async () => {
     };
 
     const filteredResult = result.cleanedLines.filter((l) => !isClientNoiseLine(l));
-    const cleanedLines = filterAndRenumberScriptLines(filteredResult);
+    const renumbered = filterAndRenumberScriptLines(filteredResult);
+    const cleanedLines = applyWordReplaceRulesToScriptLines(renumbered).lines;
     const totalRemoved = Math.max(result.removedCount, currentJob.scriptLines.length - cleanedLines.length);
     completedInBatch++;
 

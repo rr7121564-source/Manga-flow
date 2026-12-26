@@ -8,6 +8,7 @@ const PRESERVED_SETTINGS_KEYS = [
   'mangaFlow_customWatermark',
   'manga_flow_online_fonts',
   'mangaFlow_webFonts',
+  'mangaFlow_wordReplaceRules',
 ];
 
 export interface MangaFlowChapterBackup {
