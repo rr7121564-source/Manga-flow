@@ -5931,12 +5931,17 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
               const isOpenBg = cleaned.cleanType === 'text-cluster';
               const bi = cleaned.bubbleInterior;
-              const interiorNearTap =
-                  bi &&
-                  Math.abs(bi.centerX - xPercent) <= Math.max(14, bi.widthPct * 0.72) &&
-                  Math.abs(bi.centerY - yPercent) <= Math.max(12, bi.heightPct * 0.72)
-                      ? bi
-                      : null;
+              // Accept bubbleInterior whenever the user tapped anywhere inside that bubble/lobe ellipse
+              // (even near an edge or corner of a tall connected bubble) so pasted dialogue always snaps dead-center!
+              const tapInBubbleEllipse = (() => {
+                  if (!bi) return false;
+                  const halfW = Math.max(12, bi.widthPct * 0.78);
+                  const halfH = Math.max(10, bi.heightPct * 0.85);
+                  const dxN = (xPercent - bi.centerX) / halfW;
+                  const dyN = (yPercent - bi.centerY) / halfH;
+                  return dxN * dxN + dyN * dyN <= 1.25;
+              })();
+              const interiorNearTap = tapInBubbleEllipse ? bi! : null;
               let posX = interiorNearTap
                   ? interiorNearTap.centerX
                   : (cleaned.rect ? cleaned.rect.x + cleaned.rect.w / 2 : xPercent);
@@ -5944,10 +5949,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   ? interiorNearTap.centerY
                   : (cleaned.rect ? cleaned.rect.y + cleaned.rect.h / 2 : yPercent);
               const targetW = interiorNearTap
-                  ? Math.max(8, Math.min(84, interiorNearTap.widthPct))
+                  ? Math.max(8, Math.min(84, interiorNearTap.widthPct * 0.90))
                   : (cleaned.rect ? Math.max(isOpenBg ? 14 : 10, Math.min(82, cleaned.rect.w * 1.12)) : 18);
               const targetH = interiorNearTap
-                  ? Math.max(4.5, Math.min(72, interiorNearTap.heightPct))
+                  ? Math.max(4.5, Math.min(72, interiorNearTap.heightPct * 0.86))
                   : (cleaned.rect ? Math.max(5.5, Math.min(70, cleaned.rect.h * 1.18)) : 8);
 
               const formattedText = formatDialogueTextCase(textToPaste, baseSettings.textCase);
