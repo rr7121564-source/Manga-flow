@@ -1416,6 +1416,11 @@ export const cleanBubbleAtPoint = async (
                   let outsideCount = 0;
                   let maxOutsideDist = 0;
                   let touchesWindowEdge = false;
+                  let cMinX = mx1;
+                  let cMaxX = mx0;
+                  let cMinY = my1;
+                  let cMaxY = my0;
+                  let compPixels = 0;
                   const insideLocalIdxs: number[] = [];
 
                   while (head < tail) {
@@ -1424,6 +1429,11 @@ export const cleanBubbleAtPoint = async (
                     const cxLocal = cur - cyLocal * mw;
                     const gx = mx0 + cxLocal;
                     const gy = my0 + cyLocal;
+                    compPixels++;
+                    if (gx < cMinX) cMinX = gx;
+                    if (gx > cMaxX) cMaxX = gx;
+                    if (gy < cMinY) cMinY = gy;
+                    if (gy > cMaxY) cMaxY = gy;
 
                     if (gx === mx0 || gx === mx1 || gy === my0 || gy === my1) {
                       touchesWindowEdge = true;
@@ -1451,8 +1461,23 @@ export const cleanBubbleAtPoint = async (
                     }
                   }
 
-                  // Components extending noticeably outside clipRect are bubble outlines, panel borders, or overlapping artwork
-                  const isBorderOrArt = touchesWindowEdge || maxOutsideDist >= 7 || outsideCount >= 35;
+                  // Protect bubble outlines, panel borders & artwork BOTH when they cross outside clipRect
+                  // AND when a large clipRect fully encloses a thin hollow speech-bubble outline loop.
+                  const compW = cMaxX - cMinX + 1;
+                  const compH = cMaxY - cMinY + 1;
+                  const compBboxArea = Math.max(1, compW * compH);
+                  const compFillRatio = compPixels / compBboxArea;
+                  const isEnclosedBubbleOutline =
+                    compPixels >= Math.max(60, Math.round(rectArea * 0.008)) &&
+                    compFillRatio <= 0.34 &&
+                    ((compW >= rw * 0.50 && compH >= rh * 0.36) ||
+                      compW >= rw * 0.72 ||
+                      compH >= rh * 0.72);
+                  const isBorderOrArt =
+                    touchesWindowEdge ||
+                    maxOutsideDist >= 7 ||
+                    outsideCount >= 35 ||
+                    isEnclosedBubbleOutline;
                   if (isBorderOrArt) {
                     for (let k = 0; k < insideLocalIdxs.length; k++) {
                       protectedMask[insideLocalIdxs[k]] = 1;
@@ -1466,6 +1491,21 @@ export const cleanBubbleAtPoint = async (
                 }
               }
 
+              // Keep a 1px safety ring around every protected bubble outline so dilation never eats anti-aliased borders
+              const guardedProtectedMask = new Uint8Array(protectedMask);
+              for (let ly = 0; ly < rh; ly++) {
+                const lRowOff = ly * rw;
+                for (let lx = 0; lx < rw; lx++) {
+                  if (!protectedMask[lRowOff + lx]) continue;
+                  for (let ny = Math.max(0, ly - 1); ny <= Math.min(rh - 1, ly + 1); ny++) {
+                    const nRowOff = ny * rw;
+                    for (let nx = Math.max(0, lx - 1); nx <= Math.min(rw - 1, lx + 1); nx++) {
+                      guardedProtectedMask[nRowOff + nx] = 1;
+                    }
+                  }
+                }
+              }
+
               if (eraseCoreCount >= 6 && eraseCoreCount / rectArea <= 0.75) {
                 // Include subtle anti-aliased fringe pixels adjacent to erased text strokes (strictly inside clipRect & off borders)
                 const withHalo = new Uint8Array(eraseMask);
@@ -1474,7 +1514,7 @@ export const cleanBubbleAtPoint = async (
                   const lRowOff = ly * rw;
                   for (let lx = 0; lx < rw; lx++) {
                     const lIdx = lRowOff + lx;
-                    if (withHalo[lIdx] || protectedMask[lIdx]) continue;
+                    if (withHalo[lIdx] || guardedProtectedMask[lIdx]) continue;
                     const i = (gRowOff + rx0 + lx) * 4;
                     const dr = Math.abs(data[i] - bgR);
                     const dg = Math.abs(data[i + 1] - bgG);
@@ -1502,7 +1542,7 @@ export const cleanBubbleAtPoint = async (
                     const lRowOff = ly * rw;
                     for (let lx = 0; lx < rw; lx++) {
                       const lIdx = lRowOff + lx;
-                      if (curMask[lIdx] || protectedMask[lIdx]) continue;
+                      if (curMask[lIdx] || guardedProtectedMask[lIdx]) continue;
                       let adj = false;
                       for (let ny = Math.max(0, ly - 1); ny <= Math.min(rh - 1, ly + 1) && !adj; ny++) {
                         const nRow = ny * rw;

@@ -2258,6 +2258,7 @@ export interface PerfectBubbleTextLayoutOptions {
   origLineCount?: number;     // Original removed dialogue line count
   isOpenBackground?: boolean; // True for borderless/floating/artwork dialogue (open canvas)
   centerX?: number;           // Center X (%) on page to respect side margins
+  bubbleShapeHint?: 'oval' | 'box' | 'open'; // Bubble contour hint for safe inset padding
 }
 
 export interface PerfectBubbleTextLayoutResult {
@@ -2422,8 +2423,9 @@ export const computePerfectBubbleTextLayout = (
       const lines = Math.max(1, wrap.lineWrap || 1);
       const estHeightPx = lines * fontSizePx * cssLineHeight;
 
-      const widthAllowance = isOpenBg ? 1.02 : 0.90;
-      const heightAllowance = isOpenBg ? 1.10 : 0.88;
+      const shapeHint = options.bubbleShapeHint || (isOpenBg ? 'open' : 'oval');
+      const widthAllowance = shapeHint === 'open' ? 1.02 : shapeHint === 'box' ? 0.90 : 0.86;
+      const heightAllowance = shapeHint === 'open' ? 1.10 : shapeHint === 'box' ? 0.88 : 0.84;
       const widthRatio = wrapWidthPx / (availWidthPx * widthAllowance);
       const heightRatio = estHeightPx / (availHeightPx * heightAllowance);
       const fits = widthRatio <= 1.0 && heightRatio <= 1.0;
