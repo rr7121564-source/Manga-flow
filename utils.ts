@@ -1,4 +1,5 @@
 import { MangaChapter, ScriptLine, PlacedDialogue, PenStroke, BackgroundColor, TextAlign, TextShape } from './types';
+import { applyWordReplaceRulesToScriptLines } from './services/wordListService';
 
 // Regex to extract chapter number
 export const parseChapterName = (filename: string): { displayName: string; number: number } => {
@@ -1420,7 +1421,7 @@ export const parseScriptContent = (
       if (jsonResult.scriptLines.length > 0 || Object.keys(jsonResult.placedTextsMap).length > 0) {
         return {
           ...jsonResult,
-          scriptLines: filterAndRenumberScriptLines(jsonResult.scriptLines)
+          scriptLines: applyWordReplaceRulesToScriptLines(filterAndRenumberScriptLines(jsonResult.scriptLines)).lines
         };
       }
     } catch (e) {
@@ -1432,7 +1433,7 @@ export const parseScriptContent = (
   if (/^\[Script Info\]|\[Events\]|^\s*(?:L\d+[.:]\s*)?Dialogue(?:\s*\d+)?\s*:/im.test(cleanText)) {
     const assLines = parseAssScript(cleanText);
     if (assLines.length > 0) {
-      return { scriptLines: filterAndRenumberScriptLines(assLines), placedTextsMap: {}, drawingsMap: {} };
+      return { scriptLines: applyWordReplaceRulesToScriptLines(filterAndRenumberScriptLines(assLines)).lines, placedTextsMap: {}, drawingsMap: {} };
     }
   }
 
@@ -1440,7 +1441,7 @@ export const parseScriptContent = (
   if (/\d{2}:\d{2}:\d{2}[\,\.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[\,\.]\d{3}/.test(cleanText)) {
     const srtLines = parseSrtSubtitles(cleanText);
     if (srtLines.length > 0) {
-      return { scriptLines: filterAndRenumberScriptLines(srtLines), placedTextsMap: {}, drawingsMap: {} };
+      return { scriptLines: applyWordReplaceRulesToScriptLines(filterAndRenumberScriptLines(srtLines)).lines, placedTextsMap: {}, drawingsMap: {} };
     }
   }
 
@@ -1450,14 +1451,14 @@ export const parseScriptContent = (
     if (Object.keys(posResult.placedTextsMap).length > 0 || posResult.scriptLines.length > 0) {
       return {
         ...posResult,
-        scriptLines: filterAndRenumberScriptLines(posResult.scriptLines)
+        scriptLines: applyWordReplaceRulesToScriptLines(filterAndRenumberScriptLines(posResult.scriptLines)).lines
       };
     }
   }
 
   // Fallback to plain text script parsing
   const scriptLines = parseScript(text);
-  return { scriptLines: filterAndRenumberScriptLines(scriptLines), placedTextsMap: {}, drawingsMap: {} };
+  return { scriptLines: applyWordReplaceRulesToScriptLines(filterAndRenumberScriptLines(scriptLines)).lines, placedTextsMap: {}, drawingsMap: {} };
 };
 
 export const mapPlacedTextsToPages = (

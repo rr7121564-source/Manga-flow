@@ -373,6 +373,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [wordRuleTargetInput, setWordRuleTargetInput] = useState('');
   const [wordRuleWholeWord, setWordRuleWholeWord] = useState(true);
   const [wordRuleFeedback, setWordRuleFeedback] = useState<string | null>(null);
+  const [settingsTab, setSettingsTab] = useState<'general' | 'ai' | 'words' | 'backup'>('general');
 
   // Settings modal input states for page slices
   const [inputTargetPageCount, setInputTargetPageCount] = useState<number>(() => targetPageCount);
@@ -1458,30 +1459,62 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           onClick={() => setIsApiKeyModalOpen(false)}
         >
           <div 
-            className="bg-[#111827] border border-slate-700/80 rounded-2xl w-full max-w-lg p-5 sm:p-6 shadow-2xl animate-in zoom-in-95 duration-200 max-h-[92vh] flex flex-col"
+            className="bg-[#0F172A] border border-slate-700/70 rounded-3xl w-full max-w-xl shadow-[0_24px_80px_rgba(0,0,0,0.65)] animate-in zoom-in-95 duration-200 max-h-[90vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="flex items-center justify-between pb-3.5 border-b border-slate-800 mb-4 flex-shrink-0">
-              <div className="flex items-center gap-2.5">
-                <span className="text-2xl select-none">⚙️</span>
+            <div className="flex items-center justify-between px-5 sm:px-6 pt-5 pb-3.5 border-b border-slate-800/80 flex-shrink-0 bg-[#111827]/90">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-xl shrink-0">
+                  ⚙️
+                </div>
                 <div>
-                  <h3 className="text-base sm:text-lg font-bold text-white leading-tight">Settings & Export Watermark</h3>
-                  <p className="text-xs text-slate-400">Watermark Text & Gemini API Key Config</p>
+                  <h3 className="text-base sm:text-lg font-bold text-white leading-tight tracking-tight">Studio Settings</h3>
+                  <p className="text-[11px] text-slate-400">Pages, Watermark, AI Keys, Word Rules & Backup</p>
                 </div>
               </div>
               <button 
                 type="button"
                 onClick={() => setIsApiKeyModalOpen(false)}
-                className="w-10 h-10 min-w-[40px] rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-sm font-bold active:scale-95"
+                className="w-9 h-9 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center text-sm font-bold transition-colors active:scale-95"
                 title="Close"
               >
                 ✕
               </button>
             </div>
 
+            {/* Clean Segmented Tab Bar */}
+            <div className="px-4 sm:px-6 pt-3 pb-2 bg-[#0F172A] border-b border-slate-800/70 flex-shrink-0">
+              <div className="grid grid-cols-4 gap-1.5 bg-[#0B1120] p-1 rounded-2xl border border-slate-800/80">
+                {[
+                  { id: 'general' as const, label: 'General', icon: '🎛️' },
+                  { id: 'ai' as const, label: `AI Keys${draftApiKeys.length > 0 ? ` (${draftApiKeys.length})` : ''}`, icon: '🔑' },
+                  { id: 'words' as const, label: `Words${wordRules.length > 0 ? ` (${wordRules.length})` : ''}`, icon: '📖' },
+                  { id: 'backup' as const, label: 'Backup', icon: '💾' },
+                ].map((tab) => {
+                  const active = settingsTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setSettingsTab(tab.id)}
+                      className={`min-h-[38px] px-2 rounded-xl text-[11px] sm:text-xs font-semibold transition-all flex items-center justify-center gap-1 truncate ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/25'
+                          : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className="hidden sm:inline">{tab.icon}</span>
+                      <span className="truncate">{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Modal Scrollable Content */}
-            <div className="overflow-y-auto flex-1 pr-1 space-y-4">
+            <div className="overflow-y-auto flex-1 px-4 sm:px-6 py-4 space-y-4">
+              <div className={settingsTab === 'general' ? 'space-y-4' : 'hidden'}>
               {/* SECTION 1: Page Slice Settings (Edit & Export) */}
               <div className="bg-[#1E293B]/70 border border-slate-700/80 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-2">
@@ -1702,8 +1735,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               </div>
 
+              </div>
               {/* SECTION 3: Multiple Gemini API Keys */}
-              <div className="bg-[#1E293B] border border-slate-700 rounded-xl p-4">
+              <div className={settingsTab === 'ai' ? 'bg-[#1E293B]/80 border border-slate-700/70 rounded-2xl p-4' : 'hidden'}>
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-lg select-none">🔑</span>
@@ -1816,7 +1850,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
 
               {/* SECTION 4: Project Backup & Restore (.mangaflow.json) */}
-              <div className="bg-[#1E293B] border border-slate-700/80 rounded-2xl p-4 flex flex-col gap-3">
+              <div className={settingsTab === 'backup' ? 'bg-[#1E293B]/80 border border-slate-700/70 rounded-2xl p-4 flex flex-col gap-3' : 'hidden'}>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-lg">💾</span>
@@ -1884,17 +1918,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
 
               {/* SECTION 5: Word Replace List (Multiple Source Words -> Target Word) */}
-              <div className="bg-[#1E293B] border border-slate-700/80 rounded-2xl p-4 flex flex-col gap-3">
+              <div className={settingsTab === 'words' ? 'bg-[#1E293B]/80 border border-slate-700/70 rounded-2xl p-4 flex flex-col gap-3' : 'hidden'}>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-lg">📖</span>
                     <div>
                       <h4 className="text-sm font-bold text-white">Word Replace List</h4>
-                      <p className="text-[11px] text-slate-400">Multiple source words (comma/newline) ko script mein target word se auto-replace karo</p>
+                      <p className="text-[11px] text-slate-400">Har script import par automatically apply hota hai</p>
                     </div>
                   </div>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 shrink-0">
-                    {wordRules.length} rule{wordRules.length === 1 ? '' : 's'}
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                    ⚡ Auto-On Import
                   </span>
                 </div>
 
@@ -2049,7 +2083,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
 
             {/* Action Buttons */}
-            <div className="flex gap-2.5 pt-4 mt-3 border-t border-slate-800 flex-shrink-0">
+            <div className="flex gap-2.5 px-5 sm:px-6 py-3.5 border-t border-slate-800/80 bg-[#111827]/90 flex-shrink-0">
               {draftApiKeys.length > 0 && (
                 <button
                   type="button"
