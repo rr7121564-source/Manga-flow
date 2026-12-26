@@ -1527,6 +1527,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const [batchDeleteScriptName, setBatchDeleteScriptName] = useState<string | null>(null);
   const [selectedBatchIndices, setSelectedBatchIndices] = useState<Set<number>>(new Set());
   const [batchDialoguesSearch, setBatchDialoguesSearch] = useState<string>('');
+  const [dialogueSearchQuery, setDialogueSearchQuery] = useState<string>('');
   const scriptItemLongPressTimerRef = useRef<NodeJS.Timeout | null>(null);
   const scriptItemLongPressHandledRef = useRef<boolean>(false);
 
@@ -9290,6 +9291,32 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       </div>
                       {!isScriptMinimized && (
                           <div className="overflow-y-auto h-full pb-16 p-4 no-scrollbar flex flex-col gap-1.5">
+                              <div className="sticky top-0 z-10 pb-2 bg-slate-900/95 backdrop-blur-sm">
+                                  <div className="relative flex items-center">
+                                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+                                      <input
+                                          type="text"
+                                          value={dialogueSearchQuery}
+                                          onChange={(e) => setDialogueSearchQuery(e.target.value)}
+                                          onClick={(e) => e.stopPropagation()}
+                                          placeholder="Search English or translated dialogue..."
+                                          className="w-full pl-8 pr-8 py-1.5 bg-slate-800/90 border border-slate-700/80 focus:border-indigo-500 rounded-xl text-xs text-white placeholder-slate-400 outline-none"
+                                      />
+                                      {dialogueSearchQuery && (
+                                          <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setDialogueSearchQuery('');
+                                              }}
+                                              className="absolute right-2 p-1 text-slate-400 hover:text-white"
+                                              title="Clear search"
+                                          >
+                                              <X className="w-3.5 h-3.5" />
+                                          </button>
+                                      )}
+                                  </div>
+                              </div>
                               {(() => {
                                   const allPlacedFlat: PlacedDialogue[] = Object.values(placedTexts).flat() as PlacedDialogue[];
                                   const normPlacedSet = new Set<string>();
@@ -9298,6 +9325,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                       normPlacedSet.add(normalizeText(t.text).toLowerCase());
                                       if (t.lText) normPlacedSet.add(normalizeText(t.lText).toLowerCase());
                                   }
+                                  const q = dialogueSearchQuery.trim().toLowerCase();
                                   const items = scriptLines.map((line, idx) => {
                                       const textCleaned = cleanSfxText(line.text);
                                       const normLine = normalizeText(line.text).toLowerCase();
@@ -9310,6 +9338,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           placedOrderRef.current.delete(idx);
                                       }
                                       return { line, idx, textCleaned, isPlaced, placedOrder: placedOrderRef.current.get(idx) ?? 0 };
+                                  }).filter((it) => {
+                                      if (!it.textCleaned) return false;
+                                      if (!q) return true;
+                                      const tlMatch = it.line.text.toLowerCase().includes(q);
+                                      const enMatch = (it.line.lText || '').toLowerCase().includes(q);
+                                      const idxMatch = String(it.line.index || it.idx + 1).toLowerCase().includes(q);
+                                      return tlMatch || enMatch || idxMatch;
                                   });
                                   // Unplaced first (original order), then pasted dialogues appended at the bottom in paste order
                                   items.sort((a, b) => {
@@ -9317,8 +9352,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                       if (a.isPlaced && b.isPlaced) return a.placedOrder - b.placedOrder;
                                       return a.idx - b.idx;
                                   });
-                                  return items;
-                              })().map(({ line, idx, textCleaned, isPlaced }) => {
+                                  if (q && items.length === 0) {
+                                      return <div className="text-center text-xs text-slate-400 py-6">No matching dialogue found</div>;
+                                  }
+                                  return items.map(({ line, idx, textCleaned, isPlaced }) => {
                                   if (!textCleaned) return null;
                                   const isSelected = idx === currentScriptIndex;
                                   return (
@@ -9350,7 +9387,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           
                                       </div>
                                   );
-                              })}
+                              });
+                              })()}
                           </div>
                       )}
                   </div>
@@ -9927,7 +9965,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           </div>
                                       </div>
                                   );
-                              })}
+                              });
+                              })()}
                           </div>
                       )}
   
@@ -9981,7 +10020,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                           </div>
                                       </div>
                                   );
-                              })}
+                              });
+                              })()}
                           </div>
                       )}
                   </div>
@@ -10641,6 +10681,34 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       </div>
 
                   <div className="overflow-y-auto flex-1 p-4 no-scrollbar flex flex-col gap-1.5">
+                      {scriptLines.length > 0 && (
+                          <div className="sticky top-0 z-10 pb-2 bg-slate-900/95 backdrop-blur-sm">
+                              <div className="relative flex items-center">
+                                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+                                  <input
+                                      type="text"
+                                      value={dialogueSearchQuery}
+                                      onChange={(e) => setDialogueSearchQuery(e.target.value)}
+                                      onClick={(e) => e.stopPropagation()}
+                                      placeholder="Search English or translated dialogue..."
+                                      className="w-full pl-8 pr-8 py-1.5 bg-slate-800/90 border border-slate-700/80 focus:border-indigo-500 rounded-xl text-xs text-white placeholder-slate-400 outline-none"
+                                  />
+                                  {dialogueSearchQuery && (
+                                      <button
+                                          type="button"
+                                          onClick={(e) => {
+                                              e.stopPropagation();
+                                              setDialogueSearchQuery('');
+                                          }}
+                                          className="absolute right-2 p-1 text-slate-400 hover:text-white"
+                                          title="Clear search"
+                                      >
+                                          <X className="w-3.5 h-3.5" />
+                                      </button>
+                                  )}
+                              </div>
+                          </div>
+                      )}
                       {scriptLines.length > 0 ? (() => {
                           const allPlacedFlat: PlacedDialogue[] = Object.values(placedTexts).flat() as PlacedDialogue[];
                           const normPlacedSet = new Set<string>();
@@ -10649,6 +10717,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               normPlacedSet.add(normalizeText(t.text).toLowerCase());
                               if (t.lText) normPlacedSet.add(normalizeText(t.lText).toLowerCase());
                           }
+                          const q = dialogueSearchQuery.trim().toLowerCase();
                           const items = scriptLines.map((line, idx) => {
                               const textCleaned = cleanSfxText(line.text);
                               const normLine = normalizeText(line.text).toLowerCase();
@@ -10661,14 +10730,23 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   placedOrderRef.current.delete(idx);
                               }
                               return { line, idx, textCleaned, isPlaced, placedOrder: placedOrderRef.current.get(idx) ?? 0 };
+                          }).filter((it) => {
+                              if (!it.textCleaned) return false;
+                              if (!q) return true;
+                              const tlMatch = it.line.text.toLowerCase().includes(q);
+                              const enMatch = (it.line.lText || '').toLowerCase().includes(q);
+                              const idxMatch = String(it.line.index || it.idx + 1).toLowerCase().includes(q);
+                              return tlMatch || enMatch || idxMatch;
                           });
                           items.sort((a, b) => {
                               if (a.isPlaced !== b.isPlaced) return a.isPlaced ? 1 : -1;
                               if (a.isPlaced && b.isPlaced) return a.placedOrder - b.placedOrder;
                               return a.idx - b.idx;
                           });
-                          return items;
-                      })().map(({ line, idx, textCleaned, isPlaced }) => {
+                          if (q && items.length === 0) {
+                              return <div className="text-center text-xs text-slate-400 py-6">No matching dialogue found</div>;
+                          }
+                          return items.map(({ line, idx, textCleaned, isPlaced }) => {
                           if (!textCleaned) return null;
                           const isSelected = idx === currentScriptIndex;
                           return (
@@ -10729,7 +10807,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                   </button>
                               </div>
                           );
-                      }) : (
+                      });
+                      })() : (
                           <div className="flex flex-col items-center justify-center h-full text-slate-500 gap-4">
                               <p className="italic text-sm">No script selected.</p>
                               <button onClick={() => fileInputRef.current?.click()} className="px-6 py-3 bg-indigo-600 text-white rounded-full font-bold hover:bg-indigo-500 active:scale-95 transition-all duration-200 text-sm shadow-lg shadow-indigo-600/25">
