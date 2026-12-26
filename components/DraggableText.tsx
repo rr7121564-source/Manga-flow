@@ -560,7 +560,8 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                                  stroke={strokeWidthPx > 0 && !isTransparent ? strokeColor : 'none'} 
                                  strokeWidth={strokeWidthPx} 
                                  vectorEffect="non-scaling-stroke"
-                                 strokeLinejoin="miter"
+                                 strokeLinejoin="round"
+                                 strokeLinecap="round"
                              />
                          </svg>
                      )}
@@ -632,7 +633,10 @@ export const DraggableText = React.memo<DraggableTextProps>(({
                 wordBreak: 'normal',
                 whiteSpace: 'pre-wrap',
                 textWrap: 'balance' as any,
-                textShadow: (isTransparent && strokeWidthPx > 0) ? createOutlineShadow(strokeWidthPx, strokeColor) : 'none'
+                paintOrder: (isTransparent && strokeWidthPx > 0) ? 'stroke fill' as any : undefined,
+                WebkitTextStroke: (isTransparent && strokeWidthPx > 0) ? `${(strokeWidthPx * 2).toFixed(2)}px ${strokeColor}` : undefined,
+                strokeLinejoin: (isTransparent && strokeWidthPx > 0) ? 'round' as any : undefined,
+                textShadow: 'none'
             }}>
                 {isScrambleModeOn ? getMaskedText(textData.text, textData.lText, scriptLines) : textData.text}
             </div>

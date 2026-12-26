@@ -540,7 +540,10 @@ export const renderTextOnCanvas = (
     if (shouldStroke) {
         // Line width is unscaled since context scale handles the scaling!
         ctx.lineWidth = canvasWidth * 0.0015 * strokeWidthInput;
-        ctx.strokeStyle = strokeColor; 
+        ctx.strokeStyle = strokeColor;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.miterLimit = 2;
     }
 
     const customShapes = ['cloud', 'spiky', 'burst', 'speech-left', 'speech-right', 'electric'];
@@ -598,6 +601,16 @@ export const renderTextOnCanvas = (
         // Add vertical centering adjustment for 'middle' logic or just stack them for 'top' logic
         // Using Top baseline makes manual line stacking easier
         const lineY = textStartY + (i * lineHeight);
+        if (isTransparent && shouldStroke) {
+            ctx.save();
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            ctx.miterLimit = 2;
+            ctx.lineWidth = canvasWidth * 0.0015 * strokeWidthInput * 2;
+            ctx.strokeStyle = strokeColor;
+            ctx.strokeText(line, textDrawX, lineY);
+            ctx.restore();
+        }
         ctx.fillText(line, textDrawX, lineY);
     });
     
