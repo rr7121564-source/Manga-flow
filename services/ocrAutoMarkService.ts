@@ -95,7 +95,7 @@ function configureOrtWasm() {
   ort.env.wasm.simd = true;
   ort.env.wasm.numThreads =
     typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated
-      ? Math.min(4, Math.max(2, (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2))
+      ? Math.min(6, Math.max(2, (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2))
       : 1;
   ort.env.wasm.proxy = false;
 }
@@ -111,12 +111,30 @@ function yieldToUi(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+const ONNX_MODEL_CACHE_NAME = 'mangaflow-onnx-models-v1';
+
 async function fetchValidOnnxBytes(
   url: string,
   minBytes: number,
   retries = 2,
   timeoutMs = 25000
 ): Promise<Uint8Array | null> {
+  // 1. Instant local Cache Storage lookup (avoids re-downloading 18MB+ ONNX models on reload)
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(ONNX_MODEL_CACHE_NAME);
+      const cachedResp = await cache.match(url);
+      if (cachedResp && cachedResp.ok) {
+        const ab = await cachedResp.arrayBuffer();
+        if (ab.byteLength >= minBytes) {
+          return new Uint8Array(ab);
+        }
+      }
+    } catch {
+      // Ignore Cache API errors (private mode / restricted webviews)
+    }
+  }
+
   for (let attempt = 0; attempt < Math.max(1, retries); attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -127,6 +145,20 @@ async function fetchValidOnnxBytes(
       if (ct.includes('text/html')) continue;
       const ab = await res.arrayBuffer();
       if (ab.byteLength < minBytes) continue;
+      // Store valid ONNX bytes in Cache Storage for instant subsequent loads
+      if (typeof caches !== 'undefined') {
+        try {
+          const cache = await caches.open(ONNX_MODEL_CACHE_NAME);
+          await cache.put(
+            url,
+            new Response(ab.slice(0), {
+              headers: { 'Content-Type': 'application/octet-stream' },
+            })
+          );
+        } catch {
+          // Ignore quota / cache write failures
+        }
+      }
       return new Uint8Array(ab);
     } catch {
       // Retry on transient network error/timeout
@@ -135,6 +167,17 @@ async function fetchValidOnnxBytes(
     }
   }
   return null;
+}
+
+/**
+ * Silent background warm-up helper: preloads & caches ONNX models when Reader opens
+ * so the first Auto-Mark tap runs immediately without download/init delay.
+ */
+export function warmupPpOcrPipeline(): void {
+  if (cachedRecSession && cachedDictionary) return;
+  getOrCreatePpOcrPipeline().catch(() => {
+    // Non-fatal; Auto-Mark will retry on demand
+  });
 }
 
 /**
@@ -711,7 +754,7 @@ async function recognizeLinesBatchWithPpOcr(
   }
 
   const targetH = 48;
-  const maxRecW = options?.maxRecW ?? 480;
+  const maxRecW = options?.maxRecW ?? 384;
   const prepared = linesToRecognize.map((line, origIdx) => {
     const padX = Math.max(preserveAllLines ? 6 : 4, Math.round(line.h * (preserveAllLines ? 0.30 : 0.22)));
     const padY = Math.max(preserveAllLines ? 3 : 2, Math.round(line.h * (preserveAllLines ? 0.20 : 0.14)));
@@ -733,13 +776,15 @@ async function recognizeLinesBatchWithPpOcr(
     }
   } else {
     const validItems = prepared.filter((p) => p.targetW > 0).sort((a, b) => a.targetW - b.targetW);
-    const batchSize = 4;
+    const batchSize = 8;
     const inputName = recSession.inputNames[0];
     const outputName = recSession.outputNames[0];
     const cropCanvas = document.createElement('canvas');
     cropCanvas.width = maxRecW;
     cropCanvas.height = targetH;
     const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
+    // Reusable tensor buffer to minimize GC allocations on mobile
+    let reusableBatchBuf = new Float32Array(batchSize * 3 * maxRecW * targetH);
 
     let doneCount = prepared.length - validItems.length;
     if (doneCount > 0) onProgress?.(doneCount, linesToRecognize.length);
@@ -749,7 +794,11 @@ async function recognizeLinesBatchWithPpOcr(
       const chunk = validItems.slice(start, start + batchSize);
       const maxW = Math.max(...chunk.map((c) => c.targetW));
       const area = maxW * targetH;
-      const batchFloat = new Float32Array(chunk.length * 3 * area);
+      const neededLen = chunk.length * 3 * area;
+      if (reusableBatchBuf.length < neededLen) {
+        reusableBatchBuf = new Float32Array(neededLen);
+      }
+      const batchFloat = reusableBatchBuf.subarray(0, neededLen);
       batchFloat.fill(1.0);
 
       try {
