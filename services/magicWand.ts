@@ -1406,9 +1406,9 @@ export const cleanBubbleAtPoint = async (
 
             const bgSat = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
             const isLikelyFlatSolidBubble =
-              ((bgSat <= 34 && bgCoverage >= 0.48) || bgCoverage >= 0.66) &&
-              halfDomDiff <= 26 &&
-              halfMeanDiff <= 24;
+              ((bgSat <= 28 && bgCoverage >= 0.54) || bgCoverage >= 0.72) &&
+              halfDomDiff <= 18 &&
+              halfMeanDiff <= 16;
 
             if (isLikelyFlatSolidBubble) {
               const extMargin = 24;
@@ -2508,7 +2508,7 @@ export const cleanBubbleAtPoint = async (
           const meanLum = paperSamples > 0 ? paperSumLum / paperSamples : 0;
           const lumVariance =
             paperSamples > 10 ? Math.max(0, paperSumLumSq / paperSamples - meanLum * meanLum) : 0;
-          const hasTexturedArtBg = lumVariance >= 16;
+          const hasTexturedArtBg = lumVariance >= 35;
 
           if (hasTexturedArtBg && orderedMasked.length > 0 && paperSamples >= 32) {
             const bestDx = new Int16Array(totalCtx);
@@ -5346,7 +5346,7 @@ export const cleanBubbleAtPoint = async (
   // Solid white/black/flat bubbles keep the fast classical patch (~0.05s).
   // Textured artwork / gradient / screentone patches automatically upgrade to
   // MI-GAN ONNX inpainting when `/models/migan.onnx` (or custom URL) is available.
-  if (finalResult && (finalResult.hasTexturedArtBg || finalResult.cleanType === 'text-cluster') && finalResult.patchDataUrl) {
+  if (finalResult && finalResult.hasTexturedArtBg && finalResult.patchDataUrl) {
     const onnxPatchUrl = await tryOnnxInpaintOnCanvasPatch({
       sourceImg: img,
       patchRect: finalResult.rect,

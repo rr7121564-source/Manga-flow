@@ -69,8 +69,6 @@ export async function isOnnxInpaintModelAvailable(url: string = getInpaintModelU
   }
 }
 
-const ONNX_INPAINT_CACHE_NAME = 'mangaflow-onnx-models-v1';
-
 async function getOrCreateInpaintSession(): Promise<ort.InferenceSession | null> {
   const url = getInpaintModelUrl();
   if (cachedSession && cachedSessionUrl === url) {
@@ -82,60 +80,20 @@ async function getOrCreateInpaintSession(): Promise<ort.InferenceSession | null>
 
   cachedSessionUrl = url;
   initPromise = (async () => {
-    // 1. Try local Cache Storage first so 26.8MB migan.onnx downloads only ONCE
-    let bytes: Uint8Array | null = null;
-    if (typeof caches !== 'undefined') {
-      try {
-        const cache = await caches.open(ONNX_INPAINT_CACHE_NAME);
-        const cachedResp = await cache.match(url);
-        if (cachedResp && cachedResp.ok) {
-          const ab = await cachedResp.arrayBuffer();
-          if (ab.byteLength >= 1024) {
-            bytes = new Uint8Array(ab);
-          }
-        }
-      } catch {
-        // Ignore Cache API access errors
-      }
-    }
-
-    if (!bytes) {
-      const available = await isOnnxInpaintModelAvailable(url);
-      if (!available) return null;
-
-      try {
-        const response = await fetch(url);
-        if (!response.ok) return null;
-        const ab = await response.arrayBuffer();
-        if (ab.byteLength < 1024) return null;
-        bytes = new Uint8Array(ab);
-        if (typeof caches !== 'undefined') {
-          try {
-            const cache = await caches.open(ONNX_INPAINT_CACHE_NAME);
-            await cache.put(
-              url,
-              new Response(ab.slice(0), {
-                headers: { 'Content-Type': 'application/octet-stream' },
-              })
-            );
-          } catch {
-            // Ignore cache quota failures
-          }
-        }
-      } catch (err) {
-        console.warn('[onnxInpaintService] Failed to fetch ONNX inpainting model:', err);
-        availabilityCache.set(url, false);
-        return null;
-      }
-    }
+    const available = await isOnnxInpaintModelAvailable(url);
+    if (!available) return null;
 
     try {
+      const response = await fetch(url);
+      if (!response.ok) return null;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength < 1024) return null;
+
       const session = await ort.InferenceSession.create(bytes, {
         executionProviders: ['wasm'],
-        graphOptimizationLevel: 'basic',
+        graphOptimizationLevel: 'all',
       });
       cachedSession = session;
-      console.info('[MI-GAN] ONNX inpainting model loaded successfully:', url);
       return session;
     } catch (err) {
       console.warn('[onnxInpaintService] Failed to initialize ONNX inpainting model:', err);
@@ -153,8 +111,7 @@ function buildInputTensors(
   session: ort.InferenceSession,
   imgData: ImageData,
   maskBinaryKeep: Uint8Array,
-  size: number,
-  forceDtype?: 'uint8' | 'float32'
+  size: number
 ): Record<string, ort.Tensor> {
   const pixels = size * size;
   const src = imgData.data;
@@ -165,15 +122,8 @@ function buildInputTensors(
 
   const imgMeta = (session as any).inputMetadata?.[imageName];
   const maskMeta = (session as any).inputMetadata?.[maskName];
-  const imgMetaType = String(imgMeta?.type || '').toLowerCase();
-  const maskMetaType = String(maskMeta?.type || '').toLowerCase();
-  // Default to `uint8` for official `migan_pipeline_v2.onnx` (because ORT WASM often omits inputMetadata.type!)
-  const useUint8Image = forceDtype
-    ? forceDtype === 'uint8'
-    : imgMetaType !== 'float32' && imgMetaType !== 'float';
-  const useUint8Mask = forceDtype
-    ? forceDtype === 'uint8'
-    : maskMetaType !== 'float32' && maskMetaType !== 'float';
+  const useUint8Image = String(imgMeta?.type || '').toLowerCase() === 'uint8';
+  const useUint8Mask = String(maskMeta?.type || '').toLowerCase() === 'uint8';
 
   let imageTensor: ort.Tensor;
   if (useUint8Image) {
@@ -345,20 +295,12 @@ export async function tryOnnxInpaintOnCanvasPatch({
     }
     if (maskedCount === 0) return null;
 
-    // 3. Execute ONNX inference (defaults to uint8 for migan_pipeline_v2.onnx; retries float32 if custom model needs it)
-    let results: ort.InferenceSession.OnnxValueMapType;
-    try {
-      const feeds = buildInputTensors(session, ctxImageData, maskKeep, MODEL_INPUT_SIZE, 'uint8');
-      results = await session.run(feeds);
-    } catch (uint8Err) {
-      console.warn('[MI-GAN] uint8 run failed, retrying float32:', uint8Err);
-      const feedsFloat = buildInputTensors(session, ctxImageData, maskKeep, MODEL_INPUT_SIZE, 'float32');
-      results = await session.run(feedsFloat);
-    }
+    // 3. Execute ONNX inference
+    const feeds = buildInputTensors(session, ctxImageData, maskKeep, MODEL_INPUT_SIZE);
+    const results = await session.run(feeds);
     const outputName = session.outputNames?.[0];
     const outputTensor = outputName ? results[outputName] : Object.values(results)[0];
     if (!outputTensor) return null;
-    console.info('[MI-GAN] Applied ONNX inpainting on artwork patch');
 
     const outImageData = decodeOutputToImageData(outputTensor, MODEL_INPUT_SIZE);
     imgCtx.putImageData(outImageData, 0, 0);
