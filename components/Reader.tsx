@@ -5153,6 +5153,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                         fontStyle: baseSettings.fontStyle,
                                         lineHeightOffset: baseSettings.lineHeight,
                                         origLineCount: markerMeta?.origLineCount,
+                                        origFontSizePct: markerMeta?.origFontSizePct,
                                     })
                                   : computePerfectBubbleTextLayout({
                                         text: formattedText,
@@ -5878,6 +5879,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                         fontStyle: baseSettings.fontStyle,
                                         lineHeightOffset: baseSettings.lineHeight,
                                         origLineCount: meta?.origLineCount,
+                                        origFontSizePct: meta?.origFontSizePct,
                                     })
                                   : computePerfectBubbleTextLayout({
                                         text: formattedText,

@@ -2572,6 +2572,7 @@ export interface ExactRectFitOptions {
   fontStyle?: 'normal' | 'italic';
   lineHeightOffset?: number;
   origLineCount?: number;
+  origFontSizePct?: number;
   minFontSize?: number;
   maxFontSize?: number;
 }
@@ -2600,8 +2601,8 @@ export const fitDialogueExactToRect = (
   }
 
   const aspect = Math.max(0.4, Math.min(35, options.pageAspectRatio || 1.45));
-  const innerWPx = innerWPct * 10;
-  const innerHPx = innerHPct * 10 * aspect;
+  const innerWPx = innerWPct * 10 * 0.94;
+  const innerHPx = innerHPct * 10 * aspect * 0.92;
   const targetAspect = innerWPx / Math.max(1, innerHPx);
   const safeWeight: 'normal' | 'bold' = options.fontWeight === 'bold' ? 'bold' : 'normal';
   const safeStyle: 'normal' | 'italic' = options.fontStyle === 'italic' ? 'italic' : 'normal';
@@ -2613,8 +2614,15 @@ export const fitDialogueExactToRect = (
   const charCount = cleanText.replace(/\s+/g, ' ').length;
 
   const minSize = Math.max(0.85, options.minFontSize ?? 0.95);
+  const hasOrig = typeof options.origFontSizePct === 'number' && options.origFontSizePct > 0.7;
+  // Keep pasted dialogue strictly near original font scale (never giant billboard text spilling outside bubbles!)
+  const hardCeiling = hasOrig
+    ? Math.max(1.8, Math.min(3.4, options.origFontSizePct! * 1.15))
+    : wordCount <= 2
+      ? 2.85
+      : 3.15;
   const maxPossibleFromH = Math.max(minSize, innerHPx / (cssLineHeight * 10));
-  const maxSize = Math.min(options.maxFontSize ?? 5.5, Math.max(1.5, maxPossibleFromH));
+  const maxSize = Math.min(options.maxFontSize ?? hardCeiling, Math.max(minSize, maxPossibleFromH));
 
   const lineCandidates: Array<number | 'auto'> = ['auto'];
   const maxLines = Math.min(wordCount, 7);
