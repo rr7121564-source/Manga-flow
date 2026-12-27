@@ -3280,22 +3280,47 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   };
 
   const addToHistory = React.useCallback((newTexts: Record<string, PlacedDialogue[]>, newDrawings: Record<string, PenStroke[]>, newBubbles?: Record<string, BubbleSelection[]>) => { 
+      const cloneRecord = <T,>(rec: Record<string, T[]> | undefined): Record<string, T[]> => {
+          const out: Record<string, T[]> = {};
+          if (!rec) return out;
+          for (const key of Object.keys(rec)) {
+              const arr = rec[key];
+              out[key] = Array.isArray(arr) ? arr.slice() : [];
+          }
+          return out;
+      };
+
       const currentHistory = historyRef.current;
       const currentIndex = historyIndexRef.current;
       const bubblesToSave = newBubbles !== undefined ? newBubbles : bubbleSelectionsRef.current;
 
+      const snapshot: HistoryState = {
+          texts: cloneRecord(newTexts),
+          drawings: cloneRecord(newDrawings),
+          bubbleSelections: cloneRecord(bubblesToSave),
+      };
+
       const newHistory = currentHistory.slice(0, currentIndex + 1); 
-      newHistory.push({ texts: newTexts, drawings: newDrawings, bubbleSelections: bubblesToSave }); 
+      newHistory.push(snapshot); 
       if (newHistory.length > 30) {
           newHistory.shift();
       }
+      const nextIndex = newHistory.length - 1;
+      // Sync refs IMMEDIATELY so back-to-back actions in the same tick/async flow NEVER overwrite the previous history entry!
+      historyRef.current = newHistory;
+      historyIndexRef.current = nextIndex;
       setHistory(newHistory); 
-      setHistoryIndex(newHistory.length - 1); 
+      setHistoryIndex(nextIndex); 
   }, []);
   const handleUndo = () => { 
-      if (historyIndex > 0) { 
-          const newIndex = historyIndex - 1; 
-          const targetState = history[newIndex];
+      const currentHistory = historyRef.current;
+      const currentIndex = historyIndexRef.current;
+      if (currentIndex > 0 && currentHistory[currentIndex - 1]) { 
+          const newIndex = currentIndex - 1; 
+          const targetState = currentHistory[newIndex];
+          historyIndexRef.current = newIndex;
+          placedTextsRef.current = targetState.texts;
+          drawingsRef.current = targetState.drawings;
           setHistoryIndex(newIndex); 
           setPlacedTexts(targetState.texts); 
           setDrawings(targetState.drawings); 
@@ -3307,9 +3332,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       } 
   };
   const handleRedo = () => { 
-      if (historyIndex < history.length - 1) { 
-          const newIndex = historyIndex + 1; 
-          const targetState = history[newIndex];
+      const currentHistory = historyRef.current;
+      const currentIndex = historyIndexRef.current;
+      if (currentIndex < currentHistory.length - 1 && currentHistory[currentIndex + 1]) { 
+          const newIndex = currentIndex + 1; 
+          const targetState = currentHistory[newIndex];
+          historyIndexRef.current = newIndex;
+          placedTextsRef.current = targetState.texts;
+          drawingsRef.current = targetState.drawings;
           setHistoryIndex(newIndex); 
           setPlacedTexts(targetState.texts); 
           setDrawings(targetState.drawings); 
