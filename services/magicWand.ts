@@ -1406,9 +1406,9 @@ export const cleanBubbleAtPoint = async (
 
             const bgSat = Math.max(bgR, bgG, bgB) - Math.min(bgR, bgG, bgB);
             const isLikelyFlatSolidBubble =
-              ((bgSat <= 28 && bgCoverage >= 0.54) || bgCoverage >= 0.72) &&
-              halfDomDiff <= 18 &&
-              halfMeanDiff <= 16;
+              ((bgSat <= 34 && bgCoverage >= 0.48) || bgCoverage >= 0.66) &&
+              halfDomDiff <= 26 &&
+              halfMeanDiff <= 24;
 
             if (isLikelyFlatSolidBubble) {
               const extMargin = 24;
