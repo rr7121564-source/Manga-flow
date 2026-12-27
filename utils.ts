@@ -2280,15 +2280,15 @@ export const computePerfectBubbleTextLayout = (
   const baseSize = Math.max(1.1, Math.min(4.5, options.baseFontSize || 2.1));
   const hasOrigSize = typeof options.origFontSizePct === 'number' && options.origFontSizePct > 0.7;
   const origSize = hasOrigSize
-    ? Math.max(1.05, Math.min(3.8, options.origFontSizePct!))
+    ? Math.max(1.05, Math.min(4.8, options.origFontSizePct!))
     : null;
   const preferredSize = origSize !== null
     ? Number(
         Math.max(
           Math.max(1.05, origSize * 0.85),
           Math.min(
-            Math.min(3.85, Math.max(origSize * 1.15, baseSize * 1.05)),
-            origSize * 0.75 + baseSize * 0.25
+            Math.min(4.8, Math.max(origSize * 1.15, baseSize * 1.05)),
+            origSize * 0.82 + baseSize * 0.18
           )
         ).toFixed(2)
       )
@@ -2379,17 +2379,29 @@ export const computePerfectBubbleTextLayout = (
     options.minFontSize ?? (origSize !== null ? Math.min(1.1, origSize * 0.72) : Math.max(1.0, baseSize * 0.52))
   );
   const isVeryShort = wordCount <= 2 && charCount <= 12;
-  const maxOrigCeiling = isVeryShort ? 3.35 : Math.min(3.0, Math.max(baseSize * 1.18, 2.35));
+  const isTightRectBox = options.bubbleShapeHint === 'box';
+  // For tight text-hugging rectangles (box mode), allow fontSize to match the actual rectangle/original text height
+  // instead of capping large dialogues down to 2.35% tiny text!
+  const maxOrigCeiling = isVeryShort
+    ? 4.6
+    : isTightRectBox
+      ? Math.max(4.6, baseSize * 1.65)
+      : Math.min(3.8, Math.max(baseSize * 1.35, 2.9));
+  const rectHeightEstLines = Math.max(1, options.origLineCount || (wordCount <= 3 ? 1 : wordCount <= 6 ? 2 : 3));
+  const rectIdealFontSize = isTightRectBox
+    ? Math.max(1.2, Math.min(4.6, (availHeightPx * 0.90) / (rectHeightEstLines * cssLineHeight * 10)))
+    : null;
+  const targetAnchorSize = rectIdealFontSize !== null
+    ? (origSize !== null ? origSize * 0.55 + rectIdealFontSize * 0.45 : rectIdealFontSize)
+    : preferredSize;
   const ceilingSize = origSize !== null
     ? Math.min(
         options.maxFontSize ?? maxOrigCeiling,
-        isVeryShort
-          ? Math.max(preferredSize * 1.10, Math.min(baseSize * 1.06, 2.2))
-          : Math.min(maxOrigCeiling, Math.max(preferredSize * 1.05, baseSize * 1.02))
+        Math.max(targetAnchorSize * 1.08, preferredSize * 1.05, baseSize * 1.02)
       )
     : Math.min(
-        options.maxFontSize ?? 3.1,
-        isVeryShort ? Math.min(baseSize * 1.06, baseSize + 0.14) : baseSize
+        options.maxFontSize ?? maxOrigCeiling,
+        isTightRectBox ? Math.max(baseSize, targetAnchorSize * 1.08) : (isVeryShort ? Math.min(baseSize * 1.06, baseSize + 0.14) : baseSize)
       );
 
   const lineCandidates: Array<number | 'auto'> = ['auto'];
