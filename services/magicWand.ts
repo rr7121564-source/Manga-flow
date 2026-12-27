@@ -2508,7 +2508,7 @@ export const cleanBubbleAtPoint = async (
           const meanLum = paperSamples > 0 ? paperSumLum / paperSamples : 0;
           const lumVariance =
             paperSamples > 10 ? Math.max(0, paperSumLumSq / paperSamples - meanLum * meanLum) : 0;
-          const hasTexturedArtBg = lumVariance >= 35;
+          const hasTexturedArtBg = lumVariance >= 16;
 
           if (hasTexturedArtBg && orderedMasked.length > 0 && paperSamples >= 32) {
             const bestDx = new Int16Array(totalCtx);
@@ -5346,7 +5346,7 @@ export const cleanBubbleAtPoint = async (
   // Solid white/black/flat bubbles keep the fast classical patch (~0.05s).
   // Textured artwork / gradient / screentone patches automatically upgrade to
   // MI-GAN ONNX inpainting when `/models/migan.onnx` (or custom URL) is available.
-  if (finalResult && finalResult.hasTexturedArtBg && finalResult.patchDataUrl) {
+  if (finalResult && (finalResult.hasTexturedArtBg || finalResult.cleanType === 'text-cluster') && finalResult.patchDataUrl) {
     const onnxPatchUrl = await tryOnnxInpaintOnCanvasPatch({
       sourceImg: img,
       patchRect: finalResult.rect,
