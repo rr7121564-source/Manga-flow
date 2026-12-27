@@ -4713,6 +4713,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
           let usedAiScriptMatch = false;
           let aiMatchFailedFallback = false;
           let aiMatchErrorMsg = '';
+          const autoOverrideTextByMarkerId = new Map<string, string>();
 
           if (canMatchWithAi) {
               setAutoMarkProgress({
@@ -4755,6 +4756,32 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           }
                       }
 
+                      const normToks = (s: string) =>
+                          String(s || '')
+                              .toLowerCase()
+                              .replace(/[^a-z0-9\s]/g, ' ')
+                              .split(/\s+/)
+                              .filter(Boolean);
+                      const tokenCoverage = (subToks: string[], hostToks: Set<string>) => {
+                          if (subToks.length === 0) return 0;
+                          let hit = 0;
+                          for (const tk of subToks) {
+                              if (hostToks.has(tk)) hit++;
+                          }
+                          return hit / subToks.length;
+                      };
+                      const joinSplitDialogues = (first: string, second: string) => {
+                          const a = String(first || '').trim().replace(/\.{2,}$/, '').trim();
+                          const b = String(second || '').trim().replace(/^\.{2,}/, '').trim();
+                          if (!a) return b;
+                          if (!b) return a;
+                          return `${a} ${b}`;
+                      };
+
+                      const matchedEntryIndices = new Set<number>();
+                      const usedScriptPositions = new Set<number>();
+                      const splitCandidatesByPos = new Map<number, Array<{ ocrId: number; markerId: string; text: string; y: number }>>();
+
                       for (let idx = 0; idx < scannedEntries.length; idx++) {
                           const scriptPos = matchedMap.get(idx);
                           if (scriptPos === undefined) continue;
@@ -4764,7 +4791,149 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               ...entry.marker,
                               number: scriptPos
                           });
+                          matchedEntryIndices.add(idx);
+                          usedScriptPositions.add(scriptPos);
+                          if (!splitCandidatesByPos.has(scriptPos)) splitCandidatesByPos.set(scriptPos, []);
+                          splitCandidatesByPos.get(scriptPos)!.push({
+                              ocrId: idx,
+                              markerId: entry.marker.id,
+                              text: entry.ocrText,
+                              y: entry.marker.y,
+                          });
                           addedCount++;
+                      }
+
+                      // 1 -> 2 AUTO-SPLIT RESCUE:
+                      // If a nearby unmatched connected bubble lobe (e.g. "HEHE...", "I-IT'S...") is actually part of
+                      // an adjacent matched script line's English lText, keep it and un-merge via resolveMergedScriptDialoguesAI!
+                      for (let uIdx = 0; uIdx < scannedEntries.length; uIdx++) {
+                          if (matchedEntryIndices.has(uIdx)) continue;
+                          const uEntry = scannedEntries[uIdx];
+                          const uToks = normToks(uEntry.ocrText);
+                          if (uToks.length === 0 || uToks.length > 10) continue;
+
+                          let bestPos: number | null = null;
+                          let bestScore = 0;
+                          for (const mIdx of matchedEntryIndices) {
+                              const mEntry = scannedEntries[mIdx];
+                              if (mEntry.pageName !== uEntry.pageName) continue;
+                              if (Math.abs(mEntry.marker.y - uEntry.marker.y) > 18) continue;
+                              if (Math.abs(mEntry.marker.x - uEntry.marker.x) > 48) continue;
+                              const pos = matchedMap.get(mIdx);
+                              if (pos === undefined) continue;
+                              const line = activeScriptLines[pos - 1];
+                              const enStr = (line?.lText || line?.text || '').trim();
+                              const enToks = new Set(normToks(enStr));
+                              if (enToks.size < 2 || uToks.length >= enToks.size) continue;
+                              const cov = tokenCoverage(uToks, enToks);
+                              if (cov >= 0.72 && cov > bestScore) {
+                                  bestScore = cov;
+                                  bestPos = pos;
+                              }
+                          }
+                          if (bestPos !== null) {
+                              if (!finalMap[uEntry.pageName]) finalMap[uEntry.pageName] = [];
+                              finalMap[uEntry.pageName].push({
+                                  ...uEntry.marker,
+                                  number: bestPos,
+                              });
+                              matchedEntryIndices.add(uIdx);
+                              if (!splitCandidatesByPos.has(bestPos)) splitCandidatesByPos.set(bestPos, []);
+                              splitCandidatesByPos.get(bestPos)!.push({
+                                  ocrId: uIdx,
+                                  markerId: uEntry.marker.id,
+                                  text: uEntry.ocrText,
+                                  y: uEntry.marker.y,
+                              });
+                              addedCount++;
+                          }
+                      }
+
+                      // Run AI Un-Merger on any scriptPos matched to 2+ connected bubbles
+                      const mergeGroupsToSplit: Array<{
+                          scriptPos: number;
+                          en: string;
+                          tl: string;
+                          bubbles: Array<{ ocrId: number; text: string }>;
+                      }> = [];
+                      const markerIdByOcrId = new Map<number, string>();
+                      for (const [pos, arr] of splitCandidatesByPos.entries()) {
+                          if (arr.length < 2) continue;
+                          const line = activeScriptLines[pos - 1];
+                          const en = String(line?.lText || '').trim();
+                          const tl = String(line?.text || '').trim();
+                          if (!en || !tl) continue;
+                          arr.sort((a, b) => a.y - b.y);
+                          arr.forEach((b) => markerIdByOcrId.set(b.ocrId, b.markerId));
+                          mergeGroupsToSplit.push({
+                              scriptPos: pos,
+                              en,
+                              tl,
+                              bubbles: arr.map((b) => ({ ocrId: b.ocrId, text: b.text })),
+                          });
+                      }
+                      if (mergeGroupsToSplit.length > 0) {
+                          setAutoMarkProgress({
+                              currentPage: targetPages.length,
+                              totalPages: targetPages.length,
+                              pageName: targetPages[targetPages.length - 1] || '',
+                              pageProgress: 100,
+                              statusText: `✂️ Splitting ${mergeGroupsToSplit.length} merged dialogue(s) across connected bubbles...`,
+                          });
+                          try {
+                              const resolvedSplits = await resolveMergedScriptDialoguesAI({
+                                  groups: mergeGroupsToSplit,
+                              });
+                              if (isCancelled()) return;
+                              for (const res of resolvedSplits) {
+                                  for (const sp of res.splits) {
+                                      const mId = markerIdByOcrId.get(sp.ocrId);
+                                      if (mId && sp.translatedText?.trim()) {
+                                          autoOverrideTextByMarkerId.set(mId, sp.translatedText.trim());
+                                      }
+                                  }
+                              }
+                          } catch (splitErr) {
+                              console.warn('Auto-split merged dialogues failed (keeping primary match):', splitErr);
+                          }
+                      }
+
+                      // 2 -> 1 AUTO-MERGE:
+                      // If a single bubble's OCR text covers both its matched scriptPos AND an adjacent unmatched
+                      // consecutive script line (e.g. L1: "I-IT'S..." + L2: "...EMBARRASSING."), merge their TL cleanly!
+                      for (const mIdx of matchedEntryIndices) {
+                          const pos = matchedMap.get(mIdx);
+                          if (pos === undefined) continue;
+                          const group = splitCandidatesByPos.get(pos);
+                          if (group && group.length >= 2) continue; // Already split across 2+ bubbles
+                          const entry = scannedEntries[mIdx];
+                          const ocrTokSet = new Set(normToks(entry.ocrText));
+                          if (ocrTokSet.size < 2) continue;
+                          const curLine = activeScriptLines[pos - 1];
+                          if (!curLine?.text) continue;
+
+                          let mergedTl = String(curLine.text).trim();
+                          const prevPos = pos - 1;
+                          if (prevPos >= 1 && !usedScriptPositions.has(prevPos)) {
+                              const pLine = activeScriptLines[prevPos - 1];
+                              const pEnToks = normToks(pLine?.lText || pLine?.text || '');
+                              if (pEnToks.length >= 1 && tokenCoverage(pEnToks, ocrTokSet) >= 0.72) {
+                                  usedScriptPositions.add(prevPos);
+                                  mergedTl = joinSplitDialogues(pLine?.text || '', mergedTl);
+                              }
+                          }
+                          const nextPos = pos + 1;
+                          if (nextPos <= activeScriptLines.length && !usedScriptPositions.has(nextPos)) {
+                              const nLine = activeScriptLines[nextPos - 1];
+                              const nEnToks = normToks(nLine?.lText || nLine?.text || '');
+                              if (nEnToks.length >= 1 && tokenCoverage(nEnToks, ocrTokSet) >= 0.72) {
+                                  usedScriptPositions.add(nextPos);
+                                  mergedTl = joinSplitDialogues(mergedTl, nLine?.text || '');
+                              }
+                          }
+                          if (mergedTl !== String(curLine.text).trim()) {
+                              autoOverrideTextByMarkerId.set(entry.marker.id, mergedTl);
+                          }
                       }
                   }
               } catch (aiErr: any) {
@@ -4940,7 +5109,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
                       // Snap matched dialogue dead center to bubbleInterior when available (tail-free optical center!)
                       const scriptLine = marker.number >= 1 ? activeScriptLines[marker.number - 1] : undefined;
-                      const rawDialogue = cleanSfxText(scriptLine?.text || '');
+                      const autoOverrideSplitOrMerge = autoOverrideTextByMarkerId.get(marker.id);
+                      const rawDialogue = cleanSfxText(autoOverrideSplitOrMerge || scriptLine?.text || '');
                       if (rawDialogue && !isSfxText(rawDialogue)) {
                           const isOpenBg = cleanedPatch
                               ? cleanedPatch.cleanType === 'text-cluster'
