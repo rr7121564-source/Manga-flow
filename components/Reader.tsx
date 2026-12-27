@@ -5201,8 +5201,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                         const pageEl = pageRefs.current[pageName];
                         const pw = pageEl?.clientWidth || 800;
                         const ph = pageEl?.clientHeight || 1200;
-                        const wPct = Math.min(80, Math.max(10, (Math.max(84, Math.min(220, pw * 0.42)) / pw) * 100));
-                        const hPct = Math.min(40, Math.max(2, (Math.max(56, Math.min(130, pw * 0.24)) / ph) * 100));
+                        const hasTextDims = m.width > 1.5 && m.height > 0.8;
+                        const wPct = hasTextDims
+                            ? Math.min(80, Math.max(8, m.width * 1.12))
+                            : Math.min(60, Math.max(10, (Math.max(76, Math.min(180, pw * 0.26)) / pw) * 100));
+                        const hPct = hasTextDims
+                            ? Math.min(45, Math.max(2, m.height * 1.16))
+                            : Math.min(30, Math.max(2, (Math.max(44, Math.min(100, pw * 0.13)) / ph) * 100));
                         const rx = Math.max(0, Math.min(100 - wPct, m.x - wPct / 2));
                         const ry = Math.max(0, Math.min(100 - hPct, m.y - hPct / 2));
                         return { ...m, cropRect: { x: rx, y: ry, w: wPct, h: hPct } };
@@ -5457,8 +5462,13 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                                     const pageEl = pageRefs.current[pName];
                                     const pw = pageEl?.clientWidth || 800;
                                     const ph = pageEl?.clientHeight || 1200;
-                                    const wPct = Math.min(80, Math.max(10, (Math.max(84, Math.min(220, pw * 0.42)) / pw) * 100));
-                                    const hPct = Math.min(40, Math.max(2, (Math.max(56, Math.min(130, pw * 0.24)) / ph) * 100));
+                                    const hasTextDims = marker.width > 1.5 && marker.height > 0.8;
+                                    const wPct = hasTextDims
+                                        ? Math.min(80, Math.max(8, marker.width * 1.12))
+                                        : Math.min(60, Math.max(10, (Math.max(76, Math.min(180, pw * 0.26)) / pw) * 100));
+                                    const hPct = hasTextDims
+                                        ? Math.min(45, Math.max(2, marker.height * 1.16))
+                                        : Math.min(30, Math.max(2, (Math.max(44, Math.min(100, pw * 0.13)) / ph) * 100));
                                     return {
                                         x: Math.max(0, Math.min(100 - wPct, marker.x - wPct / 2)),
                                         y: Math.max(0, Math.min(100 - hPct, marker.y - hPct / 2)),
@@ -5592,59 +5602,36 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               // leaving a clean breathing gap inside every bubble type.
                               const rectCx = activeCropRect.x + activeCropRect.w / 2;
                               const rectCy = activeCropRect.y + activeCropRect.h / 2;
+                              const rectSafeW = Math.max(4, activeCropRect.w * 0.88);
+                              const rectSafeH = Math.max(2, activeCropRect.h * 0.84);
                               const wallBi = cleanedPatch?.cleanType === 'bubble' ? cleanedPatch.bubbleInterior : null;
                               const wallNearCrop = Boolean(
                                   wallBi &&
                                   !biDriftedToSibling &&
                                   wallBi.widthPct > 2 &&
                                   wallBi.heightPct > 1 &&
-                                  Math.abs(wallBi.centerX - rectCx) <= Math.max(16, activeCropRect.w * 0.75) &&
-                                  Math.abs(wallBi.centerY - rectCy) <= Math.max(14, activeCropRect.h * 0.75)
-                              );
-                              const hasCleanedTextRect = Boolean(
-                                  cleanedPatch?.rect &&
-                                  cleanedPatch.rect.w > 1.2 &&
-                                  cleanedPatch.rect.h > 0.6
+                                  Math.abs(wallBi.centerX - rectCx) <= Math.max(14, activeCropRect.w * 0.65) &&
+                                  Math.abs(wallBi.centerY - rectCy) <= Math.max(12, activeCropRect.h * 0.65)
                               );
 
+                              // Strictly stay INSIDE activeCropRect (and inside bubble walls when detected),
+                              // sizing & wrapping the dialogue tightly to the rectangle!
                               if (wallNearCrop && wallBi) {
                                   shapeHint = 'oval';
-                                  posX = Number.isFinite(wallBi.centerX) ? wallBi.centerX : rectCx;
-                                  posY = Number.isFinite(wallBi.centerY) ? wallBi.centerY : rectCy;
-                                  targetW = Math.max(6, Math.min(82, wallBi.widthPct * 0.84));
-                                  targetH = Math.max(3, Math.min(70, wallBi.heightPct * 0.80));
-                              } else if (hasCleanedTextRect) {
-                                  const cr = cleanedPatch!.rect;
-                                  const partialCleanW = cr.w < Math.max(6, marker.width * 0.55);
-                                  const partialCleanH = cr.h < Math.max(3, marker.height * 0.55);
-                                  shapeHint = isOpenBg ? 'open' : 'box';
-                                  posX = partialCleanW ? rectCx : cr.x + cr.w / 2;
-                                  posY = partialCleanH ? rectCy : cr.y + cr.h / 2;
-                                  // Keep box strictly inside reasonable bounds around the cleaned original dialogue (never balloon past the bubble)
-                                  targetW = Math.max(
-                                      6,
-                                      Math.min(
-                                          82,
-                                          partialCleanW
-                                              ? Math.min(activeCropRect.w * 0.88, Math.max(cr.w * 1.15, marker.width))
-                                              : cr.w * 1.04
-                                      )
-                                  );
-                                  targetH = Math.max(
-                                      3,
-                                      Math.min(
-                                          70,
-                                          partialCleanH
-                                              ? Math.min(activeCropRect.h * 0.86, Math.max(cr.h * 1.15, marker.height))
-                                              : cr.h * 1.06
-                                      )
-                                  );
+                                  targetW = Math.max(4, Math.min(rectSafeW, wallBi.widthPct * 0.86));
+                                  targetH = Math.max(2, Math.min(rectSafeH, wallBi.heightPct * 0.82));
+                                  const minX = activeCropRect.x + targetW * 0.5 + 0.4;
+                                  const maxX = activeCropRect.x + activeCropRect.w - targetW * 0.5 - 0.4;
+                                  const minY = activeCropRect.y + targetH * 0.5 + 0.3;
+                                  const maxY = activeCropRect.y + activeCropRect.h - targetH * 0.5 - 0.3;
+                                  posX = minX <= maxX ? Math.max(minX, Math.min(maxX, wallBi.centerX)) : rectCx;
+                                  posY = minY <= maxY ? Math.max(minY, Math.min(maxY, wallBi.centerY)) : rectCy;
                               } else {
-                                  shapeHint = 'box';
+                                  shapeHint = isOpenBg ? 'open' : 'box';
                                   posX = rectCx;
                                   posY = rectCy;
-                                  targetW = Math.max(5, activeCropRect.w * 0.82);
-                                  targetH = Math.max(2.5, activeCropRect.h * 0.78);
+                                  targetW = rectSafeW;
+                                  targetH = rectSafeH;
                               }
                           } else {
                               posX = interiorNearMarker ? interiorNearMarker.centerX : safeAnchorX;
@@ -6045,8 +6032,8 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
           const defaultCropRect = markRectModeRef.current
               ? (() => {
-                    const wPct = Math.min(80, Math.max(10, (Math.max(84, Math.min(220, rect.width * 0.42)) / Math.max(1, rect.width)) * 100));
-                    const hPct = Math.min(40, Math.max(2, (Math.max(56, Math.min(130, rect.width * 0.24)) / Math.max(1, rect.height)) * 100));
+                    const wPct = Math.min(60, Math.max(10, (Math.max(76, Math.min(180, rect.width * 0.26)) / Math.max(1, rect.width)) * 100));
+                    const hPct = Math.min(30, Math.max(2, (Math.max(44, Math.min(100, rect.width * 0.13)) / Math.max(1, rect.height)) * 100));
                     return {
                         x: Number(Math.max(0, Math.min(100 - wPct, xPercent - wPct / 2)).toFixed(3)),
                         y: Number(Math.max(0, Math.min(100 - hPct, yPercent - hPct / 2)).toFixed(3)),
