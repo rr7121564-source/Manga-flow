@@ -3,7 +3,7 @@ import { ArrowLeft, Maximize, Maximize2, FileText, Loader2, Eye, EyeOff, X, Edit
 import { MangaChapter, PlacedDialogue, TextAlign, BackgroundColor, TextShape, PenStroke, ReadingMode, HistoryState, ScriptLine, BubbleSelection } from '../types';
 import { getImageBlob, getZipFileNames, getCachedPatchImage, preloadPatchImage } from '../services/zipService';
 import { detectBubbleArea, cleanBubbleAtPoint, CleanKnownRegion } from '../services/magicWand';
-import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap, clearWordWidthCache, computePerfectBubbleTextLayout, formatDialogueTextCase } from '../utils';
+import { parseScript, parseScriptContent, mapPlacedTextsToPages, mapDrawingsToPages, sortPageNames, parseChapterName, normalizeText, convertToHinglish, convertHomoglyphs, scrambleDialogueText, getMaskedText, getWithoutTranslateText, cleanSfxText, isSfxText, filterAndRenumberScriptLines, calculateSmartDialogueWrap, clearWordWidthCache, computePerfectBubbleTextLayout, fitDialogueExactToRect, formatDialogueTextCase } from '../utils';
 import { getAiSettings, saveAiSettings, hasTranslationApiKeyConfigured, matchOcrDialoguesWithScriptAI, resolveMergedScriptDialoguesAI } from '../services/geminiService';
 import { DraggableText } from './DraggableText';
 import { saveFont, saveWebFont, parseFontLinkInput, PREDEFINED_FONTS, isPredefinedFont, isOnlineCatalogFont, dedupeFontNames, loadCustomFontsFromDB, loadCachedOfflineFontsFromDB, preloadCatalogFontPreview, getCachedOfflineFonts, subscribeCachedOfflineFonts, deleteFontFromDB, formatFontFamilyCSS, ensureFontLoaded } from '../services/fontService';
@@ -5142,23 +5142,35 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
                           if (!alreadyHasDialogue) {
                               const formattedText = formatDialogueTextCase(rawDialogue, baseSettings.textCase);
-                              const layout = computePerfectBubbleTextLayout({
-                                  text: formattedText,
-                                  targetWidthPct: targetW,
-                                  targetHeightPct: targetH,
-                                  pageAspectRatio: cleanedPatch?.pageAspectRatio,
-                                  baseFontSize: baseSettings.fontSize,
-                                  fontFamily: baseSettings.fontFamily,
-                                  fontWeight: baseSettings.fontWeight,
-                                  fontStyle: baseSettings.fontStyle,
-                                  lineHeightOffset: baseSettings.lineHeight,
-                                  origFontSizePct: markerMeta?.origFontSizePct,
-                                  origWidthPct: interiorNearMarker ? targetW : Math.max(marker.width, cleanedPatch?.rect?.w || 0),
-                                  origHeightPct: interiorNearMarker ? targetH : Math.max(marker.height, cleanedPatch?.rect?.h || 0),
-                                  origLineCount: markerMeta?.origLineCount,
-                                  isOpenBackground: isOpenBg,
-                                  centerX: posX,
-                              });
+                              const layout = activeCropRect
+                                  ? fitDialogueExactToRect({
+                                        text: formattedText,
+                                        rectWidthPct: activeCropRect.w,
+                                        rectHeightPct: activeCropRect.h,
+                                        pageAspectRatio: cleanedPatch?.pageAspectRatio,
+                                        fontFamily: baseSettings.fontFamily,
+                                        fontWeight: baseSettings.fontWeight,
+                                        fontStyle: baseSettings.fontStyle,
+                                        lineHeightOffset: baseSettings.lineHeight,
+                                        origLineCount: markerMeta?.origLineCount,
+                                    })
+                                  : computePerfectBubbleTextLayout({
+                                        text: formattedText,
+                                        targetWidthPct: targetW,
+                                        targetHeightPct: targetH,
+                                        pageAspectRatio: cleanedPatch?.pageAspectRatio,
+                                        baseFontSize: baseSettings.fontSize,
+                                        fontFamily: baseSettings.fontFamily,
+                                        fontWeight: baseSettings.fontWeight,
+                                        fontStyle: baseSettings.fontStyle,
+                                        lineHeightOffset: baseSettings.lineHeight,
+                                        origFontSizePct: markerMeta?.origFontSizePct,
+                                        origWidthPct: interiorNearMarker ? targetW : Math.max(marker.width, cleanedPatch?.rect?.w || 0),
+                                        origHeightPct: interiorNearMarker ? targetH : Math.max(marker.height, cleanedPatch?.rect?.h || 0),
+                                        origLineCount: markerMeta?.origLineCount,
+                                        isOpenBackground: isOpenBg,
+                                        centerX: posX,
+                                    });
 
                               if (isOpenBg) {
                                   const minSafeX = Math.min(48, layout.width / 2 + 2.5);
@@ -5855,28 +5867,40 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
 
                           if (!alreadyHasDialogue) {
                               const formattedText = formatDialogueTextCase(rawDialogue, baseSettings.textCase);
-                              const layout = computePerfectBubbleTextLayout({
-                                  text: formattedText,
-                                  targetWidthPct: targetW,
-                                  targetHeightPct: targetH,
-                                  pageAspectRatio: cleanedPatch?.pageAspectRatio,
-                                  baseFontSize: baseSettings.fontSize,
-                                  fontFamily: baseSettings.fontFamily,
-                                  fontWeight: baseSettings.fontWeight,
-                                  fontStyle: baseSettings.fontStyle,
-                                  lineHeightOffset: baseSettings.lineHeight,
-                                  origFontSizePct: meta?.origFontSizePct,
-                                  origWidthPct: cleanedPatch?.rect?.w && cleanedPatch.rect.w > 1.2
-                                      ? cleanedPatch.rect.w
-                                      : (interiorNearMarker ? targetW : Math.max(marker.width, targetW)),
-                                  origHeightPct: cleanedPatch?.rect?.h && cleanedPatch.rect.h > 0.6
-                                      ? cleanedPatch.rect.h
-                                      : (interiorNearMarker ? targetH : Math.max(marker.height, targetH)),
-                                  origLineCount: meta?.origLineCount,
-                                  isOpenBackground: isOpenBg,
-                                  centerX: posX,
-                                  bubbleShapeHint: shapeHint,
-                              });
+                              const layout = activeCropRect
+                                  ? fitDialogueExactToRect({
+                                        text: formattedText,
+                                        rectWidthPct: activeCropRect.w,
+                                        rectHeightPct: activeCropRect.h,
+                                        pageAspectRatio: cleanedPatch?.pageAspectRatio,
+                                        fontFamily: baseSettings.fontFamily,
+                                        fontWeight: baseSettings.fontWeight,
+                                        fontStyle: baseSettings.fontStyle,
+                                        lineHeightOffset: baseSettings.lineHeight,
+                                        origLineCount: meta?.origLineCount,
+                                    })
+                                  : computePerfectBubbleTextLayout({
+                                        text: formattedText,
+                                        targetWidthPct: targetW,
+                                        targetHeightPct: targetH,
+                                        pageAspectRatio: cleanedPatch?.pageAspectRatio,
+                                        baseFontSize: baseSettings.fontSize,
+                                        fontFamily: baseSettings.fontFamily,
+                                        fontWeight: baseSettings.fontWeight,
+                                        fontStyle: baseSettings.fontStyle,
+                                        lineHeightOffset: baseSettings.lineHeight,
+                                        origFontSizePct: meta?.origFontSizePct,
+                                        origWidthPct: cleanedPatch?.rect?.w && cleanedPatch.rect.w > 1.2
+                                            ? cleanedPatch.rect.w
+                                            : (interiorNearMarker ? targetW : Math.max(marker.width, targetW)),
+                                        origHeightPct: cleanedPatch?.rect?.h && cleanedPatch.rect.h > 0.6
+                                            ? cleanedPatch.rect.h
+                                            : (interiorNearMarker ? targetH : Math.max(marker.height, targetH)),
+                                        origLineCount: meta?.origLineCount,
+                                        isOpenBackground: isOpenBg,
+                                        centerX: posX,
+                                        bubbleShapeHint: shapeHint,
+                                    });
 
                               if (isOpenBg && !activeCropRect) {
                                   const minSafeX = Math.min(48, layout.width / 2 + 2.5);

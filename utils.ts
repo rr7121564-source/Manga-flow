@@ -2561,3 +2561,125 @@ export const computePerfectBubbleTextLayout = (
     lineWrap: defaultWrap.lineWrap,
   };
 };
+
+export interface ExactRectFitOptions {
+  text: string;
+  rectWidthPct: number;
+  rectHeightPct: number;
+  pageAspectRatio?: number;
+  fontFamily?: string;
+  fontWeight?: 'normal' | 'bold';
+  fontStyle?: 'normal' | 'italic';
+  lineHeightOffset?: number;
+  origLineCount?: number;
+  minFontSize?: number;
+  maxFontSize?: number;
+}
+
+/**
+ * Exact 4-side gap matcher for tight text-hugging rectangles (`cropRect`).
+ * Reverses the exact same padding ratio used to construct `tightCropRect`
+ * (`padX = 14%` each side, `padY = 18%` top/bottom) and finds the largest
+ * balanced fontSize + wrap whose rendered text fits cleanly inside that
+ * inner box — matching original dialogue's size, wrap & all-4-side margins.
+ */
+export const fitDialogueExactToRect = (
+  options: ExactRectFitOptions
+): PerfectBubbleTextLayoutResult => {
+  const cleanText = (options.text || '').replace(/\r\n/g, '\n').trim();
+  const rectW = Math.max(4, options.rectWidthPct || 18);
+  const rectH = Math.max(0.6, options.rectHeightPct || 4);
+  // Reverse exact tightCropRect padding so left/right/top/bottom gaps match 100%
+  const padX = Math.max(0.9, Math.min(3.0, rectW * (0.14 / 1.28)));
+  const padY = Math.max(0.22, Math.min(1.8, rectH * (0.18 / 1.36)));
+  const innerWPct = Math.max(2.5, rectW - padX * 2);
+  const innerHPct = Math.max(0.4, rectH - padY * 2);
+
+  if (!cleanText) {
+    return { fontSize: 1.8, width: Number(innerWPct.toFixed(2)), lineWrap: 1 };
+  }
+
+  const aspect = Math.max(0.4, Math.min(35, options.pageAspectRatio || 1.45));
+  const innerWPx = innerWPct * 10;
+  const innerHPx = innerHPct * 10 * aspect;
+  const targetAspect = innerWPx / Math.max(1, innerHPx);
+  const safeWeight: 'normal' | 'bold' = options.fontWeight === 'bold' ? 'bold' : 'normal';
+  const safeStyle: 'normal' | 'italic' = options.fontStyle === 'italic' ? 'italic' : 'normal';
+  const lhOffset = options.lineHeightOffset || 0;
+  const cssLineHeight = 1.2 + lhOffset * 0.1;
+
+  const words = cleanText.replace(/\s+/g, ' ').split(' ').filter(Boolean);
+  const wordCount = Math.max(1, words.length);
+  const charCount = cleanText.replace(/\s+/g, ' ').length;
+
+  const minSize = Math.max(0.85, options.minFontSize ?? 0.95);
+  const maxPossibleFromH = Math.max(minSize, innerHPx / (cssLineHeight * 10));
+  const maxSize = Math.min(options.maxFontSize ?? 5.5, Math.max(1.5, maxPossibleFromH));
+
+  const lineCandidates: Array<number | 'auto'> = ['auto'];
+  const maxLines = Math.min(wordCount, 7);
+  for (let l = 1; l <= maxLines; l++) {
+    lineCandidates.push(l);
+  }
+
+  let best: { fontSize: number; width: number; lineWrap: number; score: number } | null = null;
+  let fallback: { fontSize: number; width: number; lineWrap: number; overflow: number } | null = null;
+
+  for (let fSize = maxSize; fSize >= minSize - 0.001; fSize -= 0.08) {
+    const clampedSize = Math.max(minSize, fSize);
+    const fontSizePx = clampedSize * 10;
+
+    for (const targetLines of lineCandidates) {
+      if (targetLines === 1 && (wordCount > 5 || charCount > 28)) continue;
+      const wrap = calculateSmartDialogueWrap(cleanText, {
+        fontSize: clampedSize,
+        fontFamily: options.fontFamily,
+        fontWeight: safeWeight,
+        fontStyle: safeStyle,
+        lineHeight: lhOffset,
+        targetLines,
+      });
+
+      const wrapWPx = wrap.width * 10;
+      const lines = Math.max(1, wrap.lineWrap || 1);
+      const estHPx = lines * fontSizePx * cssLineHeight;
+      const wRatio = wrapWPx / Math.max(1, innerWPx);
+      const hRatio = estHPx / Math.max(1, innerHPx);
+
+      if (wRatio <= 1.0 && hRatio <= 1.0) {
+        const fill = Math.min(wRatio, hRatio) * 0.6 + ((wRatio + hRatio) * 0.5) * 0.4;
+        const textAspect = wrapWPx / Math.max(1, estHPx);
+        const aspectDiff = Math.abs(Math.log(Math.max(0.2, textAspect) / Math.max(0.2, targetAspect)));
+        const lineBonus = options.origLineCount && lines === options.origLineCount ? 0.25 : 0;
+        const autoBonus = targetLines === 'auto' ? 0.12 : 0;
+        const score = fill * 1.8 + clampedSize * 0.22 + lineBonus + autoBonus - aspectDiff * 0.55;
+        if (!best || score > best.score) {
+          best = {
+            fontSize: Number(clampedSize.toFixed(2)),
+            width: Number(Math.max(4, Math.min(90, wrap.width)).toFixed(2)),
+            lineWrap: lines,
+            score,
+          };
+        }
+      } else {
+        const overflow = Math.max(wRatio, hRatio);
+        if (!fallback || overflow < fallback.overflow) {
+          fallback = {
+            fontSize: Number(clampedSize.toFixed(2)),
+            width: Number(Math.max(4, Math.min(90, innerWPct)).toFixed(2)),
+            lineWrap: lines,
+            overflow,
+          };
+        }
+      }
+    }
+  }
+
+  if (best) {
+    return { fontSize: best.fontSize, width: best.width, lineWrap: best.lineWrap };
+  }
+  if (fallback) {
+    return { fontSize: fallback.fontSize, width: fallback.width, lineWrap: fallback.lineWrap };
+  }
+  return { fontSize: 1.5, width: Number(innerWPct.toFixed(2)), lineWrap: 1 };
+};
