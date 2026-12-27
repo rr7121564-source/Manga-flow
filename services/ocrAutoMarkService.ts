@@ -26,6 +26,7 @@ export interface DetectedDialogueBox {
   origFontSizePct?: number;
   origLineCount?: number;
   edgeCut?: 'top' | 'bottom';
+  rotation?: number; // Detected text tilt angle in degrees (-28..+28)
 }
 
 interface TextLineBox {
@@ -2716,8 +2717,87 @@ export async function detectDialoguesOnPageWithTesseract(
       const sortedLineHeights = p.lines.map((l) => l.h).sort((a, b) => a - b);
       const medianLineH = sortedLineHeights[Math.floor(sortedLineHeights.length / 2)] || p.avgLineH;
       const origFontSizePct = Number(
-        Math.max(1.25, Math.min(3.8, ((medianLineH / 1.32) / targetW) * 100)).toFixed(2)
+        Math.max(1.25, Math.min(4.8, ((medianLineH / 1.32) / targetW) * 100)).toFixed(2)
       );
+
+      // Fast horizontal-projection-variance deskew estimator to detect slanted dialogues (e.g. -12° "I'M... CUMMING!")
+      const detectedRotation = (() => {
+        try {
+          const sx = Math.max(0, Math.floor(p.x0));
+          const sy = Math.max(0, Math.floor(p.y0));
+          const sw = Math.max(8, Math.min(targetW - sx, Math.ceil(p.w)));
+          const sh = Math.max(8, Math.min(targetH - sy, Math.ceil(p.h)));
+          if (sw < 16 || sh < 12) return 0;
+          const maxDim = 96;
+          const sc = Math.min(1, maxDim / Math.max(sw, sh));
+          const gw = Math.max(12, Math.round(sw * sc));
+          const gh = Math.max(10, Math.round(sh * sc));
+          const c = document.createElement('canvas');
+          c.width = gw;
+          c.height = gh;
+          const gCtx = c.getContext('2d', { willReadFrequently: true });
+          if (!gCtx) return 0;
+          gCtx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, gw, gh);
+          const pixels = gCtx.getImageData(0, 0, gw, gh).data;
+          const inkPts: Array<[number, number]> = [];
+          const cx0 = gw * 0.5;
+          const cy0 = gh * 0.5;
+          for (let y = 0; y < gh; y++) {
+            for (let x = 0; x < gw; x++) {
+              const off = (y * gw + x) * 4;
+              const lum = (pixels[off] * 299 + pixels[off + 1] * 587 + pixels[off + 2] * 114) / 1000;
+              const isInk = p.isDarkBg ? lum > 165 : lum < 95;
+              if (isInk) inkPts.push([x - cx0, y - cy0]);
+            }
+          }
+          if (inkPts.length < 18 || inkPts.length > gw * gh * 0.65) return 0;
+
+          const maxBins = Math.ceil(Math.hypot(gw, gh)) + 4;
+          const midBin = maxBins >> 1;
+          const scoreAngle = (deg: number): number => {
+            const rad = (-deg * Math.PI) / 180;
+            const s = Math.sin(rad);
+            const co = Math.cos(rad);
+            const bins = new Int32Array(maxBins);
+            for (let i = 0; i < inkPts.length; i++) {
+              const [dx, dy] = inkPts[i];
+              const ry = Math.round(dx * s + dy * co) + midBin;
+              if (ry >= 0 && ry < maxBins) bins[ry]++;
+            }
+            let sumSq = 0;
+            for (let b = 0; b < maxBins; b++) {
+              if (bins[b] > 0) sumSq += bins[b] * bins[b];
+            }
+            return sumSq;
+          };
+
+          const zeroScore = scoreAngle(0);
+          let bestDeg = 0;
+          let bestScore = zeroScore;
+          for (let deg = -28; deg <= 28; deg += 2) {
+            if (deg === 0) continue;
+            const scVal = scoreAngle(deg);
+            if (scVal > bestScore) {
+              bestScore = scVal;
+              bestDeg = deg;
+            }
+          }
+          if (Math.abs(bestDeg) >= 4 && bestScore >= zeroScore * 1.18) {
+            // 1-degree refinement around bestDeg
+            for (const d of [bestDeg - 1, bestDeg + 1]) {
+              const scVal = scoreAngle(d);
+              if (scVal > bestScore) {
+                bestScore = scVal;
+                bestDeg = d;
+              }
+            }
+            return bestDeg;
+          }
+          return 0;
+        } catch {
+          return 0;
+        }
+      })();
 
       // Expand bounding box slightly for bubble cushion using aspect-aware height padding
       // (CRITICAL: never clamp tall 10,000px webtoon bubbles to 4.0% = 400px!)
@@ -2743,6 +2823,7 @@ export async function detectDialoguesOnPageWithTesseract(
         isDarkBg: p.isDarkBg,
         isInsideBubble: p.isInsideBubble,
         isNarration: p.isNarration,
+        ...(detectedRotation !== 0 ? { rotation: detectedRotation } : {}),
         dialogueType: p.isNarration ? 'narration' : (p.isInsideBubble ? 'speech' : 'caption'),
         pageName,
         lineBoxes,

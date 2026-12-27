@@ -74,6 +74,7 @@ export interface BubbleSelection {
   svgPath?: string; // Exact detected bubble contour SVG path in percentage coordinates (0-100)
   contourPoints?: { x: number; y: number }[]; // Array of percentage points
   cropRect?: { x: number; y: number; w: number; h: number }; // Optional user-adjusted OCR & clean rectangle (%)
+  rotation?: number; // Detected dialogue tilt angle in degrees (e.g. -12 for slanted text)
 }
 
 export interface PenStroke {
