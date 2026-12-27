@@ -2706,10 +2706,10 @@ export async function detectDialoguesOnPageWithTesseract(
         .trim();
 
       const lineBoxes = p.lines.map((l) => ({
-        x: Math.max(1, Math.min(99, (l.cx / targetW) * 100)),
-        y: Math.max(1, Math.min(99, (l.cy / targetH) * 100)),
-        width: Math.max(2, Math.min(95, (l.w / targetW) * 100)),
-        height: Math.max(1, Math.min(95, (l.h / targetH) * 100)),
+        x: Math.max(0.5, Math.min(99.5, (l.cx / targetW) * 100)),
+        y: Math.max(0.2, Math.min(99.8, (l.cy / targetH) * 100)),
+        width: Math.max(1.2, Math.min(95, (l.w / targetW) * 100)),
+        height: Math.max(0.15, Math.min(95, (l.h / targetH) * 100)),
       }));
 
       // Estimate original dialogue font size (% of page width) from median line box height

@@ -2434,8 +2434,8 @@ export const computePerfectBubbleTextLayout = (
       const estHeightPx = lines * fontSizePx * cssLineHeight;
 
       const shapeHint = options.bubbleShapeHint || (isOpenBg ? 'open' : 'oval');
-      const widthAllowance = shapeHint === 'open' ? 1.02 : shapeHint === 'box' ? 0.86 : 0.82;
-      const heightAllowance = shapeHint === 'open' ? 1.10 : shapeHint === 'box' ? 0.84 : 0.80;
+      const widthAllowance = shapeHint === 'open' ? 1.02 : shapeHint === 'box' ? 0.96 : 0.84;
+      const heightAllowance = shapeHint === 'open' ? 1.10 : shapeHint === 'box' ? 0.94 : 0.82;
       const widthRatio = wrapWidthPx / (availWidthPx * widthAllowance);
       const heightRatio = estHeightPx / (availHeightPx * heightAllowance);
       const fits = widthRatio <= 1.0 && heightRatio <= 1.0;

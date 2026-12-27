@@ -5647,43 +5647,15 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                           let shapeHint: 'oval' | 'box' | 'open' = isOpenBg ? 'open' : 'oval';
 
                           if (activeCropRect) {
-                              // Rectangle-size-independent placement:
-                              // No matter how large or small the user draws cropRect, fit the new dialogue to the
-                              // actual detected bubble interior (preferred) or the cleaned original dialogue bounds,
-                              // leaving a clean breathing gap inside every bubble type.
+                              // Match the tight text-hugging rectangle's EXACT center, width & height for auto-paste
+                              // so size & wrap mirror the original dialogue cleanly inside the rectangle!
                               const rectCx = activeCropRect.x + activeCropRect.w / 2;
                               const rectCy = activeCropRect.y + activeCropRect.h / 2;
-                              const rectSafeW = Math.max(4, activeCropRect.w * 0.88);
-                              const rectSafeH = Math.max(2, activeCropRect.h * 0.84);
-                              const wallBi = cleanedPatch?.cleanType === 'bubble' ? cleanedPatch.bubbleInterior : null;
-                              const wallNearCrop = Boolean(
-                                  wallBi &&
-                                  !biDriftedToSibling &&
-                                  wallBi.widthPct > 2 &&
-                                  wallBi.heightPct > 1 &&
-                                  Math.abs(wallBi.centerX - rectCx) <= Math.max(14, activeCropRect.w * 0.65) &&
-                                  Math.abs(wallBi.centerY - rectCy) <= Math.max(12, activeCropRect.h * 0.65)
-                              );
-
-                              // Strictly stay INSIDE activeCropRect (and inside bubble walls when detected),
-                              // sizing & wrapping the dialogue tightly to the rectangle!
-                              if (wallNearCrop && wallBi) {
-                                  shapeHint = 'oval';
-                                  targetW = Math.max(4, Math.min(rectSafeW, wallBi.widthPct * 0.86));
-                                  targetH = Math.max(2, Math.min(rectSafeH, wallBi.heightPct * 0.82));
-                                  const minX = activeCropRect.x + targetW * 0.5 + 0.4;
-                                  const maxX = activeCropRect.x + activeCropRect.w - targetW * 0.5 - 0.4;
-                                  const minY = activeCropRect.y + targetH * 0.5 + 0.3;
-                                  const maxY = activeCropRect.y + activeCropRect.h - targetH * 0.5 - 0.3;
-                                  posX = minX <= maxX ? Math.max(minX, Math.min(maxX, wallBi.centerX)) : rectCx;
-                                  posY = minY <= maxY ? Math.max(minY, Math.min(maxY, wallBi.centerY)) : rectCy;
-                              } else {
-                                  shapeHint = isOpenBg ? 'open' : 'box';
-                                  posX = rectCx;
-                                  posY = rectCy;
-                                  targetW = rectSafeW;
-                                  targetH = rectSafeH;
-                              }
+                              shapeHint = isOpenBg ? 'open' : 'box';
+                              posX = rectCx;
+                              posY = rectCy;
+                              targetW = Math.max(4, activeCropRect.w);
+                              targetH = Math.max(0.8, activeCropRect.h);
                           } else {
                               posX = interiorNearMarker ? interiorNearMarker.centerX : safeAnchorX;
                               posY = interiorNearMarker ? interiorNearMarker.centerY : safeAnchorY;
