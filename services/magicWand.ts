@@ -1751,8 +1751,11 @@ export const cleanBubbleAtPoint = async (
 
                   const biCenterX = ((patchX + (rx0 + innerCxPx) / analysisScale) / natW) * 100;
                   const biCenterY = ((patchY + (ry0 + innerCyPx) / analysisScale) / natH) * 100;
+                  const pageAspect = Math.max(0.5, natH / Math.max(1, natW));
+                  // Scale minimum bubbleInterior height floor by page aspect ratio (~2.0% on normal manga, ~0.55-0.75% on tall webtoon strips)
+                  const minBiHeightPct = Math.max(0.55, Math.min(2.0, 2.8 / pageAspect));
                   const biWidthPct = Math.max(4, Math.min((cx1 - cx0) * 0.82, ((innerWPx / analysisScale) / natW) * 100));
-                  const biHeightPct = Math.max(2, Math.min((cy1 - cy0) * 0.78, ((innerHPx / analysisScale) / natH) * 100));
+                  const biHeightPct = Math.max(minBiHeightPct, Math.min((cy1 - cy0) * 0.78, ((innerHPx / analysisScale) / natH) * 100));
 
                   resolve({
                     patchDataUrl: outCanvas.toDataURL('image/png'),
