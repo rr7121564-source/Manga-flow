@@ -4861,20 +4861,37 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                       });
 
                       const markerMeta = scannedMetaByMarkerId.get(marker.id);
+                      const activeCropRect =
+                          markRectModeRef.current && marker.cropRect && marker.cropRect.w > 0.5 && marker.cropRect.h > 0.2
+                              ? marker.cropRect
+                              : null;
                       let cleanedPatch: Awaited<ReturnType<typeof cleanBubbleAtPoint>> = null;
 
                       if (doAutoClean && imgSrc) {
-                          const knownRegion: CleanKnownRegion = {
-                              x: marker.x,
-                              y: marker.y,
-                              width: marker.width,
-                              height: marker.height,
-                              isInsideBubble: markerMeta?.isInsideBubble,
-                              lineBoxes: markerMeta?.lineBoxes,
-                          };
+                          const knownRegion: CleanKnownRegion = activeCropRect
+                              ? {
+                                    x: activeCropRect.x + activeCropRect.w / 2,
+                                    y: activeCropRect.y + activeCropRect.h / 2,
+                                    width: activeCropRect.w,
+                                    height: activeCropRect.h,
+                                    clipRect: activeCropRect,
+                                }
+                              : {
+                                    x: marker.x,
+                                    y: marker.y,
+                                    width: marker.width,
+                                    height: marker.height,
+                                    isInsideBubble: markerMeta?.isInsideBubble,
+                                    lineBoxes: markerMeta?.lineBoxes,
+                                };
 
                           try {
-                              cleanedPatch = await cleanBubbleAtPoint(imgSrc, marker.x, marker.y, knownRegion);
+                              cleanedPatch = await cleanBubbleAtPoint(
+                                  imgSrc,
+                                  activeCropRect ? activeCropRect.x + activeCropRect.w / 2 : marker.x,
+                                  activeCropRect ? activeCropRect.y + activeCropRect.h / 2 : marker.y,
+                                  knownRegion
+                              );
                               if (isCancelled()) return;
                               if (cleanedPatch && cleanedPatch.patchDataUrl) {
                                   const mHalfW = Math.max(2.5, marker.width * 0.5 + 1.5);
@@ -4945,28 +4962,41 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                               Math.abs(bi.centerY - marker.y) <= Math.max(12, bi.heightPct * 0.72)
                                   ? bi
                                   : null;
-                          let posX = interiorNearMarker ? interiorNearMarker.centerX : marker.x;
-                          const posY = interiorNearMarker ? interiorNearMarker.centerY : marker.y;
-                          let targetW = interiorNearMarker
-                              ? (!isOpenBg
-                                  ? Math.max(8, Math.min(84, interiorNearMarker.widthPct))
-                                  : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : 0))
-                              : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
-                          let targetH = interiorNearMarker
-                              ? (!isOpenBg
-                                  ? Math.max(4.5, Math.min(72, interiorNearMarker.heightPct))
-                                  : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : 0))
-                              : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
+                          let posX: number;
+                          let posY: number;
+                          let targetW: number;
+                          let targetH: number;
+                          if (activeCropRect) {
+                              // Match OCR Marked Parts EXACTLY when Rectangle Mode is ON:
+                              // paste centered inside the tight text-hugging rectangle with exact rectangle width & height!
+                              posX = activeCropRect.x + activeCropRect.w / 2;
+                              posY = activeCropRect.y + activeCropRect.h / 2;
+                              targetW = Math.max(4, activeCropRect.w);
+                              targetH = Math.max(0.8, activeCropRect.h);
+                          } else {
+                              posX = interiorNearMarker ? interiorNearMarker.centerX : marker.x;
+                              posY = interiorNearMarker ? interiorNearMarker.centerY : marker.y;
+                              targetW = interiorNearMarker
+                                  ? (!isOpenBg
+                                      ? Math.max(8, Math.min(84, interiorNearMarker.widthPct))
+                                      : Math.max(marker.width, interiorNearMarker.widthPct, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : 0))
+                                  : Math.max(marker.width, cleanedPatch?.rect ? cleanedPatch.rect.w * 1.12 : marker.width);
+                              targetH = interiorNearMarker
+                                  ? (!isOpenBg
+                                      ? Math.max(4.5, Math.min(72, interiorNearMarker.heightPct))
+                                      : Math.max(marker.height, interiorNearMarker.heightPct, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : 0))
+                                  : Math.max(marker.height, cleanedPatch?.rect ? cleanedPatch.rect.h * 1.18 : marker.height);
 
-                          // Bound width/height so closely connected sibling bubbles don't overlap each other
-                          for (const other of siblingMarkers) {
-                              const dxPair = Math.abs(other.x - posX);
-                              const dyPair = Math.abs(other.y - posY);
-                              if (dyPair * pageAspect < 16 && dxPair > 4 && dxPair < targetW * 1.1) {
-                                  targetW = Math.max(7, Math.min(targetW, dxPair * 0.92));
-                              }
-                              if (dxPair < 16 && dyPair > 2 && dyPair < targetH * 1.1) {
-                                  targetH = Math.max(4, Math.min(targetH, dyPair * 0.92));
+                              // Bound width/height so closely connected sibling bubbles don't overlap each other
+                              for (const other of siblingMarkers) {
+                                  const dxPair = Math.abs(other.x - posX);
+                                  const dyPair = Math.abs(other.y - posY);
+                                  if (dyPair * pageAspect < 16 && dxPair > 4 && dxPair < targetW * 1.1) {
+                                      targetW = Math.max(7, Math.min(targetW, dxPair * 0.92));
+                                  }
+                                  if (dxPair < 16 && dyPair > 2 && dyPair < targetH * 1.1) {
+                                      targetH = Math.max(4, Math.min(targetH, dyPair * 0.92));
+                                  }
                               }
                           }
 
