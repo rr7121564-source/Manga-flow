@@ -1506,17 +1506,18 @@ export const cleanBubbleAtPoint = async (
                     }
                   }
 
-                  // Protect real bubble outlines / panel borders (NOT bold stylized letters inside tight text cropRects!)
+                  // Protect bubble outlines, panel borders & artwork BOTH when they cross outside clipRect
+                  // AND when a large clipRect fully encloses a thin hollow speech-bubble outline loop.
                   const compW = cMaxX - cMinX + 1;
                   const compH = cMaxY - cMinY + 1;
                   const compBboxArea = Math.max(1, compW * compH);
                   const compFillRatio = compPixels / compBboxArea;
                   const isEnclosedBubbleOutline =
-                    compPixels >= Math.max(90, Math.round(rectArea * 0.015)) &&
-                    compFillRatio <= 0.28 &&
-                    ((compW >= rw * 0.85 && compH >= rh * 0.65) ||
-                      (compW >= rw * 0.92 && compH >= rh * 0.45) ||
-                      (compH >= rh * 0.92 && compW >= rw * 0.45));
+                    compPixels >= Math.max(60, Math.round(rectArea * 0.008)) &&
+                    compFillRatio <= 0.34 &&
+                    ((compW >= rw * 0.50 && compH >= rh * 0.36) ||
+                      compW >= rw * 0.72 ||
+                      compH >= rh * 0.72);
                   const isBorderOrArt =
                     touchesWindowEdge ||
                     maxOutsideDist >= 7 ||
