@@ -2022,7 +2022,8 @@ async function runComicBubbleDetector(
         if (s > maxS) maxS = s;
       }
     }
-    if (maxL - minL < 9 && maxS < 14) {
+    // Skip pure white/black/flat margins including subtle JPEG compression noise (±10-16)
+    if (maxL - minL < 18 && maxS < 20) {
       onSliceProgress?.(sIdx + 1, slices.length);
       continue;
     }
