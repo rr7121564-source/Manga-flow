@@ -596,10 +596,15 @@ const PageItem = React.memo(({
                             if (marker.cropRect && marker.cropRect.w > 0.5 && marker.cropRect.h > 0.2) {
                                 return marker.cropRect;
                             }
-                            const wPx = Math.max(84, Math.min(220, effectiveWidth * 0.42));
-                            const hPx = Math.max(56, Math.min(130, effectiveWidth * 0.24));
-                            const wPct = effectiveWidth > 0 ? Math.min(80, Math.max(10, (wPx / effectiveWidth) * 100)) : 32;
-                            const hPct = effectiveHeight > 0 ? Math.min(40, Math.max(2, (hPx / effectiveHeight) * 100)) : 8;
+                            const hasTightDims = marker.width > 1.2 && marker.height > 0.4;
+                            const wPx = Math.max(64, Math.min(180, effectiveWidth * 0.26));
+                            const hPx = Math.max(36, Math.min(96, effectiveWidth * 0.13));
+                            const wPct = hasTightDims
+                                ? Math.min(80, Math.max(5, marker.width * 1.12))
+                                : (effectiveWidth > 0 ? Math.min(60, Math.max(8, (wPx / effectiveWidth) * 100)) : 24);
+                            const hPct = hasTightDims
+                                ? Math.min(45, Math.max(0.8, marker.height * 1.16))
+                                : (effectiveHeight > 0 ? Math.min(30, Math.max(0.8, (hPx / effectiveHeight) * 100)) : 5);
                             const rx = Math.max(0, Math.min(100 - wPct, marker.x - wPct / 2));
                             const ry = Math.max(0, Math.min(100 - hPct, marker.y - hPct / 2));
                             return { x: rx, y: ry, w: wPct, h: hPct };
@@ -4539,14 +4544,60 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                   );
                   if (alreadyCovered) continue;
 
+                  // Compute tight text-hugging cropRect from detected OCR lineBoxes (fits text cleanly, NOT the whole bubble!)
+                  const tightCropRect = (() => {
+                      const lbs = Array.isArray(box.lineBoxes) ? box.lineBoxes.filter((lb) => lb && lb.width > 0.2 && lb.height > 0.1) : [];
+                      if (lbs.length > 0) {
+                          let minX = 100;
+                          let minY = 100;
+                          let maxX = 0;
+                          let maxY = 0;
+                          for (const lb of lbs) {
+                              const x0 = lb.x - lb.width / 2;
+                              const x1 = lb.x + lb.width / 2;
+                              const y0 = lb.y - lb.height / 2;
+                              const y1 = lb.y + lb.height / 2;
+                              if (x0 < minX) minX = x0;
+                              if (x1 > maxX) maxX = x1;
+                              if (y0 < minY) minY = y0;
+                              if (y1 > maxY) maxY = y1;
+                          }
+                          const rawW = Math.max(1.5, maxX - minX);
+                          const rawH = Math.max(0.5, maxY - minY);
+                          const padX = Math.max(0.9, Math.min(3.0, rawW * 0.14));
+                          const padY = Math.max(0.22, Math.min(1.8, rawH * 0.18));
+                          const x = Math.max(0, minX - padX);
+                          const y = Math.max(0, minY - padY);
+                          const w = Math.min(100 - x, rawW + padX * 2);
+                          const h = Math.min(100 - y, rawH + padY * 2);
+                          return {
+                              x: Number(x.toFixed(3)),
+                              y: Number(y.toFixed(3)),
+                              w: Number(w.toFixed(3)),
+                              h: Number(h.toFixed(3)),
+                          };
+                      }
+                      const rawW = Math.max(4, box.width * 0.92);
+                      const rawH = Math.max(0.8, box.height * 0.92);
+                      const x = Math.max(0, Math.min(100 - rawW, box.x - rawW / 2));
+                      const y = Math.max(0, Math.min(100 - rawH, box.y - rawH / 2));
+                      return {
+                          x: Number(x.toFixed(3)),
+                          y: Number(y.toFixed(3)),
+                          w: Number(rawW.toFixed(3)),
+                          h: Number(rawH.toFixed(3)),
+                      };
+                  })();
+
                   const marker: BubbleSelection = {
                       id: `auto_marker_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
                       number: 0, // Assigned below (script position via AI match, or sequential fallback)
-                      x: box.x,
-                      y: box.y,
-                      width: Math.max(6, box.width),
-                      height: Math.max(6, box.height),
-                      pageName
+                      x: tightCropRect.x + tightCropRect.w / 2,
+                      y: tightCropRect.y + tightCropRect.h / 2,
+                      width: tightCropRect.w,
+                      height: tightCropRect.h,
+                      pageName,
+                      cropRect: tightCropRect,
                   };
                   scannedMetaByMarkerId.set(marker.id, {
                       isInsideBubble: box.isInsideBubble,
