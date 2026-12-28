@@ -624,6 +624,25 @@ export const renderTextOnCanvas = (
     ctx.restore();
 };
 
+export const getSeamBleedingDrawings = (
+  strokes: PenStroke[] | undefined,
+  edge: 'top' | 'bottom'
+): PenStroke[] => {
+  if (!Array.isArray(strokes) || strokes.length === 0) return [];
+  return strokes.filter((s) => {
+    if (!s || s.isEraser) return false;
+    if ((s.isImagePatch || s.isRect) && s.rect) {
+      return edge === 'bottom' ? s.rect.y + s.rect.h >= 94 : s.rect.y <= 6;
+    }
+    if (Array.isArray(s.points) && s.points.length > 0) {
+      return edge === 'bottom'
+        ? s.points.some((p) => p.y >= 94)
+        : s.points.some((p) => p.y <= 6);
+    }
+    return false;
+  });
+};
+
 export const generateEditedZip = async (
   originalFile: File, 
   placedTexts: Record<string, PlacedDialogue[]>,
@@ -667,10 +686,20 @@ export const generateEditedZip = async (
       const prevTexts = prevFilename ? (placedTexts[prevFilename] || []) : [];
       const nextTexts = nextFilename ? (placedTexts[nextFilename] || []) : [];
 
+      const prevDrawings = prevFilename ? (drawings[prevFilename] || []) : [];
+      const nextDrawings = nextFilename ? (drawings[nextFilename] || []) : [];
+      const seamPrevDrawings = getSeamBleedingDrawings(prevDrawings, 'bottom');
+      const seamNextDrawings = getSeamBleedingDrawings(nextDrawings, 'top');
       const potentialBleedFromPrev = prevTexts.some(t => t.y > 50);
       const potentialBleedFromNext = nextTexts.some(t => t.y < 50);
 
-      const needsRendering = currentTexts.length > 0 || currentDrawings.length > 0 || potentialBleedFromPrev || potentialBleedFromNext;
+      const needsRendering =
+        currentTexts.length > 0 ||
+        currentDrawings.length > 0 ||
+        seamPrevDrawings.length > 0 ||
+        seamNextDrawings.length > 0 ||
+        potentialBleedFromPrev ||
+        potentialBleedFromNext;
 
       try {
         const blob = await fileEntry.async('blob');
@@ -716,30 +745,18 @@ export const generateEditedZip = async (
               });
           }
 
-          // 4. Draw Bleeding Lasso/Brush strokes crossing from previous/next page seam
-          const prevDrawings = prevFilename ? (drawings[prevFilename] || []) : [];
-          const nextDrawings = nextFilename ? (drawings[nextFilename] || []) : [];
-          if (prevDrawings.length > 0) {
-              const seamPrev = prevDrawings.filter((s) =>
-                  s.isLasso && s.points?.some((p) => p.y > 95)
-              );
-              if (seamPrev.length > 0) {
-                  ctx.save();
-                  ctx.translate(0, -canvas.height);
-                  renderDrawings(ctx, canvas.width, canvas.height, seamPrev);
-                  ctx.restore();
-              }
+          // 4. Draw ALL bleeding clean patches / lasso / rect / brush strokes from neighbor page seams
+          if (seamPrevDrawings.length > 0) {
+              ctx.save();
+              ctx.translate(0, -canvas.height);
+              renderDrawings(ctx, canvas.width, canvas.height, seamPrevDrawings);
+              ctx.restore();
           }
-          if (nextDrawings.length > 0) {
-              const seamNext = nextDrawings.filter((s) =>
-                  s.isLasso && s.points?.some((p) => p.y < 5)
-              );
-              if (seamNext.length > 0) {
-                  ctx.save();
-                  ctx.translate(0, canvas.height);
-                  renderDrawings(ctx, canvas.width, canvas.height, seamNext);
-                  ctx.restore();
-              }
+          if (seamNextDrawings.length > 0) {
+              ctx.save();
+              ctx.translate(0, canvas.height);
+              renderDrawings(ctx, canvas.width, canvas.height, seamNextDrawings);
+              ctx.restore();
           }
         }
 

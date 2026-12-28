@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import { jsPDF } from 'jspdf';
 import { PlacedDialogue, PenStroke } from '../types';
-import { renderDrawings, renderTextOnCanvas, preloadDrawingPatches } from './zipService';
+import { renderDrawings, renderTextOnCanvas, preloadDrawingPatches, getSeamBleedingDrawings } from './zipService';
 import { applyWatermark, getCustomWatermarkText } from './watermarkService';
 
 export interface ProcessedPdfPage {
@@ -102,11 +102,17 @@ export const generateChapterPdf = async (
       const prevTexts = prevFilename ? (placedTexts[prevFilename] || []) : [];
       const nextTexts = nextFilename ? (placedTexts[nextFilename] || []) : [];
 
+      const prevDrawings = prevFilename ? (drawings[prevFilename] || []) : [];
+      const nextDrawings = nextFilename ? (drawings[nextFilename] || []) : [];
+      const seamPrevDrawings = getSeamBleedingDrawings(prevDrawings, 'bottom');
+      const seamNextDrawings = getSeamBleedingDrawings(nextDrawings, 'top');
       const potentialBleedFromPrev = prevTexts.some(t => t.y > 50);
       const potentialBleedFromNext = nextTexts.some(t => t.y < 50);
       const needsRendering =
         currentTexts.length > 0 ||
         currentDrawings.length > 0 ||
+        seamPrevDrawings.length > 0 ||
+        seamNextDrawings.length > 0 ||
         potentialBleedFromPrev ||
         potentialBleedFromNext;
 
@@ -138,11 +144,23 @@ export const generateChapterPdf = async (
           ctx.drawImage(bitmap, 0, currentY, width, sliceH, 0, 0, width, sliceH);
 
           if (needsRendering) {
-            // Drawings
+            // Drawings + seam-bleeding clean patches / lasso / rect / brush strokes from neighbor pages
             if (currentDrawings.length > 0) {
               ctx.save();
               ctx.translate(0, -currentY);
               renderDrawings(ctx, width, height, currentDrawings);
+              ctx.restore();
+            }
+            if (seamPrevDrawings.length > 0) {
+              ctx.save();
+              ctx.translate(0, -currentY - height);
+              renderDrawings(ctx, width, height, seamPrevDrawings);
+              ctx.restore();
+            }
+            if (seamNextDrawings.length > 0) {
+              ctx.save();
+              ctx.translate(0, -currentY + height);
+              renderDrawings(ctx, width, height, seamNextDrawings);
               ctx.restore();
             }
 
@@ -209,6 +227,18 @@ export const generateChapterPdf = async (
         if (needsRendering) {
           if (currentDrawings.length > 0) {
             renderDrawings(ctx, width, height, currentDrawings);
+          }
+          if (seamPrevDrawings.length > 0) {
+            ctx.save();
+            ctx.translate(0, -height);
+            renderDrawings(ctx, width, height, seamPrevDrawings);
+            ctx.restore();
+          }
+          if (seamNextDrawings.length > 0) {
+            ctx.save();
+            ctx.translate(0, height);
+            renderDrawings(ctx, width, height, seamNextDrawings);
+            ctx.restore();
           }
 
           if (potentialBleedFromPrev) {
