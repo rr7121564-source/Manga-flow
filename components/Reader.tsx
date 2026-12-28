@@ -66,6 +66,7 @@ const PageItem = React.memo(({
     onUpdateMarkerRect,
     onMoveMarker,
     onCreateMarkerWithRect,
+    onCustomRectDrawStateChange,
     hideCleanOverlays = false
 }: any) => {
     
@@ -516,6 +517,7 @@ const PageItem = React.memo(({
             drawRectRef.current = null;
             setDrawRectPreview(null);
             if (wasActive) {
+                onCustomRectDrawStateChange?.(false);
                 suppressNextClickRef.current = true;
                 setTimeout(() => { suppressNextClickRef.current = false; }, 220);
                 if (finalRect && finalRect.w >= 2.0 && finalRect.h >= 0.35) {
@@ -528,6 +530,7 @@ const PageItem = React.memo(({
             if (drawRectRef.current !== state) return;
             state.active = true;
             state.timer = null;
+            onCustomRectDrawStateChange?.(true);
             try { navigator.vibrate?.(18); } catch {}
             const initRect = { x: state.startPctX, y: state.startPctY, w: 0.5, h: 0.2 };
             state.currentRect = initRect;
@@ -537,7 +540,7 @@ const PageItem = React.memo(({
         window.addEventListener('pointermove', onMove, { passive: false });
         window.addEventListener('pointerup', onUp);
         window.addEventListener('pointercancel', onUp);
-    }, [isMarkerModeOn, isMarkRectMode, onCreateMarkerWithRect, pageName]);
+    }, [isMarkerModeOn, isMarkRectMode, onCreateMarkerWithRect, onCustomRectDrawStateChange, pageName]);
 
     return (
         <div 
@@ -2158,6 +2161,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
   const activeLassoOverlayPagesRef = useRef<Set<string>>(new Set());
   const placedOrderRef = useRef<Map<number, number>>(new Map());
   const placedSeqRef = useRef<number>(0);
+  const isDrawingCustomRectRef = useRef<boolean>(false);
   const drawingRafIdRef = useRef<number | null>(null);
   const transformRafIdRef = useRef<number | null>(null);
 
@@ -7083,6 +7087,14 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
   }, [addToHistory]);
 
+  const handleCustomRectDrawStateChange = React.useCallback((active: boolean) => {
+      isDrawingCustomRectRef.current = active;
+      if (active) {
+          gestureState.current.isDragging = false;
+          gestureState.current.isPinching = false;
+      }
+  }, []);
+
   const handleImageClickRef = useRef(handleImageClick);
   handleImageClickRef.current = handleImageClick;
   const onPageImageClick = React.useCallback((e: React.MouseEvent, pageName: string) => {
@@ -8367,6 +8379,10 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       }
       
     } else if (gestureState.current.isDragging && pointers.length === 1) {
+      if (isDrawingCustomRectRef.current) {
+          gestureState.current.isDragging = false;
+          return;
+      }
       e.preventDefault();
       const dx = pointers[0].clientX - gestureState.current.startX;
       const dy = pointers[0].clientY - gestureState.current.startY;
@@ -9875,6 +9891,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                             nextPageName={index < allPages.length - 1 ? allPages[index + 1] : undefined}
                             onImageClick={onPageImageClick}
                             onCreateMarkerWithRect={handleCreateMarkerWithRect}
+                            onCustomRectDrawStateChange={handleCustomRectDrawStateChange}
                         onImageDoubleClick={onPageImageDoubleClick}
                         setPageRef={setPageRef}
                         setCanvasRef={setCanvasRef}
