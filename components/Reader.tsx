@@ -65,6 +65,7 @@ const PageItem = React.memo(({
     isMarkRectMode = false,
     onUpdateMarkerRect,
     onMoveMarker,
+    onCreateMarkerWithRect,
     hideCleanOverlays = false
 }: any) => {
     
@@ -74,6 +75,21 @@ const PageItem = React.memo(({
     const [pageWidth, setPageWidth] = useState<number>(0);
     const [pageHeight, setPageHeight] = useState<number>(0);
     const [draggingRect, setDraggingRect] = useState<{ markerId: string; rect: { x: number; y: number; w: number; h: number } } | null>(null);
+    const [drawRectPreview, setDrawRectPreview] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+    const suppressNextClickRef = useRef<boolean>(false);
+    const drawRectRef = useRef<{
+        timer: number | null;
+        active: boolean;
+        startClientX: number;
+        startClientY: number;
+        startPctX: number;
+        startPctY: number;
+        wrapperLeft: number;
+        wrapperTop: number;
+        wrapperW: number;
+        wrapperH: number;
+        currentRect: { x: number; y: number; w: number; h: number } | null;
+    } | null>(null);
     const [draggingMarker, setDraggingMarker] = useState<{
         markerId: string;
         x: number;
@@ -426,6 +442,103 @@ const PageItem = React.memo(({
     const effectiveWidth = pageWidth || imgRef.current?.clientWidth || imageWrapperRef.current?.clientWidth || containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 800);
     const effectiveHeight = pageHeight || imgRef.current?.clientHeight || imageWrapperRef.current?.clientHeight || containerRef.current?.clientHeight || 1200;
 
+    const beginDrawRectHold = React.useCallback((e: React.PointerEvent) => {
+        if (!isMarkerModeOn || !isMarkRectMode || !onCreateMarkerWithRect) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        const wrapper = imageWrapperRef.current;
+        if (!wrapper) return;
+        const wr = wrapper.getBoundingClientRect();
+        if (wr.width <= 0 || wr.height <= 0) return;
+
+        if (drawRectRef.current?.timer) {
+            window.clearTimeout(drawRectRef.current.timer);
+        }
+
+        const startPctX = Math.max(0, Math.min(100, ((e.clientX - wr.left) / wr.width) * 100));
+        const startPctY = Math.max(0, Math.min(100, ((e.clientY - wr.top) / wr.height) * 100));
+
+        const state = {
+            timer: null as number | null,
+            active: false,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPctX,
+            startPctY,
+            wrapperLeft: wr.left,
+            wrapperTop: wr.top,
+            wrapperW: wr.width,
+            wrapperH: wr.height,
+            currentRect: null as { x: number; y: number; w: number; h: number } | null,
+        };
+        drawRectRef.current = state;
+
+        const cleanup = () => {
+            if (state.timer) {
+                window.clearTimeout(state.timer);
+                state.timer = null;
+            }
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+        };
+
+        const onMove = (ev: PointerEvent) => {
+            if (drawRectRef.current !== state) return;
+            if (!state.active) {
+                const moveDist = Math.hypot(ev.clientX - state.startClientX, ev.clientY - state.startClientY);
+                if (moveDist > 8) {
+                    cleanup();
+                    drawRectRef.current = null;
+                }
+                return;
+            }
+            ev.preventDefault();
+            const curX = Math.max(0, Math.min(100, ((ev.clientX - state.wrapperLeft) / state.wrapperW) * 100));
+            const curY = Math.max(0, Math.min(100, ((ev.clientY - state.wrapperTop) / state.wrapperH) * 100));
+            const x = Math.min(state.startPctX, curX);
+            const y = Math.min(state.startPctY, curY);
+            const w = Math.abs(curX - state.startPctX);
+            const h = Math.abs(curY - state.startPctY);
+            const nextRect = {
+                x: Number(x.toFixed(3)),
+                y: Number(y.toFixed(3)),
+                w: Number(w.toFixed(3)),
+                h: Number(h.toFixed(3)),
+            };
+            state.currentRect = nextRect;
+            setDrawRectPreview(nextRect);
+        };
+
+        const onUp = () => {
+            const wasActive = state.active;
+            const finalRect = state.currentRect;
+            cleanup();
+            drawRectRef.current = null;
+            setDrawRectPreview(null);
+            if (wasActive) {
+                suppressNextClickRef.current = true;
+                setTimeout(() => { suppressNextClickRef.current = false; }, 220);
+                if (finalRect && finalRect.w >= 2.0 && finalRect.h >= 0.35) {
+                    onCreateMarkerWithRect(pageName, finalRect);
+                }
+            }
+        };
+
+        state.timer = window.setTimeout(() => {
+            if (drawRectRef.current !== state) return;
+            state.active = true;
+            state.timer = null;
+            try { navigator.vibrate?.(18); } catch {}
+            const initRect = { x: state.startPctX, y: state.startPctY, w: 0.5, h: 0.2 };
+            state.currentRect = initRect;
+            setDrawRectPreview(initRect);
+        }, 320);
+
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+    }, [isMarkerModeOn, isMarkRectMode, onCreateMarkerWithRect, pageName]);
+
     return (
         <div 
             key={pageName} 
@@ -442,7 +555,14 @@ const PageItem = React.memo(({
                         alt="page" 
                         decoding="async"
                         className="select-none pointer-events-auto" 
-                        onClick={(e) => onImageClick(e, pageName)} 
+                        onPointerDown={beginDrawRectHold}
+                        onClick={(e) => {
+                            if (suppressNextClickRef.current) {
+                                suppressNextClickRef.current = false;
+                                return;
+                            }
+                            onImageClick(e, pageName);
+                        }} 
                         onDoubleClick={(e) => onImageDoubleClick(e, pageName)} 
                         onContextMenu={(e) => e.preventDefault()} 
                         onLoad={(e) => {
@@ -588,6 +708,20 @@ const PageItem = React.memo(({
                         />
                     ))}
                     </div>
+
+                    {/* Live Custom Rectangle Draw Preview (Long-Press Drag in Rect Mode) */}
+                    {drawRectPreview && (
+                        <div
+                            style={{
+                                left: `${drawRectPreview.x}%`,
+                                top: `${drawRectPreview.y}%`,
+                                width: `${drawRectPreview.w}%`,
+                                height: `${drawRectPreview.h}%`,
+                                zIndex: 12,
+                            }}
+                            className="absolute pointer-events-none border-2 border-dashed border-[#6366F1] bg-[#6366F1]/18 shadow-sm"
+                        />
+                    )}
 
                     {/* Numbered Circle Markers & Optional Adjustable Rectangles (Below dialogues at zIndex: 8) */}
                     {bubbleSelections?.map((marker: BubbleSelection) => {
@@ -6917,6 +7051,38 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
       setIsEditingText(true); 
   };
 
+  const handleCreateMarkerWithRect = React.useCallback((pageName: string, cropRect: { x: number; y: number; w: number; h: number }) => {
+      const currentMap = bubbleSelectionsRef.current || {};
+      const pageMarkers = currentMap[pageName] || [];
+      let maxNum = 0;
+      Object.values(currentMap).forEach((arr) => {
+          if (Array.isArray(arr)) {
+              arr.forEach((m) => {
+                  if (m.number > maxNum) maxNum = m.number;
+              });
+          }
+      });
+
+      const newMarker: BubbleSelection = {
+          id: `marker_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          number: maxNum + 1,
+          x: Number((cropRect.x + cropRect.w / 2).toFixed(3)),
+          y: Number((cropRect.y + cropRect.h / 2).toFixed(3)),
+          width: cropRect.w,
+          height: cropRect.h,
+          pageName,
+          cropRect: { ...cropRect },
+      };
+
+      const updatedMap: Record<string, BubbleSelection[]> = {
+          ...currentMap,
+          [pageName]: [...pageMarkers, newMarker],
+      };
+      bubbleSelectionsRef.current = updatedMap;
+      setBubbleSelections(updatedMap);
+      addToHistory(placedTextsRef.current, drawingsRef.current, updatedMap);
+  }, [addToHistory]);
+
   const handleImageClickRef = useRef(handleImageClick);
   handleImageClickRef.current = handleImageClick;
   const onPageImageClick = React.useCallback((e: React.MouseEvent, pageName: string) => {
@@ -9708,6 +9874,7 @@ export const Reader: React.FC<ReaderProps> = ({ chapter, chapters, mode, onBack,
                             prevPageName={index > 0 ? allPages[index - 1] : undefined}
                             nextPageName={index < allPages.length - 1 ? allPages[index + 1] : undefined}
                             onImageClick={onPageImageClick}
+                            onCreateMarkerWithRect={handleCreateMarkerWithRect}
                         onImageDoubleClick={onPageImageDoubleClick}
                         setPageRef={setPageRef}
                         setCanvasRef={setCanvasRef}
