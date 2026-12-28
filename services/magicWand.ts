@@ -3248,9 +3248,9 @@ export const cleanBubbleAtPoint = async (
                 maxSeen = ch.width;
               }
 
-              // Detect tight necks (< 76%) AND wider connected-bubble waists (< 84% with strong sustained rebound)
-              // so clicking one lobe of a connected bubble cleans ONLY that lobe while avoiding false cuts on clouds/tapered bubbles.
-              if (!trackingNeck && maxSeen >= 26 && t >= 4 && ch.width < maxSeen * 0.84) {
+              // Only cut TRUE connected-bubble waists (dip <= 72% with sustained re-expansion into a 2nd full lobe).
+              // Prevents spiky/starburst/cloud bubbles from being falsely split by inward spikes or puffs!
+              if (!trackingNeck && maxSeen >= 32 && t >= 6 && ch.width < maxSeen * 0.72) {
                 trackingNeck = true;
                 neckW = ch.width;
                 neckX = ch.midX;
@@ -3266,20 +3266,16 @@ export const cleanBubbleAtPoint = async (
                   sustainReexpand = 0;
                 } else {
                   const gain = ch.width - neckW;
-                  const isTightNeck = neckW <= maxSeen * 0.76;
-                  const ratioOk = isTightNeck ? ch.width >= neckW * 1.18 : ch.width >= neckW * 1.14;
+                  const isTightNeck = neckW <= maxSeen * 0.68;
+                  const ratioOk = ch.width >= neckW * 1.24;
                   const strongRebound =
                     isTightNeck &&
-                    ch.width >= Math.max(neckW * 1.26, 30) &&
-                    gain >= 12 &&
-                    ch.width >= maxSeen * 0.48;
-                  const wideNeckRebound =
-                    !isTightNeck &&
-                    ch.width >= maxSeen * 0.80 &&
-                    gain >= 10 &&
-                    sustainReexpand >= 5 &&
-                    t > neckT + 4;
-                  if (gain >= 6 && ch.width >= neckW * 1.12 && ch.width >= maxSeen * 0.42) {
+                    ch.width >= Math.max(neckW * 1.32, 36) &&
+                    gain >= 16 &&
+                    ch.width >= maxSeen * 0.52 &&
+                    sustainReexpand >= 6 &&
+                    t > neckT + 5;
+                  if (gain >= 8 && ch.width >= neckW * 1.16 && ch.width >= maxSeen * 0.45) {
                     sustainReexpand++;
                   } else {
                     sustainReexpand = 0;
@@ -3287,8 +3283,7 @@ export const cleanBubbleAtPoint = async (
 
                   if (
                     strongRebound ||
-                    wideNeckRebound ||
-                    (isTightNeck && ratioOk && gain >= Math.max(10, neckW * 0.14) && sustainReexpand >= 4 && t > neckT + 3)
+                    (isTightNeck && ratioOk && gain >= Math.max(14, neckW * 0.18) && sustainReexpand >= 8 && t > neckT + 6)
                   ) {
                     return { nx: neckX, ny: neckY, ax: ux, ay: uy };
                   }
