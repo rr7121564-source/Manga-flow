@@ -548,8 +548,13 @@ export const renderTextOnCanvas = (
 
     const customShapes = ['cloud', 'spiky', 'burst', 'speech-left', 'speech-right', 'electric'];
 
+    const isTransparentBox =
+        bgColor === 'transparent' ||
+        bgColor === 'rgba(0,0,0,0)' ||
+        text.backgroundColor === 'transparent';
+
     if (unscaledRectW > 0 && unscaledRectH > 0) {
-        if (text.backgroundColor !== 'transparent') {
+        if (!isTransparentBox) {
             if (text.shape && customShapes.includes(text.shape)) {
                 drawCustomSvgShape(ctx, rectX, rectY, unscaledRectW, unscaledRectH, text.shape, shouldStroke);
             } else if (text.shape === 'ellipse') {
@@ -597,7 +602,7 @@ export const renderTextOnCanvas = (
     const offsetToCenter = (totalTextHeight - totalTextSpan) / 2;
     const textStartY = rectY + totalPadY + offsetToCenter;
 
-    const isTransparentText = bgColor === 'transparent' || text.backgroundColor === 'transparent';
+    const isTransparentText = isTransparentBox;
     lines.forEach((line, i) => {
         // Add vertical centering adjustment for 'middle' logic or just stack them for 'top' logic
         // Using Top baseline makes manual line stacking easier
@@ -688,7 +693,8 @@ export const generateEditedZip = async (
               renderDrawings(ctx, canvas.width, canvas.height, currentDrawings);
           }
 
-          // 2. Draw Bleeding Texts
+          // 2. Draw Bleeding Texts from previous/next page using exact neighbor-height offset
+          // so split-seam dialogues sit at the EXACT same position in export as in edit!
           if (potentialBleedFromPrev) {
               prevTexts.forEach(text => {
                   if (text.y > 50) {
@@ -708,6 +714,32 @@ export const generateEditedZip = async (
                       renderTextOnCanvas(ctx, canvas.width, canvas.height, text, canvas.height);
                   }
               });
+          }
+
+          // 4. Draw Bleeding Lasso/Brush strokes crossing from previous/next page seam
+          const prevDrawings = prevFilename ? (drawings[prevFilename] || []) : [];
+          const nextDrawings = nextFilename ? (drawings[nextFilename] || []) : [];
+          if (prevDrawings.length > 0) {
+              const seamPrev = prevDrawings.filter((s) =>
+                  s.isLasso && s.points?.some((p) => p.y > 95)
+              );
+              if (seamPrev.length > 0) {
+                  ctx.save();
+                  ctx.translate(0, -canvas.height);
+                  renderDrawings(ctx, canvas.width, canvas.height, seamPrev);
+                  ctx.restore();
+              }
+          }
+          if (nextDrawings.length > 0) {
+              const seamNext = nextDrawings.filter((s) =>
+                  s.isLasso && s.points?.some((p) => p.y < 5)
+              );
+              if (seamNext.length > 0) {
+                  ctx.save();
+                  ctx.translate(0, canvas.height);
+                  renderDrawings(ctx, canvas.width, canvas.height, seamNext);
+                  ctx.restore();
+              }
           }
         }
 
