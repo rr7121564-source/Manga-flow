@@ -406,7 +406,7 @@ const PageItem = React.memo(({
             position: 'relative', 
             width: '100%', 
             marginBottom: '0', 
-            marginTop: (index > 0 && removePageGap) ? '-2px' : '0',
+            marginTop: '0',
             display: 'block',
             lineHeight: 0,
             fontSize: 0,
